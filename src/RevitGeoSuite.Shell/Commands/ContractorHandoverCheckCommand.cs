@@ -292,34 +292,11 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
             return true;
         }
 
-        foreach (Element element in new FilteredElementCollector(linkedDoc).WhereElementIsNotElementType())
-        {
-            Category? cat = element.Category;
-            if (cat == null || cat.CategoryType != CategoryType.Model)
-            {
-                continue;
-            }
-
-            if (element is Level or Grid or View or RevitLinkInstance or SpatialElement)
-            {
-                continue;
-            }
-
-            try
-            {
-                if (element.get_BoundingBox(null) != null)
-                {
-                    return true;
-                }
-            }
-            catch (Exception)
-            {
-                // Ignore elements whose bounding box cannot be queried; continue scanning.
-            }
-        }
-
-        // Linked document genuinely contains zero exportable physical 3D elements.
-        return false;
+        // Decide from actual geometry using Tiles3DGeometryExtractor's own exportability, subcategory
+        // exclusion (K_Footprint / showcase), and Solid/Mesh/GeometryInstance rules at Fine detail so
+        // rooms-only or coordination links (room separation lines, 2D DWGs, base/survey points) never
+        // trigger a false-positive KZ-HO-002 failure.
+        return Tiles3DGeometryExtractor.HasExportable3DGeometry(linkedDoc);
     }
 
     private static string ResolveOutputDirectory(string configuredDir, string? docPath)

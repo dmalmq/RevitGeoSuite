@@ -178,7 +178,8 @@ public static class HandoverPrivacySanitizer
         }
         catch (Exception)
         {
-            // Fallback to KNZ_* pattern matching if embedded spec cannot be loaded.
+            // If the embedded Starter Kit spec cannot be loaded, keep the allowlist empty so all
+            // family names safely anonymize to opaque family-N tokens.
         }
 #endif
 

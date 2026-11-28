@@ -832,6 +832,211 @@ public sealed class Tiles3DGeometryExtractor
             || IsExcludedSubcategoryName(style.Name);
     }
 
+    internal const double MinimumExportableSolidVolume = 1e-9;
+
+    internal enum ExportableGeometryPrimitiveKind
+    {
+        Other,
+        Solid,
+        Mesh,
+        GeometryInstance,
+    }
+
+    internal sealed class ExportableGeometryPrimitiveDescriptor
+    {
+        public ExportableGeometryPrimitiveKind Kind { get; set; }
+
+        public string? SubcategoryName { get; set; }
+
+        public bool HasFaces { get; set; }
+
+        public double Volume { get; set; }
+
+        public int NumTriangles { get; set; }
+
+        public IReadOnlyList<ExportableGeometryPrimitiveDescriptor>? Children { get; set; }
+    }
+
+    internal sealed class ExportableElementDescriptor
+    {
+        public bool IsRevitLinkInstance { get; set; }
+
+        public bool ViewSpecific { get; set; }
+
+        public bool HasModelCategory { get; set; }
+
+        public bool IsShowcaseElement { get; set; }
+
+        public IReadOnlyList<ExportableGeometryPrimitiveDescriptor>? Geometry { get; set; }
+    }
+
+    internal static bool IsQualifyingSolid(bool hasFaces, double volume) =>
+        hasFaces && volume > MinimumExportableSolidVolume;
+
+    internal static bool IsQualifyingMesh(int numTriangles) => numTriangles > 0;
+
+    internal static bool HasExportable3DGeometryDescriptor(
+        bool linkDocumentLoaded,
+        bool isShowcaseDocument,
+        IEnumerable<ExportableElementDescriptor>? elements)
+    {
+        if (!linkDocumentLoaded)
+        {
+            return true;
+        }
+
+        if (isShowcaseDocument || elements is null)
+        {
+            return false;
+        }
+
+        foreach (ExportableElementDescriptor element in elements)
+        {
+            if (element.IsRevitLinkInstance
+                || element.ViewSpecific
+                || !element.HasModelCategory
+                || element.IsShowcaseElement
+                || element.Geometry is null)
+            {
+                continue;
+            }
+
+            if (HasExportablePrimitiveDescriptor(element.Geometry))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasExportablePrimitiveDescriptor(IReadOnlyList<ExportableGeometryPrimitiveDescriptor> primitives)
+    {
+        foreach (ExportableGeometryPrimitiveDescriptor primitive in primitives)
+        {
+            if (IsExcludedSubcategoryName(primitive.SubcategoryName))
+            {
+                continue;
+            }
+
+            if (primitive.Kind == ExportableGeometryPrimitiveKind.Solid
+                && IsQualifyingSolid(primitive.HasFaces, primitive.Volume))
+            {
+                return true;
+            }
+
+            if (primitive.Kind == ExportableGeometryPrimitiveKind.Mesh
+                && IsQualifyingMesh(primitive.NumTriangles))
+            {
+                return true;
+            }
+
+            if (primitive.Kind == ExportableGeometryPrimitiveKind.GeometryInstance
+                && primitive.Children is not null
+                && HasExportablePrimitiveDescriptor(primitive.Children))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="document"/> contains at least one physical element that
+    /// <see cref="Extract"/> will actually export at <see cref="ViewDetailLevel.Fine"/>: passes
+    /// <see cref="IsExportable"/> and contains a non-excluded <see cref="Solid"/> with faces and
+    /// <c>Volume &gt; 1e-9</c> or a non-excluded <see cref="Mesh"/> with <c>NumTriangles &gt; 0</c>
+    /// (recursing into <see cref="GeometryInstance"/>).
+    /// Returns false for showcase documents and for rooms-only/coordination links containing only
+    /// curves, room separation lines, 2D DWGs, base/survey points, or <c>K_Footprint</c> masses.
+    /// </summary>
+    public static bool HasExportable3DGeometry(Document document)
+    {
+        if (document is null)
+        {
+            throw new ArgumentNullException(nameof(document));
+        }
+
+        if (Tiles3DShowcaseGuard.IsShowcaseDocument(document))
+        {
+            return false;
+        }
+
+        Options options = new Options
+        {
+            DetailLevel = ViewDetailLevel.Fine,
+            IncludeNonVisibleObjects = false,
+            ComputeReferences = false
+        };
+
+        foreach (Element element in new FilteredElementCollector(document).WhereElementIsNotElementType())
+        {
+            if (!IsExportable(element))
+            {
+                continue;
+            }
+
+            try
+            {
+                GeometryElement? geometry = element.get_Geometry(options);
+                if (geometry is not null && HasExportableGeometryObject(document, geometry))
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // If an element throws here, AppendLinkedElementMesh will emit a blocking
+                // "Skipped linked element" warning during Prepare; continue checking remaining elements.
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasExportableGeometryObject(Document ownerDocument, GeometryElement geometryElement)
+    {
+        foreach (GeometryObject geometryObject in geometryElement)
+        {
+            if (IsExcludedSubcategory(ownerDocument, geometryObject))
+            {
+                continue;
+            }
+
+            if (geometryObject is Solid solid)
+            {
+                if (IsQualifyingSolid(!solid.Faces.IsEmpty, solid.Volume))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (geometryObject is Mesh mesh)
+            {
+                if (IsQualifyingMesh(mesh.NumTriangles))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (geometryObject is GeometryInstance instance)
+            {
+                GeometryElement? instanceGeometry = instance.GetInstanceGeometry();
+                if (instanceGeometry is not null && HasExportableGeometryObject(ownerDocument, instanceGeometry))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static void AppendMesh(
         Mesh mesh,
         Transform transform,

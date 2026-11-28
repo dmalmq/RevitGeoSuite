@@ -468,9 +468,17 @@ public static class RevitContractorHandoverRunner
         string tempDir = Path.Combine(Path.GetTempPath(), "kanizu-handover-rvt-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         string fallbackPath = Path.Combine(tempDir, "scratch-copy.rvt");
-        File.Copy(savedRvtPath, fallbackPath, overwrite: true);
-        ClearReadOnlyAttribute(fallbackPath);
-        return (fallbackPath, tempDir);
+        try
+        {
+            File.Copy(savedRvtPath, fallbackPath, overwrite: true);
+            ClearReadOnlyAttribute(fallbackPath);
+            return (fallbackPath, tempDir);
+        }
+        catch
+        {
+            TryDeleteDirectory(tempDir, diagnostics);
+            throw;
+        }
     }
 
     private static bool VerifyScratchCopyVersion(

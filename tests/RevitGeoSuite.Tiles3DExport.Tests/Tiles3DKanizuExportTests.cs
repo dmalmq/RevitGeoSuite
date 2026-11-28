@@ -49,6 +49,187 @@ public sealed class Tiles3DKanizuExportTests
     }
 
     [Fact]
+    public void HasExportable3DGeometryDescriptor_matches_extractor_rules_for_rooms_only_links_and_real_geometry()
+    {
+        // 1. Unloaded/null link document MUST return true so KZ-HO-002 fails on unresolved links.
+        Assert.True(Tiles3DGeometryExtractor.HasExportable3DGeometryDescriptor(
+            linkDocumentLoaded: false,
+            isShowcaseDocument: false,
+            elements: null));
+
+        // 2. Showcase link document is intentionally excluded by the exporter -> returns false.
+        Assert.False(Tiles3DGeometryExtractor.HasExportable3DGeometryDescriptor(
+            linkDocumentLoaded: true,
+            isShowcaseDocument: true,
+            elements: new[]
+            {
+                new Tiles3DGeometryExtractor.ExportableElementDescriptor
+                {
+                    HasModelCategory = true,
+                    Geometry = new[]
+                    {
+                        new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                        {
+                            Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Solid,
+                            HasFaces = true,
+                            Volume = 10.0,
+                        },
+                    },
+                },
+            }));
+
+        // 3. Rooms-only / coordination link with room separation lines (Curve/Other), 2D DWG lines,
+        //    Project Base Point / Survey Point, K_Footprint-only families, showcase elements,
+        //    view-specific elements, and zero-volume solids -> returns FALSE (no false-positive KZ-HO-002 fail!).
+        var nonExportableElements = new[]
+        {
+            // Room separation line / 2D DWG linework (Model category, only curves/other)
+            new Tiles3DGeometryExtractor.ExportableElementDescriptor
+            {
+                HasModelCategory = true,
+                Geometry = new[]
+                {
+                    new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                    {
+                        Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Other,
+                    },
+                },
+            },
+            // Project Base Point / Survey Point (Model category, zero-volume solid)
+            new Tiles3DGeometryExtractor.ExportableElementDescriptor
+            {
+                HasModelCategory = true,
+                Geometry = new[]
+                {
+                    new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                    {
+                        Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Solid,
+                        HasFaces = true,
+                        Volume = 1e-12,
+                    },
+                },
+            },
+            // Family with ONLY K_Footprint geometry inside a GeometryInstance
+            new Tiles3DGeometryExtractor.ExportableElementDescriptor
+            {
+                HasModelCategory = true,
+                Geometry = new[]
+                {
+                    new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                    {
+                        Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.GeometryInstance,
+                        Children = new[]
+                        {
+                            new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                            {
+                                Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Solid,
+                                SubcategoryName = "K_Footprint",
+                                HasFaces = true,
+                                Volume = 5.0,
+                            },
+                        },
+                    },
+                },
+            },
+            // Showcase element (excluded even with solid)
+            new Tiles3DGeometryExtractor.ExportableElementDescriptor
+            {
+                HasModelCategory = true,
+                IsShowcaseElement = true,
+                Geometry = new[]
+                {
+                    new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                    {
+                        Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Solid,
+                        HasFaces = true,
+                        Volume = 5.0,
+                    },
+                },
+            },
+            // View-specific element (excluded)
+            new Tiles3DGeometryExtractor.ExportableElementDescriptor
+            {
+                HasModelCategory = true,
+                ViewSpecific = true,
+                Geometry = new[]
+                {
+                    new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                    {
+                        Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Mesh,
+                        NumTriangles = 12,
+                    },
+                },
+            },
+            // Zero-triangle mesh
+            new Tiles3DGeometryExtractor.ExportableElementDescriptor
+            {
+                HasModelCategory = true,
+                Geometry = new[]
+                {
+                    new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                    {
+                        Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Mesh,
+                        NumTriangles = 0,
+                    },
+                },
+            },
+        };
+        Assert.False(Tiles3DGeometryExtractor.HasExportable3DGeometryDescriptor(
+            linkDocumentLoaded: true,
+            isShowcaseDocument: false,
+            elements: nonExportableElements));
+
+        // 4. Nested GeometryInstance with a real non-excluded Solid (faces + Volume > 1e-9) -> returns TRUE.
+        Assert.True(Tiles3DGeometryExtractor.HasExportable3DGeometryDescriptor(
+            linkDocumentLoaded: true,
+            isShowcaseDocument: false,
+            elements: new[]
+            {
+                new Tiles3DGeometryExtractor.ExportableElementDescriptor
+                {
+                    HasModelCategory = true,
+                    Geometry = new[]
+                    {
+                        new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                        {
+                            Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.GeometryInstance,
+                            Children = new[]
+                            {
+                                new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                                {
+                                    Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Solid,
+                                    SubcategoryName = "Floors",
+                                    HasFaces = true,
+                                    Volume = 0.25,
+                                },
+                            },
+                        },
+                    },
+                },
+            }));
+
+        // 5. Direct non-excluded Mesh with NumTriangles > 0 -> returns TRUE.
+        Assert.True(Tiles3DGeometryExtractor.HasExportable3DGeometryDescriptor(
+            linkDocumentLoaded: true,
+            isShowcaseDocument: false,
+            elements: new[]
+            {
+                new Tiles3DGeometryExtractor.ExportableElementDescriptor
+                {
+                    HasModelCategory = true,
+                    Geometry = new[]
+                    {
+                        new Tiles3DGeometryExtractor.ExportableGeometryPrimitiveDescriptor
+                        {
+                            Kind = Tiles3DGeometryExtractor.ExportableGeometryPrimitiveKind.Mesh,
+                            NumTriangles = 4,
+                        },
+                    },
+                },
+            }));
+    }
+
+    [Fact]
     public void Elements_json_without_gis_data_has_no_gis_fields()
     {
         Tiles3DExportPackage package = IndexPackage(Cube("wall-1", 0d), Cube("wall-2", 5d));

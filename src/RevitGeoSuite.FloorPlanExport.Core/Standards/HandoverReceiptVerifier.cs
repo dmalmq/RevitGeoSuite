@@ -452,7 +452,9 @@ public static class HandoverReceiptVerifier
         List<string> failedRuleIds = new();
         List<string> expiredWaiverRuleIds = new();
         List<string> activeWaiverRuleIds = new();
-        Dictionary<string, string> ruleStatuses = new(StringComparer.Ordinal);
+        Dictionary<string, string> ruleStatuses = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seenSingleRowRuleIds = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seenRuleItemPairs = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> evaluatedRuleIds = new(StringComparer.Ordinal);
         HashSet<string> passingExportProbeIds = new(StringComparer.Ordinal);
 
@@ -467,6 +469,25 @@ public static class HandoverReceiptVerifier
             if (string.IsNullOrWhiteSpace(ruleId))
             {
                 return Malformed("Receipt rule row is missing a ruleId.", effectiveCheckUtc);
+            }
+
+            string legacyItemId = (StringValue(rowObj["legacyItemId"]) ?? string.Empty).Trim();
+            bool allowsMultipleLegacyItems = RuleCatalog.TryLookup(ruleId!, out RuleCatalogEntry catalogEntry)
+                && catalogEntry.LegacyItemIds.Count > 1;
+            if (!allowsMultipleLegacyItems)
+            {
+                if (!seenSingleRowRuleIds.Add(ruleId!))
+                {
+                    return Malformed($"Receipt rules array contains duplicate ruleId '{ruleId}'.", effectiveCheckUtc);
+                }
+            }
+            else
+            {
+                string pairKey = $"{ruleId!.Trim()}\u001F{legacyItemId}";
+                if (!seenRuleItemPairs.Add(pairKey))
+                {
+                    return Malformed($"Receipt rules array contains duplicate rule row '{ruleId}' ({legacyItemId}).", effectiveCheckUtc);
+                }
             }
 
             string? statusText = StringValue(rowObj["status"]);
@@ -488,6 +509,25 @@ public static class HandoverReceiptVerifier
                 if (waiverToken is not JObject waiverObj)
                 {
                     return Malformed($"Receipt rule '{ruleId}' has a malformed waiver object.", effectiveCheckUtc);
+                }
+
+                string? waiverRuleId = StringValue(waiverObj["ruleId"]);
+                if (string.IsNullOrWhiteSpace(waiverRuleId)
+                    || !string.Equals(waiverRuleId!.Trim(), ruleId!.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return Malformed($"Receipt rule '{ruleId}' waiver ruleId '{waiverRuleId ?? "(missing)"}' does not match the row ruleId.", effectiveCheckUtc);
+                }
+
+                string? waiverReason = StringValue(waiverObj["reason"]);
+                if (string.IsNullOrWhiteSpace(waiverReason))
+                {
+                    return Malformed($"Receipt rule '{ruleId}' waiver is missing a non-empty reason.", effectiveCheckUtc);
+                }
+
+                string? waiverApprovedBy = StringValue(waiverObj["approvedBy"]);
+                if (string.IsNullOrWhiteSpace(waiverApprovedBy))
+                {
+                    return Malformed($"Receipt rule '{ruleId}' waiver is missing a non-empty approvedBy.", effectiveCheckUtc);
                 }
 
                 if (!HandoverWaiverEvaluator.IsWaivable(ruleId))
@@ -673,13 +713,91 @@ public static class HandoverReceiptVerifier
             return Malformed("Receipt heavyFamilies.totalModelTriangles is missing or invalid.", effectiveCheckUtc);
         }
 
-        if (reportedTotalTriangles > reportedModelBudget
-            && ruleStatuses.TryGetValue("KZ-HO-003", out string? ho3Status)
+        if (!TryReadNonNegativeInteger(heavyObj["exceedingFamilyCount"], out int exceedingFamilyCount))
+        {
+            return Malformed("Receipt heavyFamilies.exceedingFamilyCount is missing or negative.", effectiveCheckUtc);
+        }
+
+        if (!TryReadNonNegativeInteger(heavyObj["measurementFailureCount"], out int measurementFailureCount))
+        {
+            return Malformed("Receipt heavyFamilies.measurementFailureCount is missing or negative.", effectiveCheckUtc);
+        }
+
+        if (heavyObj["topFamilies"] is not JArray topFamiliesArray)
+        {
+            return Malformed("Receipt heavyFamilies.topFamilies is missing or not an array.", effectiveCheckUtc);
+        }
+
+        bool anyTopFamilyExceedsBudget = false;
+        foreach (JToken familyToken in topFamiliesArray)
+        {
+            if (familyToken is not JObject familyObj)
+            {
+                return Malformed("Receipt heavyFamilies.topFamilies contains a non-object entry.", effectiveCheckUtc);
+            }
+
+            if (!TryReadNonNegativeLong(familyObj["maxTrianglesPerInstance"], out long entryMaxTriangles))
+            {
+                return Malformed("Receipt heavyFamilies.topFamilies entry is missing a valid non-negative maxTrianglesPerInstance.", effectiveCheckUtc);
+            }
+
+            int effectiveEntryBudget = reportedPerInstanceBudget;
+            JToken? entryBudgetToken = familyObj["triangleBudgetPerInstance"];
+            if (entryBudgetToken != null && entryBudgetToken.Type != JTokenType.Null)
+            {
+                if (!TryReadNonNegativeInteger(entryBudgetToken, out int entryBudget)
+                    || entryBudget <= 0
+                    || entryBudget > HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget)
+                {
+                    return new HandoverVerificationResult(
+                        HandoverVerificationStatus.VerdictFail,
+                        $"Receipt heavyFamilies.topFamilies entry triangleBudgetPerInstance ({entryBudgetToken.ToString(Formatting.None)}) is invalid or exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget}).",
+                        receiptVerdict: parsedVerdict,
+                        receiptGeneratedUtc: generatedUtc,
+                        verifiedUtc: effectiveCheckUtc,
+                        documentVersionGuid: documentVersionGuid,
+                        numberOfSaves: numberOfSaves,
+                        activeWaiverRuleIds: activeWaiverRuleIds,
+                        failedRuleIds: new[] { "KZ-HO-003" });
+                }
+
+                effectiveEntryBudget = Math.Min(entryBudget, reportedPerInstanceBudget);
+            }
+
+            bool entryExceedsFlag = familyObj["exceedsBudget"]?.Type == JTokenType.Boolean
+                && (bool)familyObj["exceedsBudget"]!;
+            if (entryExceedsFlag || entryMaxTriangles > effectiveEntryBudget)
+            {
+                anyTopFamilyExceedsBudget = true;
+            }
+        }
+
+        bool exceedsModelBudgetFlag = heavyObj["exceedsModelBudget"]?.Type == JTokenType.Boolean
+            && (bool)heavyObj["exceedsModelBudget"]!;
+
+        if (ruleStatuses.TryGetValue("KZ-HO-003", out string? ho3Status)
             && string.Equals(ho3Status, "pass", StringComparison.Ordinal))
         {
-            return Malformed(
-                $"Receipt KZ-HO-003 reports 'pass' while heavyFamilies.totalModelTriangles ({reportedTotalTriangles}) exceeds modelTriangleBudget ({reportedModelBudget}).",
-                effectiveCheckUtc);
+            if (reportedTotalTriangles > reportedModelBudget || exceedsModelBudgetFlag)
+            {
+                return Malformed(
+                    $"Receipt KZ-HO-003 reports 'pass' while heavyFamilies.totalModelTriangles ({reportedTotalTriangles}) exceeds modelTriangleBudget ({reportedModelBudget}).",
+                    effectiveCheckUtc);
+            }
+
+            if (exceedingFamilyCount > 0 || anyTopFamilyExceedsBudget)
+            {
+                return Malformed(
+                    $"Receipt KZ-HO-003 reports 'pass' while heavyFamilies contains per-instance triangle budget violation(s) (exceedingFamilyCount={exceedingFamilyCount}).",
+                    effectiveCheckUtc);
+            }
+
+            if (measurementFailureCount > 0)
+            {
+                return Malformed(
+                    $"Receipt KZ-HO-003 reports 'pass' while heavyFamilies.measurementFailureCount is {measurementFailureCount}.",
+                    effectiveCheckUtc);
+            }
         }
 
         string okMessage = recomputedVerdict == HandoverReceiptVerdict.PassWithWaivers

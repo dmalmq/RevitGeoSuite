@@ -273,6 +273,140 @@ public sealed class RvtBasicFileInfoAndVerifierTests
     }
 
     [Fact]
+    public void AcceptanceVerifierValidatesWaiverIdentityDuplicateRulesAndPerInstanceBudgetConsistency()
+    {
+        string passJson = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 10, null).ToJson();
+        string waivedJson = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.PassWithWaivers, DocGuid, 10, GeneratedUtc.AddDays(30)).ToJson();
+
+        // 1. Valid matching waiver is accepted as PASS_WITH_WAIVERS.
+        HandoverVerificationResult validWaiverRes = HandoverReceiptVerifier.VerifyForAcceptance(waivedJson, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.True(validWaiverRes.IsValid, validWaiverRes.Reason);
+        Assert.Equal(HandoverReceiptVerdict.PassWithWaivers, validWaiverRes.ReceiptVerdict);
+
+        // 2. Forged waiver with mismatched ruleId -> rejected as MalformedJson!
+        string mismatchedWaiverRule = ResealJson(waivedJson, root =>
+        {
+            JObject row = (JObject)((JArray)root["rules"]!).First(r => r["waiver"] != null && r["waiver"]!.Type == JTokenType.Object);
+            ((JObject)row["waiver"]!)["ruleId"] = "KZ-HO-003";
+        });
+        HandoverVerificationResult mismatchRes = HandoverReceiptVerifier.VerifyForAcceptance(mismatchedWaiverRule, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(mismatchRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, mismatchRes.Status);
+
+        // 3. Forged waiver with blank reason -> rejected as MalformedJson!
+        string blankReason = ResealJson(waivedJson, root =>
+        {
+            JObject row = (JObject)((JArray)root["rules"]!).First(r => r["waiver"] != null && r["waiver"]!.Type == JTokenType.Object);
+            ((JObject)row["waiver"]!)["reason"] = "   ";
+        });
+        HandoverVerificationResult blankReasonRes = HandoverReceiptVerifier.VerifyForAcceptance(blankReason, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(blankReasonRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, blankReasonRes.Status);
+
+        // 4. Forged waiver with blank approvedBy -> rejected as MalformedJson!
+        string blankApprovedBy = ResealJson(waivedJson, root =>
+        {
+            JObject row = (JObject)((JArray)root["rules"]!).First(r => r["waiver"] != null && r["waiver"]!.Type == JTokenType.Object);
+            ((JObject)row["waiver"]!)["approvedBy"] = "";
+        });
+        HandoverVerificationResult blankApproverRes = HandoverReceiptVerifier.VerifyForAcceptance(blankApprovedBy, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(blankApproverRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, blankApproverRes.Status);
+
+        // 5. Duplicate KZ-HO-003 rows (e.g. pass followed by not_applicable) -> rejected as MalformedJson!
+        string duplicateKzHo003 = ResealJson(passJson, root =>
+        {
+            JArray rules = (JArray)root["rules"]!;
+            rules.Add(new JObject
+            {
+                ["ruleId"] = "kz-ho-003",
+                ["legacyItemId"] = "handover-heavy-families",
+                ["severity"] = "warning",
+                ["status"] = "not_applicable",
+                ["count"] = 0,
+                ["summary"] = "Duplicate",
+            });
+        });
+        HandoverVerificationResult dupRes = HandoverReceiptVerifier.VerifyForAcceptance(duplicateKzHo003, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(dupRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, dupRes.Status);
+
+        // 6. KZ-HO-003: pass with exceedingFamilyCount > 0 -> rejected as MalformedJson!
+        string exceedingFamilyPass = ResealJson(passJson, root =>
+        {
+            ((JObject)root["heavyFamilies"]!)["exceedingFamilyCount"] = 1;
+        });
+        Assert.Equal(
+            HandoverVerificationStatus.MalformedJson,
+            HandoverReceiptVerifier.VerifyForAcceptance(exceedingFamilyPass, DocGuid, 10, GeneratedUtc.AddHours(1)).Status);
+
+        // 7. KZ-HO-003: pass with measurementFailureCount > 0 -> rejected as MalformedJson!
+        string measurementFailurePass = ResealJson(passJson, root =>
+        {
+            ((JObject)root["heavyFamilies"]!)["measurementFailureCount"] = 2;
+        });
+        Assert.Equal(
+            HandoverVerificationStatus.MalformedJson,
+            HandoverReceiptVerifier.VerifyForAcceptance(measurementFailurePass, DocGuid, 10, GeneratedUtc.AddHours(1)).Status);
+
+        // 8. Negative exceedingFamilyCount or measurementFailureCount -> rejected as MalformedJson!
+        string negativeCount = ResealJson(passJson, root =>
+        {
+            ((JObject)root["heavyFamilies"]!)["measurementFailureCount"] = -1;
+        });
+        Assert.Equal(
+            HandoverVerificationStatus.MalformedJson,
+            HandoverReceiptVerifier.VerifyForAcceptance(negativeCount, DocGuid, 10, GeneratedUtc.AddHours(1)).Status);
+
+        // 9. KZ-HO-003: pass with a topFamilies entry exceeding per-instance budget -> rejected as MalformedJson!
+        string topFamilyOverBudgetPass = ResealJson(passJson, root =>
+        {
+            JObject firstFam = (JObject)((JArray)((JObject)root["heavyFamilies"]!)["topFamilies"]!)[0];
+            firstFam["maxTrianglesPerInstance"] = 1200;
+        });
+        Assert.Equal(
+            HandoverVerificationStatus.MalformedJson,
+            HandoverReceiptVerifier.VerifyForAcceptance(topFamilyOverBudgetPass, DocGuid, 10, GeneratedUtc.AddHours(1)).Status);
+
+        // 10. Exact boundary totalModelTriangles == 500,000 passes cleanly!
+        string exactBoundaryPass = ResealJson(passJson, root =>
+        {
+            ((JObject)root["heavyFamilies"]!)["totalModelTriangles"] = 500_000;
+        });
+        HandoverVerificationResult boundaryRes = HandoverReceiptVerifier.VerifyForAcceptance(exactBoundaryPass, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.True(boundaryRes.IsValid, boundaryRes.Reason);
+        Assert.Equal(HandoverReceiptVerdict.Pass, boundaryRes.ReceiptVerdict);
+
+        // 11. Waived over-budget KZ-HO-003 with valid matching maintainer waiver passes as PASS_WITH_WAIVERS!
+        string overBudgetWaivers = HandoverWaiverFile.Serialize(new[]
+        {
+            new HandoverWaiverEntry("KZ-HO-003", "Approved curved skylight mesh exception", "Maintainer", GeneratedUtc.AddDays(30), scope: HostModelId),
+        });
+        ContractorHandoverCheckResult waivedHo3Run = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = ContractorHandoverCheckRunnerTests.BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("Custom_Skylight", "Custom_Skylight", "OST_GenericModel", 1, 2_400),
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 20),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 620_000, hostModelTriangleCount: 620_000),
+            WaiversJson = overBudgetWaivers,
+            Model = new HandoverReceiptModel("model-1", DocGuid, 10, "host"),
+            GeneratedUtc = GeneratedUtc,
+        });
+        Assert.Equal(HandoverReceiptVerdict.PassWithWaivers, waivedHo3Run.Verdict);
+        HandoverVerificationResult waivedHo3Verify = HandoverReceiptVerifier.VerifyForAcceptance(
+            waivedHo3Run.ReceiptJson,
+            DocGuid,
+            10,
+            GeneratedUtc.AddHours(1));
+        Assert.True(waivedHo3Verify.IsValid, waivedHo3Verify.Reason);
+        Assert.Equal(HandoverReceiptVerdict.PassWithWaivers, waivedHo3Verify.ReceiptVerdict);
+        Assert.Contains("KZ-HO-003", waivedHo3Verify.ActiveWaiverRuleIds);
+    }
+
+    [Fact]
     public void CustomVersionReaderAbstractionIntegratesWithVerifyJsonAgainstRvtFile()
     {
         HandoverReceipt receipt = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 9, waiverExpiry: null);
