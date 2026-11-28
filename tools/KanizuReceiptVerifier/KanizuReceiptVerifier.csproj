@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Standalone cross-platform CLI tool for zero-open .rvt handover receipt verification (T11).
+    Extracts Revit BasicFileInfo directly from the .rvt OLE2/CFBF container without opening Revit,
+    checks receipt SHA-256 tamper seal, schema, DocumentVersion GUID, NumberOfSaves, receipt
+    verdict (PASS / PASS_WITH_WAIVERS vs FAIL), and re-checks waiver expiration at verify time.
+
+    Run via:
+      dotnet run -project tools/KanizuReceiptVerifier -p:TargetFramework=net10.0 -p:RevitTargetFramework=net10.0 -p:RuntimeIdentifier= - - -rvt model.rvt - -receipt handover-receipt.json
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(RevitTargetFramework)</TargetFramework>
+    <RootNamespace>KanizuReceiptVerifier</RootNamespace>
+    <AssemblyName>KanizuReceiptVerifier</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- Keep this tool's build output out of the add-in deploy folder set by Directory.Build.props. -->
+    <OutputPath>$(MSBuildThisFileDirectory)bin\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
+    <UseCommonOutputDirectory>false</UseCommonOutputDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\RevitGeoSuite.FloorPlanExport.Core.csproj" />
+  </ItemGroup>
+
+</Project>

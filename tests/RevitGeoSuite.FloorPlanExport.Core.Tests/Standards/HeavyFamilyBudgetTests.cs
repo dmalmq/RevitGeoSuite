@@ -1,0 +1,159 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using Xunit;
+
+namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Standards;
+
+public sealed class HeavyFamilyBudgetTests
+{
+    private static readonly DateTime FixedUtc = new(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+    private static readonly Guid DocVersion = new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+
+    [Fact]
+    public void RanksTop10DeterministicallyWithExactTieBreaking()
+    {
+        List<FamilyTriangleSample> samples = new();
+
+        // Add 14 families, including exact total-triangle ties to verify deterministic tie-breaking.
+        samples.Add(new FamilyTriangleSample("Fam_Tie_B", "Fam_Tie_B", "OST_GenericModel", instanceCount: 10, trianglesPerInstance: 500)); // 5000
+        samples.Add(new FamilyTriangleSample("Fam_Tie_A", "Fam_Tie_A", "OST_GenericModel", instanceCount: 10, trianglesPerInstance: 500)); // 5000 (beats B by name)
+        samples.Add(new FamilyTriangleSample("Fam_Tie_HigherPerInst", "Fam_Tie_HigherPerInst", "OST_GenericModel", instanceCount: 5, trianglesPerInstance: 1000)); // 5000 (beats A/B by tris/inst)
+        samples.Add(new FamilyTriangleSample("Vendor_Heavy_Escalator", "Vendor_Heavy_Escalator", "OST_SpecialityEquipment", instanceCount: 4, trianglesPerInstance: 25000)); // 100000 (#1)
+        samples.Add(new FamilyTriangleSample("Vendor_Heavy_Gate", "Vendor_Heavy_Gate", "OST_SpecialityEquipment", instanceCount: 20, trianglesPerInstance: 2000)); // 40000 (#2)
+
+        for (int i = 1; i <= 9; i++)
+        {
+            samples.Add(new FamilyTriangleSample($"KNZ_Item_{i:00}", $"KNZ_Item_{i:00}", "OST_Furniture", instanceCount: 2, trianglesPerInstance: 100 * i));
+        }
+
+        // Duplicate sample for Vendor_Heavy_Gate should aggregate cleanly (+10 instances, +20000 tris -> 60000 total).
+        samples.Add(new FamilyTriangleSample("Vendor_Heavy_Gate", "Vendor_Heavy_Gate", "OST_SpecialityEquipment", instanceCount: 10, trianglesPerInstance: 2000));
+
+        HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(samples);
+
+        Assert.Equal(14, breakdown.TotalFamilyCount);
+        Assert.Equal(10, breakdown.TopFamilies.Count);
+        Assert.Equal(1, breakdown.TopFamilies[0].Rank);
+        Assert.Equal("Vendor_Heavy_Escalator", breakdown.TopFamilies[0].FamilyName);
+        Assert.Equal(100_000, breakdown.TopFamilies[0].TotalTriangles);
+        Assert.True(breakdown.TopFamilies[0].ExceedsPerInstanceBudget);
+
+        Assert.Equal(2, breakdown.TopFamilies[1].Rank);
+        Assert.Equal("Vendor_Heavy_Gate", breakdown.TopFamilies[1].FamilyName);
+        Assert.Equal(30, breakdown.TopFamilies[1].InstanceCount);
+        Assert.Equal(60_000, breakdown.TopFamilies[1].TotalTriangles);
+
+        // Tie-break at 5,000 total triangles: HigherPerInst (1000/inst) -> Fam_Tie_A -> Fam_Tie_B.
+        Assert.Equal("Fam_Tie_HigherPerInst", breakdown.TopFamilies[2].FamilyName);
+        Assert.Equal("Fam_Tie_A", breakdown.TopFamilies[3].FamilyName);
+        Assert.Equal("Fam_Tie_B", breakdown.TopFamilies[4].FamilyName);
+
+        // Percentages match TotalModelTriangles.
+        double expectedPct0 = Math.Round((100.0 * 100_000) / breakdown.TotalModelTriangles, 2, MidpointRounding.AwayFromZero);
+        Assert.Equal(expectedPct0, breakdown.TopFamilies[0].PercentOfTotalBudget);
+        Assert.True(breakdown.TopFamiliesTriangleSharePercent > 90.0);
+        Assert.True(breakdown.TopFamiliesTriangleSharePercent <= 100.0);
+
+        // Reversed input order produces identical output.
+        samples.Reverse();
+        HeavyFamilyBreakdown reversed = HeavyFamilyBudgetAnalyzer.Analyze(samples);
+        Assert.Equal(
+            breakdown.TopFamilies.Select(f => $"{f.Rank}:{f.FamilyName}:{f.TotalTriangles}"),
+            reversed.TopFamilies.Select(f => $"{f.Rank}:{f.FamilyName}:{f.TotalTriangles}"));
+    }
+
+    [Fact]
+    public void EmptyOrZeroTriangleInputProducesCleanZeroBreakdown()
+    {
+        HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(new[]
+        {
+            new FamilyTriangleSample("ZeroInst", null, "OST_GenericModel", 0, 100),
+            new FamilyTriangleSample("ZeroTri", null, "OST_GenericModel", 5, 0),
+        });
+
+        Assert.Equal(0, breakdown.TotalModelTriangles);
+        Assert.Equal(0, breakdown.TotalFamilyCount);
+        Assert.Empty(breakdown.TopFamilies);
+        Assert.Equal(0d, breakdown.TopFamiliesTriangleSharePercent);
+        Assert.False(breakdown.HasAnyBudgetViolation);
+    }
+
+    [Fact]
+    public void SanitizesPathsEmailsAndCoordinatesInFamilyNamesWhilePreservingJapaneseAndStarterKitNames()
+    {
+        FamilyTriangleSample[] samples =
+        {
+            new(@"C:\Users\alice\TokyoStation_35.6812,139.7671_Bench_alice@corp.example", null, "OST_Furniture", 4, 1500),
+            new("j エスカレータ-lightweight", "KNZ_CIRC_Escalator", "OST_SpecialityEquipment", 2, 420, triangleBudgetPerInstance: 600),
+        };
+
+        HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(samples);
+
+        HandoverReceipt receipt = new(
+            kitVersion: "1.0.0",
+            standardVersion: 3,
+            kanizuRevitVersion: "2.1.3",
+            generatedUtc: FixedUtc,
+            mode: "project",
+            profile: "contractor",
+            verdict: HandoverReceiptVerdict.Pass,
+            scorePercent: 100,
+            model: new HandoverReceiptModel("model-1", DocVersion, 7, "host"),
+            rules: new[]
+            {
+                new HandoverRuleRow("KZ-HO-003", "handover-heavy-families", HandoverRuleSeverity.Warning, HandoverRuleStatus.Pass, 0, "OK"),
+            },
+            heavyFamilies: breakdown);
+
+        string json = receipt.ToJson();
+        string html = HandoverReceiptHtmlRenderer.Render(receipt);
+
+        // Privacy assertions: zero local paths, emails, usernames, or coordinates leaked.
+        foreach (string forbidden in new[] { @"C:\Users", "alice", "corp.example", "35.6812", "139.7671" })
+        {
+            Assert.DoesNotContain(forbidden, json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(forbidden, html, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Clean Starter Kit & Japanese family names preserved and rendered in bilingual HTML.
+        Assert.Contains("j エスカレータ-lightweight", json, StringComparison.Ordinal);
+        Assert.Contains("j エスカレータ-lightweight", html, StringComparison.Ordinal);
+        Assert.Contains("Top-10 Heaviest Families (3D Budget)", html, StringComparison.Ordinal);
+        Assert.Contains("3D ポリゴン上位 10 ファミリ", html, StringComparison.Ordinal);
+
+        // JSON schema & SHA-256 verification succeeds with heavyFamilies included.
+        JObject root = JObject.Parse(json);
+        Assert.NotNull(root["heavyFamilies"]);
+        Assert.Equal(2, ((JArray)root["heavyFamilies"]!["topFamilies"]!).Count);
+        Assert.True(HandoverReceiptVerifier.Verify(json, DocVersion, 7).IsValid);
+    }
+
+    [Fact]
+    public void HtmlRendererEscapesMaliciousFamilyNameAgainstXss()
+    {
+        HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(new[]
+        {
+            new FamilyTriangleSample("<script>alert('xss')</script>Bench", null, "OST_Furniture", 1, 900),
+        });
+
+        HandoverReceipt receipt = new(
+            kitVersion: "1.0.0",
+            standardVersion: 3,
+            kanizuRevitVersion: "2.1.3",
+            generatedUtc: FixedUtc,
+            mode: "project",
+            profile: "contractor",
+            verdict: HandoverReceiptVerdict.Pass,
+            scorePercent: 100,
+            model: new HandoverReceiptModel("model-1", DocVersion, 3, "host"),
+            rules: Array.Empty<HandoverRuleRow>(),
+            heavyFamilies: breakdown);
+
+        string html = HandoverReceiptHtmlRenderer.Render(receipt);
+        Assert.DoesNotContain("<script>", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("&lt;script&gt;", html, StringComparison.Ordinal);
+    }
+}
