@@ -10,6 +10,30 @@ public static class RevitHandoverReceiptVerifier
 {
     public static HandoverVerificationResult Verify(string receiptJson, string projectPath)
     {
+        return VerifyInternal(receiptJson, projectPath, checkAcceptancePolicy: false, verifiedUtc: null, allowPassWithWaivers: true);
+    }
+
+    /// <summary>
+    /// Full zero-open acceptance verification using Revit's <c>BasicFileInfo.Extract(path).GetDocumentVersion()</c>:
+    /// checks SHA-256 hash, schema, <c>documentVersionGuid</c>, <c>numberOfSaves</c>, receipt verdict
+    /// (<c>PASS</c> / <c>PASS_WITH_WAIVERS</c> vs <c>FAIL</c>), and re-checks waiver expiry at <paramref name="verifiedUtc"/>.
+    /// </summary>
+    public static HandoverVerificationResult VerifyForAcceptance(
+        string receiptJson,
+        string projectPath,
+        DateTime? verifiedUtc = null,
+        bool allowPassWithWaivers = true)
+    {
+        return VerifyInternal(receiptJson, projectPath, checkAcceptancePolicy: true, verifiedUtc ?? DateTime.UtcNow, allowPassWithWaivers);
+    }
+
+    private static HandoverVerificationResult VerifyInternal(
+        string receiptJson,
+        string projectPath,
+        bool checkAcceptancePolicy,
+        DateTime? verifiedUtc,
+        bool allowPassWithWaivers)
+    {
         if (string.IsNullOrWhiteSpace(projectPath)
             || !string.Equals(Path.GetExtension(projectPath), ".rvt", StringComparison.OrdinalIgnoreCase))
         {
@@ -20,7 +44,8 @@ public static class RevitHandoverReceiptVerifier
         {
             return new HandoverVerificationResult(
                 HandoverVerificationStatus.UnreadableDocument,
-                "The target .rvt project file could not be found.");
+                "The target .rvt project file could not be found.",
+                verifiedUtc: verifiedUtc);
         }
 
         BasicFileInfo? file;
@@ -32,7 +57,8 @@ public static class RevitHandoverReceiptVerifier
         {
             return new HandoverVerificationResult(
                 HandoverVerificationStatus.UnreadableDocument,
-                "Could not read BasicFileInfo from the target .rvt project.");
+                "Could not read BasicFileInfo from the target .rvt project.",
+                verifiedUtc: verifiedUtc);
         }
 
         if (file == null || !file.IsValidObject)
@@ -40,7 +66,8 @@ public static class RevitHandoverReceiptVerifier
             file?.Dispose();
             return new HandoverVerificationResult(
                 HandoverVerificationStatus.UnreadableDocument,
-                "Could not read BasicFileInfo from the target .rvt project.");
+                "Could not read BasicFileInfo from the target .rvt project.",
+                verifiedUtc: verifiedUtc);
         }
 
         using (file)
@@ -54,7 +81,8 @@ public static class RevitHandoverReceiptVerifier
             {
                 return new HandoverVerificationResult(
                     HandoverVerificationStatus.InvalidDocumentVersion,
-                    "The target .rvt project does not expose a readable document version.");
+                    "The target .rvt project does not expose a readable document version.",
+                    verifiedUtc: verifiedUtc);
             }
 
             if (version == null || !version.IsValidObject)
@@ -62,7 +90,8 @@ public static class RevitHandoverReceiptVerifier
                 version?.Dispose();
                 return new HandoverVerificationResult(
                     HandoverVerificationStatus.InvalidDocumentVersion,
-                    "The target .rvt project does not expose a valid document version.");
+                    "The target .rvt project does not expose a valid document version.",
+                    verifiedUtc: verifiedUtc);
             }
 
             using (version)
@@ -71,10 +100,13 @@ public static class RevitHandoverReceiptVerifier
                 {
                     return new HandoverVerificationResult(
                         HandoverVerificationStatus.InvalidDocumentVersion,
-                        "The target .rvt project has an uninitialized document version or save count.");
+                        "The target .rvt project has an uninitialized document version or save count.",
+                        verifiedUtc: verifiedUtc);
                 }
 
-                return HandoverReceiptVerifier.Verify(receiptJson, version.VersionGUID, version.NumberOfSaves);
+                return checkAcceptancePolicy
+                    ? HandoverReceiptVerifier.VerifyForAcceptance(receiptJson, version.VersionGUID, version.NumberOfSaves, verifiedUtc, allowPassWithWaivers)
+                    : HandoverReceiptVerifier.Verify(receiptJson, version.VersionGUID, version.NumberOfSaves);
             }
         }
     }

@@ -55,6 +55,11 @@ jobs:
     - name: Run .NET tests
       run: dotnet test --no-build --configuration Release --verbosity normal
 
+    - name: Build and smoke-test KanizuReceiptVerifier CLI
+      run: |
+        dotnet build tools/KanizuReceiptVerifier/KanizuReceiptVerifier.csproj --configuration Release
+        dotnet run --project tools/KanizuReceiptVerifier/KanizuReceiptVerifier.csproj --configuration Release --no-build -- --help
+
     - name: Run pyRevit extension tests
       run: python -m unittest discover -s pyrevit/KanizuGIS.extension/tests
 
@@ -129,6 +134,11 @@ jobs:
 
     - name: Run .NET tests
       run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027 --verbosity normal
+
+    - name: Build and smoke-test KanizuReceiptVerifier CLI (.NET 10)
+      run: |
+        dotnet build tools/KanizuReceiptVerifier/KanizuReceiptVerifier.csproj --configuration Release -p:RevitYear=2027
+        dotnet run --project tools/KanizuReceiptVerifier/KanizuReceiptVerifier.csproj --configuration Release -p:RevitYear=2027 --no-build -- --help
 
     - name: Verify TypeScript contracts from the .NET 10 generator
       run: git diff --exit-code -- src/RevitGeoSuite.SharedUI.Web/src/lib/bridge/contracts.generated.ts

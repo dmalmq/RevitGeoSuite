@@ -59,6 +59,9 @@ public sealed class RuleCatalogTests
     [InlineData("KZ-FED-007")]
     [InlineData("KZ-FED-008")]
     [InlineData("KZ-FED-009")]
+    [InlineData("KZ-HO-001")]
+    [InlineData("KZ-HO-002")]
+    [InlineData("KZ-HO-003")]
     public void EveryExpectedCanonicalIdIsRegistered(string ruleId)
     {
         Assert.True(RuleCatalog.TryLookup(ruleId, out RuleCatalogEntry entry));
@@ -89,6 +92,9 @@ public sealed class RuleCatalogTests
     [InlineData("qa-schedule-doors", "KZ-TPL-003")]
     [InlineData("showcase-elements", "KZ-ELEM-005")]
     [InlineData("showcase-model-role", "KZ-FED-009")]
+    [InlineData("handover-export-2d", "KZ-HO-001")]
+    [InlineData("handover-export-3d", "KZ-HO-002")]
+    [InlineData("handover-heavy-families", "KZ-HO-003")]
     public void LegacyItemIdsResolveToCanonicalRule(string legacyId, string expectedRuleId)
     {
         Assert.Equal(expectedRuleId, RuleCatalog.CanonicalRuleId(legacyId));
@@ -133,6 +139,21 @@ public sealed class RuleCatalogTests
             string ruleId = $"KZ-FED-{i:000}";
             RuleCatalogEntry entry = RuleCatalog.Lookup(ruleId);
             Assert.Equal("federation", entry.Group);
+            Assert.False(string.IsNullOrWhiteSpace(entry.Title), $"{ruleId} missing English title.");
+            Assert.False(string.IsNullOrWhiteSpace(entry.Description), $"{ruleId} missing English description.");
+            Assert.False(string.IsNullOrWhiteSpace(entry.TitleJa), $"{ruleId} missing Japanese title.");
+            Assert.False(string.IsNullOrWhiteSpace(entry.DescriptionJa), $"{ruleId} missing Japanese description.");
+        }
+    }
+
+    [Fact]
+    public void HandoverRules001To003HaveBilingualMessages()
+    {
+        for (int i = 1; i <= 3; i++)
+        {
+            string ruleId = $"KZ-HO-{i:000}";
+            RuleCatalogEntry entry = RuleCatalog.Lookup(ruleId);
+            Assert.Equal("handover", entry.Group);
             Assert.False(string.IsNullOrWhiteSpace(entry.Title), $"{ruleId} missing English title.");
             Assert.False(string.IsNullOrWhiteSpace(entry.Description), $"{ruleId} missing English description.");
             Assert.False(string.IsNullOrWhiteSpace(entry.TitleJa), $"{ruleId} missing Japanese title.");

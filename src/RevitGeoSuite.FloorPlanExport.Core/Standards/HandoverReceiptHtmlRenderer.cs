@@ -41,7 +41,9 @@ public static class HandoverReceiptHtmlRenderer
         AppendKpiStrip(html, receipt);
         AppendModelBlock(html, receipt);
         AppendRulesTable(html, receipt);
+        AppendHeavyFamiliesTable(html, receipt.HeavyFamilies);
         AppendWaiversTable(html, waiverRows);
+        AppendWaiverIssuesTable(html, receipt.WaiverIssues);
         AppendFooter(html, sha);
 
         html.Append("</main>\n");
@@ -169,6 +171,73 @@ public static class HandoverReceiptHtmlRenderer
         html.Append("</tbody></table>\n");
     }
 
+    private static void AppendHeavyFamiliesTable(StringBuilder html, HeavyFamilyBreakdown? breakdown)
+    {
+        if (breakdown is null)
+        {
+            return;
+        }
+
+        html.Append("<h2>Top-10 Heaviest Families (3D Budget) <span class=\"ja\" lang=\"ja\">／ 3D ポリゴン上位 10 ファミリ</span></h2>\n");
+        html.Append("<div class=\"kpi\">\n");
+        AppendTile(
+            html,
+            "Total 3D triangles",
+            "総 3D 三角形数",
+            Html(breakdown.TotalModelTriangles.ToString("N0", CultureInfo.InvariantCulture)));
+        AppendTile(
+            html,
+            "Model budget",
+            "モデル上限",
+            Html(breakdown.ModelTriangleBudget.ToString("N0", CultureInfo.InvariantCulture)));
+        AppendTile(
+            html,
+            "Top-10 share",
+            "上位 10 占有率",
+            Html(breakdown.TopFamiliesTriangleSharePercent.ToString("0.00", CultureInfo.InvariantCulture) + "%"));
+        AppendTile(
+            html,
+            "Families measured",
+            "計測ファミリ数",
+            Html(breakdown.TotalFamilyCount.ToString(CultureInfo.InvariantCulture)));
+        html.Append("</div>\n");
+
+        if (breakdown.TopFamilies.Count == 0)
+        {
+            html.Append("<p class=\"ja\" lang=\"ja\">No placed 3D families recorded. ／ 計測対象の 3D ファミリはありません。</p>\n");
+            return;
+        }
+
+        html.Append("<table><thead><tr>")
+            .Append("<th>Rank / 順位</th>")
+            .Append("<th>Family / ファミリ</th>")
+            .Append("<th>Category / カテゴリ</th>")
+            .Append("<th>Instances / 個数</th>")
+            .Append("<th>Tris / Instance / 単体三角形数</th>")
+            .Append("<th>Total Tris / 合計三角形数</th>")
+            .Append("<th>% of 3D Budget / 3D 全体比</th>")
+            .Append("</tr></thead><tbody>\n");
+
+        foreach (HeavyFamilyEntry entry in breakdown.TopFamilies)
+        {
+            string rowClass = entry.ExceedsPerInstanceBudget ? " class=\"status-warn\"" : string.Empty;
+            string perInstanceText = entry.MaxTrianglesPerInstance > entry.TrianglesPerInstance
+                ? $"{entry.TrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture)} (max {entry.MaxTrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture)})"
+                : entry.TrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture);
+            html.Append("<tr>")
+                .Append("<td>").Append(Html(entry.Rank.ToString(CultureInfo.InvariantCulture))).Append("</td>")
+                .Append("<td>").Append(Html(entry.FamilyName)).Append("</td>")
+                .Append("<td>").Append(Html(entry.CategoryName)).Append("</td>")
+                .Append("<td>").Append(Html(entry.InstanceCount.ToString("N0", CultureInfo.InvariantCulture))).Append("</td>")
+                .Append("<td").Append(rowClass).Append(">").Append(Html(perInstanceText)).Append("</td>")
+                .Append("<td>").Append(Html(entry.TotalTriangles.ToString("N0", CultureInfo.InvariantCulture))).Append("</td>")
+                .Append("<td>").Append(Html(entry.PercentOfTotalBudget.ToString("0.00", CultureInfo.InvariantCulture) + "%")).Append("</td>")
+                .Append("</tr>\n");
+        }
+
+        html.Append("</tbody></table>\n");
+    }
+
     private static void AppendWaiversTable(StringBuilder html, List<HandoverRuleRow> waiverRows)
     {
         html.Append("<h2>Waivers <span class=\"ja\" lang=\"ja\">／ 免除</span></h2>\n");
@@ -196,6 +265,40 @@ public static class HandoverReceiptHtmlRenderer
                 .Append("<td>").Append(Html(waiver.ApprovedBy)).Append("</td>")
                 .Append("<td>").Append(Html(expiry)).Append("</td>")
                 .Append("<td>").Append(Html(waiver.Reason)).Append("</td>")
+                .Append("</tr>\n");
+        }
+
+        html.Append("</tbody></table>\n");
+    }
+
+    private static void AppendWaiverIssuesTable(StringBuilder html, IReadOnlyList<HandoverWaiverIssue> issues)
+    {
+        if (issues is null || issues.Count == 0)
+        {
+            return;
+        }
+
+        html.Append("<h2>Rejected or Inactive Waivers <span class=\"ja\" lang=\"ja\">／ 却下・無効な免除</span></h2>\n");
+        html.Append("<table><thead><tr>")
+            .Append("<th>Rule / ルール</th>")
+            .Append("<th>Code / 理由コード</th>")
+            .Append("<th>Expires (UTC) / 有効期限 (UTC)</th>")
+            .Append("<th>Detail / 詳細</th>")
+            .Append("</tr></thead><tbody>\n");
+
+        foreach (HandoverWaiverIssue issue in issues)
+        {
+            string expiry = issue.ExpiresUtc.HasValue
+                ? issue.ExpiresUtc.Value.ToUniversalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : "—";
+            html.Append("<tr>")
+                .Append("<td>").Append(Html(issue.RuleId)).Append("</td>")
+                .Append("<td><span class=\"status-fail\">").Append(Html(HandoverWaiverIssue.ReasonToken(issue.Reason))).Append("</span></td>")
+                .Append("<td>").Append(Html(expiry)).Append("</td>")
+                .Append("<td>").Append(Html(issue.Message))
+                .Append(" <span class=\"ja\" lang=\"ja\">／ ")
+                .Append(Html(HandoverWaiverIssue.DefaultMessageJa(issue.Reason)))
+                .Append("</span></td>")
                 .Append("</tr>\n");
         }
 

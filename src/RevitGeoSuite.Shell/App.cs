@@ -4,6 +4,7 @@ using System.Linq;
 using Autodesk.Revit.UI;
 using RevitGeoSuite.Core.Modules;
 using RevitGeoSuite.Core.Text;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.StarterKit;
 using RevitGeoSuite.Shell.Commands;
@@ -90,6 +91,13 @@ public sealed class App : IExternalApplication
                 typeof(SendToKanizuCommand),
                 RibbonIconKind.WebSend,
                 "Audit the model and write its GIS package to the station folder for Kanizu, without 3D Tiles"));
+
+            panel.AddItem(CreateButton(
+                "ContractorHandoverCheck",
+                ContractorHandoverStrings.RibbonButtonLabel,
+                typeof(ContractorHandoverCheckCommand),
+                RibbonIconKind.WebHandoverCheck,
+                ContractorHandoverStrings.RibbonTooltip));
 
             panel.AddSeparator();
 
