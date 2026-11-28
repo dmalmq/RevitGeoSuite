@@ -221,12 +221,15 @@ public static class HandoverReceiptHtmlRenderer
         foreach (HeavyFamilyEntry entry in breakdown.TopFamilies)
         {
             string rowClass = entry.ExceedsPerInstanceBudget ? " class=\"status-warn\"" : string.Empty;
+            string perInstanceText = entry.MaxTrianglesPerInstance > entry.TrianglesPerInstance
+                ? $"{entry.TrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture)} (max {entry.MaxTrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture)})"
+                : entry.TrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture);
             html.Append("<tr>")
                 .Append("<td>").Append(Html(entry.Rank.ToString(CultureInfo.InvariantCulture))).Append("</td>")
                 .Append("<td>").Append(Html(entry.FamilyName)).Append("</td>")
                 .Append("<td>").Append(Html(entry.CategoryName)).Append("</td>")
                 .Append("<td>").Append(Html(entry.InstanceCount.ToString("N0", CultureInfo.InvariantCulture))).Append("</td>")
-                .Append("<td").Append(rowClass).Append(">").Append(Html(entry.TrianglesPerInstance.ToString("N0", CultureInfo.InvariantCulture))).Append("</td>")
+                .Append("<td").Append(rowClass).Append(">").Append(Html(perInstanceText)).Append("</td>")
                 .Append("<td>").Append(Html(entry.TotalTriangles.ToString("N0", CultureInfo.InvariantCulture))).Append("</td>")
                 .Append("<td>").Append(Html(entry.PercentOfTotalBudget.ToString("0.00", CultureInfo.InvariantCulture) + "%")).Append("</td>")
                 .Append("</tr>\n");

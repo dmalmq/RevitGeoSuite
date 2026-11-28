@@ -6,7 +6,6 @@ using Newtonsoft.Json.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.Federation;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Handover;
-using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using Xunit;
 
@@ -14,10 +13,14 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Standards;
 
 public sealed class ContractorHandoverCheckRunnerTests
 {
+    private const string HostModelId = "11111111-aaaa-bbbb-cccc-222222222222";
     private static readonly DateTime FixedUtc = new(2026, 6, 1, 9, 0, 0, DateTimeKind.Utc);
     private static readonly Guid DocVersion = new("12345678-1234-1234-1234-123456789abc");
 
-    private static ReadinessCheckSnapshot BuildPassingProjectSnapshot(bool missingQaSchedule = false)
+    internal static ReadinessCheckSnapshot BuildPassingProjectSnapshot(
+        bool missingQaSchedule = false,
+        bool omitFederation = false,
+        string? federationUnavailableReason = null)
     {
         GisToolStandard standard = GisToolStandard.LoadEmbedded();
 
@@ -94,24 +97,27 @@ public sealed class ContractorHandoverCheckRunnerTests
             ProjectCrsEpsgCode = 6677,
             ProjectCrsName = "JGD2011 / Japan Plane Rectangular CS IX",
             IsGeoreferenceVerified = true,
-            HostModelId = "11111111-aaaa-bbbb-cccc-222222222222",
+            HostModelId = HostModelId,
             HostModelRole = "authoring",
-            Federation = new FederationCheckSnapshot
-            {
-                HostDocumentTitle = "TokyoStation_Main.rvt",
-                HostDocumentPath = @"C:\Users\alice\Clients\TokyoStation\TokyoStation_Main.rvt",
-                HostDocumentKey = "doc-key-host",
-                HostModelId = "11111111-aaaa-bbbb-cccc-222222222222",
-                HostModelRole = "authoring",
-                HostCrsEpsg = 6677,
-                HostCrsName = "JGD2011 / Japan Plane Rectangular CS IX",
-                IsHostGeoreferenceVerified = true,
-                HostHeightDatum = "TP",
-                HostLevels = new[]
+            FederationUnavailableReason = federationUnavailableReason ?? string.Empty,
+            Federation = omitFederation
+                ? null
+                : new FederationCheckSnapshot
                 {
-                    new FederationLevelSnapshot(10L, "lvl-1", "1F", "level-guid-1", 0, "1F", 0.0, hasFloors: true, isExportLevel: true),
+                    HostDocumentTitle = "TokyoStation_Main.rvt",
+                    HostDocumentPath = @"C:\Users\alice\Clients\TokyoStation\TokyoStation_Main.rvt",
+                    HostDocumentKey = "doc-key-host",
+                    HostModelId = HostModelId,
+                    HostModelRole = "authoring",
+                    HostCrsEpsg = 6677,
+                    HostCrsName = "JGD2011 / Japan Plane Rectangular CS IX",
+                    IsHostGeoreferenceVerified = true,
+                    HostHeightDatum = "TP",
+                    HostLevels = new[]
+                    {
+                        new FederationLevelSnapshot(10L, "lvl-1", "1F", "level-guid-1", 0, "1F", 0.0, hasFloors: true, isExportLevel: true),
+                    },
                 },
-            },
         };
     }
 
@@ -145,7 +151,7 @@ public sealed class ContractorHandoverCheckRunnerTests
                     observed3DScratch = dir;
                     Assert.True(Directory.Exists(dir));
                     File.WriteAllText(Path.Combine(dir, "tileset.json"), "{}");
-                    return HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, artifactCount: 2, featureOrTriangleCount: 3440);
+                    return HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, artifactCount: 2, featureOrTriangleCount: 12_440);
                 },
                 Model = new HandoverReceiptModel("model-1", DocVersion, 12, "host"),
                 GeneratedUtc = FixedUtc,
@@ -166,7 +172,9 @@ public sealed class ContractorHandoverCheckRunnerTests
             Assert.True(result.HasRunMandatoryChecks);
             Assert.Equal(100, result.Receipt.ScorePercent);
             Assert.NotNull(result.HeavyFamilies);
-            Assert.Equal(2, result.HeavyFamilies!.TopFamilies.Count);
+            Assert.Equal(12_440L, result.HeavyFamilies!.TotalModelTriangles);
+            Assert.Equal(12_440L, result.Receipt.Metrics["totalTriangles3D"]);
+            Assert.Equal(2, result.HeavyFamilies.TopFamilies.Count);
             Assert.Contains(result.Receipt.Rules, r => r.RuleId == "KZ-HO-001" && r.Status == HandoverRuleStatus.Pass);
             Assert.Contains(result.Receipt.Rules, r => r.RuleId == "KZ-HO-002" && r.Status == HandoverRuleStatus.Pass);
             Assert.Contains(result.Receipt.Rules, r => r.RuleId == "KZ-HO-003" && r.Status == HandoverRuleStatus.Pass);
@@ -187,7 +195,9 @@ public sealed class ContractorHandoverCheckRunnerTests
 
             // Write artifacts and verify end-to-end against a real binary OLE2/CFBF .rvt fixture!
             string outDir = Path.Combine(tempRoot, "out");
-            (string jsonPath, string htmlPath) = result.WriteArtifacts(outDir);
+            string baseFileName = ContractorHandoverCheckOptions.BuildReceiptBaseFileName(null, "Station.rvt");
+            (string jsonPath, string htmlPath) = result.WriteArtifacts(outDir, baseFileName);
+            Assert.EndsWith("Station.handover-receipt.json", jsonPath);
             Assert.True(File.Exists(jsonPath));
             Assert.True(File.Exists(htmlPath));
 
@@ -197,7 +207,7 @@ public sealed class ContractorHandoverCheckRunnerTests
             File.WriteAllBytes(rvtPath, rvtBytes);
 
             HandoverVerificationResult verify = HandoverReceiptVerifier.VerifyFile(jsonPath, rvtPath, verifiedUtc: FixedUtc.AddHours(1));
-            Assert.True(verify.IsValid);
+            Assert.True(verify.IsValid, verify.Reason);
             Assert.Equal(HandoverReceiptVerdict.Pass, verify.ReceiptVerdict);
         }
         finally
@@ -207,6 +217,222 @@ public sealed class ContractorHandoverCheckRunnerTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void UnsavedChangesOrPreconditionFailureForcesFailEvenWithActiveWaivers()
+    {
+        ContractorHandoverCheckResult unsaved = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HasUnsavedChanges = true,
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 500),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 12, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, unsaved.Verdict);
+        Assert.False(unsaved.HasRunMandatoryChecks);
+        Assert.True(unsaved.Receipt.ScorePercent < 100);
+
+        ContractorHandoverCheckResult bfiFailed = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            PreconditionFailures = new[] { "Could not read BasicFileInfo from the saved .rvt on disk." },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 500),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 12, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, bfiFailed.Verdict);
+        Assert.False(bfiFailed.HasRunMandatoryChecks);
+    }
+
+    [Fact]
+    public void Export3DProbeTotalTrianglesCountsSystemElementsTowardModelBudget()
+    {
+        // Only 1,000 FamilyInstance triangles, but 3D Tiles export reports 620,000 total triangles (walls/floors/stairs/imports).
+        ContractorHandoverCheckResult result = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 10, 100),
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 2, 620_000),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 4, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, result.Verdict);
+        Assert.NotNull(result.HeavyFamilies);
+        Assert.Equal(620_000L, result.HeavyFamilies!.TotalModelTriangles);
+        Assert.True(result.HeavyFamilies.ExceedsModelBudget);
+        Assert.Equal(620_000L, result.Receipt.Metrics["totalTriangles3D"]);
+        Assert.Contains(result.Receipt.Rules, r => r.RuleId == "KZ-HO-003" && r.Status == HandoverRuleStatus.Fail);
+    }
+
+    [Fact]
+    public void UnrunFederationChecksForceFailEvenWithKzFed008Waiver()
+    {
+        ReadinessCheckSnapshot snapshot = BuildPassingProjectSnapshot(
+            omitFederation: true,
+            federationUnavailableReason: "Simulated collector throw");
+
+        string fed008WaiverJson = HandoverWaiverFile.Serialize(new[]
+        {
+            new HandoverWaiverEntry("KZ-FED-008", "Link hygiene waiver", "Maintainer", FixedUtc.AddDays(30), scope: HostModelId),
+        });
+
+        ContractorHandoverCheckResult result = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = snapshot,
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 500),
+            WaiversJson = fed008WaiverJson,
+            Model = new HandoverReceiptModel("model-1", DocVersion, 6, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, result.Verdict);
+        Assert.False(result.HasRunMandatoryChecks);
+        Assert.Contains(result.Receipt.WaiverIssues, issue =>
+            issue.RuleId == "KZ-FED-008" && issue.Reason == HandoverWaiverRejectionReason.MandatoryCheckNotRun);
+    }
+
+    [Fact]
+    public void ContractorBudgetsCanOnlyTightenNeverExceedPolicyCeilings()
+    {
+        // Attempt to loosen budgets above policy ceilings (500,000 / 600) must be clamped back to 500,000 / 600.
+        ContractorHandoverCheckResult loosened = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("CustomHeavy", "CustomHeavy", "OST_GenericModel", 1, 800),
+            },
+            HeavyFamilyOptions = new HeavyFamilyBudgetOptions
+            {
+                ModelTriangleBudget = 5_000_000,
+                PerInstanceTriangleBudget = 50_000,
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 550_000),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 6, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HeavyFamilyBudgetOptions.DefaultModelTriangleBudget, loosened.HeavyFamilies!.ModelTriangleBudget);
+        Assert.Equal(HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget, loosened.HeavyFamilies.PerInstanceTriangleBudget);
+        Assert.True(loosened.HeavyFamilies.ExceedsModelBudget);
+        Assert.Equal(HandoverReceiptVerdict.Fail, loosened.Verdict);
+
+        // Tightening below policy ceilings IS honored.
+        ContractorHandoverCheckResult tightened = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 1, 250),
+            },
+            HeavyFamilyOptions = new HeavyFamilyBudgetOptions
+            {
+                ModelTriangleBudget = 200_000,
+                PerInstanceTriangleBudget = 200,
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 250),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 6, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(200_000L, tightened.HeavyFamilies!.ModelTriangleBudget);
+        Assert.Equal(200, tightened.HeavyFamilies.PerInstanceTriangleBudget);
+        Assert.True(tightened.HeavyFamilies.TopFamilies[0].ExceedsPerInstanceBudget);
+        Assert.Equal(HandoverReceiptVerdict.Fail, tightened.Verdict);
+    }
+
+    [Fact]
+    public void WaiverScopeBindsStrictlyToStoredHostModelIdNotGenericAlias()
+    {
+        ReadinessCheckSnapshot snapshot = BuildPassingProjectSnapshot(missingQaSchedule: true);
+
+        // Waiver scoped to generic "model-1" must NOT match a model with stored HostModelId.
+        string aliasScopedWaiver = HandoverWaiverFile.Serialize(new[]
+        {
+            new HandoverWaiverEntry("KZ-TPL-003", "Alias scoped", "Maintainer", FixedUtc.AddDays(15), scope: "model-1"),
+        });
+
+        ContractorHandoverCheckResult rejectedAlias = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = snapshot,
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 500),
+            WaiversJson = aliasScopedWaiver,
+            Model = new HandoverReceiptModel("model-1", DocVersion, 8, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, rejectedAlias.Verdict);
+        Assert.Contains(rejectedAlias.Receipt.WaiverIssues, i => i.Reason == HandoverWaiverRejectionReason.ScopeMismatch);
+
+        // Waiver scoped to the actual stored HostModelId succeeds.
+        string modelIdScopedWaiver = HandoverWaiverFile.Serialize(new[]
+        {
+            new HandoverWaiverEntry("KZ-TPL-003", "ModelId scoped", "Maintainer", FixedUtc.AddDays(15), scope: HostModelId),
+        });
+
+        ContractorHandoverCheckResult acceptedModelId = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = snapshot,
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 500),
+            WaiversJson = modelIdScopedWaiver,
+            Model = new HandoverReceiptModel("model-1", DocVersion, 8, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.PassWithWaivers, acceptedModelId.Verdict);
+    }
+
+    [Fact]
+    public void HeavyFamilyMeasurementFailuresFlagKzHo003AndFailWhenNothingMeasured()
+    {
+        ContractorHandoverCheckResult partialFailure = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 2, 100),
+            },
+            HeavyFamilyMeasurementFailureCount = 2,
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 200),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 8, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, partialFailure.Verdict);
+        Assert.Contains(partialFailure.Receipt.Rules, r => r.RuleId == "KZ-HO-003" && r.Status == HandoverRuleStatus.Warn);
+        Assert.Equal(2, partialFailure.HeavyFamilies!.MeasurementFailureCount);
+
+        ContractorHandoverCheckResult totalFailure = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = Array.Empty<FamilyTriangleSample>(),
+            HeavyFamilyMeasurementFailureCount = 5,
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 200),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 8, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, totalFailure.Verdict);
+        Assert.False(totalFailure.HasRunMandatoryChecks);
+        Assert.Contains(totalFailure.Receipt.Rules, r => r.RuleId == "KZ-HO-003" && r.Status == HandoverRuleStatus.Fail);
     }
 
     [Fact]
@@ -269,7 +495,7 @@ public sealed class ContractorHandoverCheckRunnerTests
 
         string activeWaiversJson = HandoverWaiverFile.Serialize(new[]
         {
-            new HandoverWaiverEntry("KZ-TPL-003", "Accepted for TokyoStation by alice@corp.example", "alice@corp.example", FixedUtc.AddDays(15), scope: "model-1"),
+            new HandoverWaiverEntry("KZ-TPL-003", "Accepted for TokyoStation by alice@corp.example", "alice@corp.example", FixedUtc.AddDays(15), scope: HostModelId),
         });
 
         ContractorHandoverCheckResult waived = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
@@ -292,7 +518,7 @@ public sealed class ContractorHandoverCheckRunnerTests
         // Expired waiver -> FAIL + waiverIssues surfaced in JSON and HTML!
         string expiredWaiversJson = HandoverWaiverFile.Serialize(new[]
         {
-            new HandoverWaiverEntry("KZ-TPL-003", "Expired waiver", "Maintainer", FixedUtc.AddDays(-2), scope: "model-1"),
+            new HandoverWaiverEntry("KZ-TPL-003", "Expired waiver", "Maintainer", FixedUtc.AddDays(-2), scope: HostModelId),
         });
 
         ContractorHandoverCheckResult expired = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
@@ -332,8 +558,17 @@ public sealed class ContractorHandoverCheckRunnerTests
     }
 
     [Fact]
-    public void OptionsRoundTripAndBilingualDialogSummariesRenderCleanly()
+    public void BuildReceiptBaseFileNameDerivesUniquePerModelNamesAndDialogShowsLocalNames()
     {
+        string north = ContractorHandoverCheckOptions.BuildReceiptBaseFileName(null, @"C:\Station\NorthConcourse.rvt");
+        string south = ContractorHandoverCheckOptions.BuildReceiptBaseFileName(null, @"C:\Station\SouthConcourse.rvt");
+        Assert.Equal("NorthConcourse.handover-receipt", north);
+        Assert.Equal("SouthConcourse.handover-receipt", south);
+        Assert.NotEqual(north, south);
+
+        Assert.Equal("custom-name", ContractorHandoverCheckOptions.BuildReceiptBaseFileName("custom-name", @"C:\Station\NorthConcourse.rvt"));
+        Assert.Equal("model-abc.handover-receipt", ContractorHandoverCheckOptions.BuildReceiptBaseFileName(null, null, "model-abc"));
+
         ContractorHandoverCheckOptions original = new()
         {
             OutputDirectory = "/tmp/handover",
@@ -359,16 +594,24 @@ public sealed class ContractorHandoverCheckRunnerTests
         ContractorHandoverCheckResult run = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
         {
             ReadinessSnapshot = BuildPassingProjectSnapshot(),
-            HeavyFamilySamples = new[] { new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 10, 12) },
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("Custom_Bench", "Custom_Bench", "OST_Furniture", 2, 120),
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 10, 12),
+            },
             Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 10),
-            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 120),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 360),
             Model = new HandoverReceiptModel("model-1", DocVersion, 4, "host"),
             GeneratedUtc = FixedUtc,
         });
 
+        // Shareable JSON hides Custom_Bench, while local dialog displays [family-1] Custom_Bench for contractor remediation.
+        Assert.DoesNotContain("Custom_Bench", run.ReceiptJson, StringComparison.Ordinal);
         string en = ContractorHandoverStrings.FormatSummaryDialogBody(run, "a.json", "a.html", japanese: false);
         string ja = ContractorHandoverStrings.FormatSummaryDialogBody(run, "a.json", "a.html", japanese: true);
         Assert.Contains("Verdict: PASS", en, StringComparison.Ordinal);
+        Assert.Contains("[family-1] Custom_Bench", en, StringComparison.Ordinal);
         Assert.Contains("判定: 合格 (PASS)", ja, StringComparison.Ordinal);
+        Assert.Contains("[family-1] Custom_Bench", ja, StringComparison.Ordinal);
     }
 }

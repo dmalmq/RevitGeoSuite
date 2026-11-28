@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -17,10 +18,11 @@ namespace RevitGeoSuite.Shell.Commands;
 
 /// <summary>
 /// Revit <see cref="IExternalCommand"/> entry point for T11 ("Contractor Handover Check").
-/// Exercises BOTH the real 2D GeoPackage exporter and the real 3D Tiles exporter against an isolated
-/// scratch copy of the saved <c>.rvt</c>, runs full readiness + T10 federation + Top-10 heaviest
-/// families + optional <c>handover/waivers.json</c>, and writes canonical JSON + bilingual EN/JA
-/// HTML handover receipts bound to <c>Document.GetDocumentVersion()</c>.
+/// Exercises BOTH the real 2D GeoPackage exporter and the real 3D Tiles exporter (including loaded
+/// federated links) against an isolated sibling scratch copy of the saved <c>.rvt</c>, runs full
+/// readiness + T10 federation + Top-10 heaviest families + optional <c>handover/waivers.json</c>,
+/// and writes per-model canonical JSON + bilingual EN/JA HTML handover receipts bound to
+/// <c>Document.GetDocumentVersion()</c>.
 /// Supports both interactive Revit UI and headless batch automation via
 /// <see cref="ContractorHandoverCheckOptions.DefaultConfigEnvironmentVariable"/>.
 /// </summary>
@@ -82,7 +84,10 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
             ContractorHandoverCheckResult result = RunWithRealExporters(app, doc, options);
 
             string outputDir = ResolveOutputDirectory(options.OutputDirectory, doc.PathName);
-            result.WriteArtifacts(outputDir, options.BaseFileName);
+            string baseFileName = ContractorHandoverCheckOptions.BuildReceiptBaseFileName(
+                options.BaseFileName,
+                doc.PathName);
+            result.WriteArtifacts(outputDir, baseFileName);
 
             if (!result.IsAccepted)
             {
@@ -111,7 +116,10 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
             ContractorHandoverCheckResult result = RunWithRealExporters(app, doc, options);
 
             string outputDir = ResolveOutputDirectory(options.OutputDirectory, doc.PathName);
-            (string jsonPath, string htmlPath) = result.WriteArtifacts(outputDir, options.BaseFileName);
+            string baseFileName = ContractorHandoverCheckOptions.BuildReceiptBaseFileName(
+                options.BaseFileName,
+                doc.PathName);
+            (string jsonPath, string htmlPath) = result.WriteArtifacts(outputDir, baseFileName);
 
             string body = ContractorHandoverStrings.FormatSummaryDialogBody(result, jsonPath, htmlPath, japanese);
             TaskDialog.Show(ContractorHandoverStrings.CommandTitle(japanese), body);
@@ -129,7 +137,10 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
         }
     }
 
-    private static HandoverExportProbeResult RunReal3DTilesScratchProbe(Document scratchDocument, string scratchOutputDir)
+    private static HandoverExportProbeResult RunReal3DTilesScratchProbe(
+        Document scratchDocument,
+        string scratchOutputDir,
+        IReadOnlyCollection<string> loadedHostLinkUniqueIds)
     {
         try
         {
@@ -141,6 +152,21 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
                 info,
                 requestedScope: "whole",
                 selectedViewUniqueId: null);
+
+            // Include all loaded non-showcase links matching the host document's loaded federated links.
+            if (loadedHostLinkUniqueIds != null && loadedHostLinkUniqueIds.Count > 0)
+            {
+                string[] linkIds = loadedHostLinkUniqueIds.ToArray();
+                Tiles3DExportSupport.ApplySelectedLinks(scopeSelection, scratchDocument, linkIds);
+                if (scopeSelection.SelectedLinkedModels.Count < linkIds.Length)
+                {
+                    return HandoverExportProbeResult.Fail(
+                        HandoverExportProbeKind.Export3DTiles,
+                        $"3D Tiles scratch copy resolved only {scopeSelection.SelectedLinkedModels.Count} of {linkIds.Length} loaded federated link(s).",
+                        errorCount: linkIds.Length - scopeSelection.SelectedLinkedModels.Count,
+                        usedScratchCopy: true);
+                }
+            }
 
             Tiles3DExportPreparationResult prep = coordinator.Prepare(
                 handle,

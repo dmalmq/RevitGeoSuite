@@ -150,11 +150,49 @@ public sealed class HandoverVerificationResult
 /// Verifies a <see cref="HandoverReceipt"/> JSON blob against the live <c>.rvt</c> it describes,
 /// without opening the <c>.rvt</c> in Revit. Supports both direct <c>(documentVersionGuid, numberOfSaves)</c>
 /// checks (e.g. from <c>BasicFileInfo.Extract(path).GetDocumentVersion()</c>) and zero-open file
-/// verification via <see cref="Ole2BasicFileInfoReader"/>, including verdict enforcement and
-/// verification-time waiver expiration re-checks.
+/// verification via <see cref="Ole2BasicFileInfoReader"/>, including handover completeness,
+/// verdict-vs-row recomputation, policy budget ceiling validation, and verification-time waiver
+/// expiration re-checks.
 /// </summary>
 public static class HandoverReceiptVerifier
 {
+    private static readonly string[] MandatoryProjectHandoverRuleIds =
+    {
+        "KZ-PARAM-001",
+        "KZ-PARAM-002",
+        "KZ-FLOOR-001",
+        "KZ-FLOOR-002",
+        "KZ-RFA-001",
+        "KZ-RFA-002",
+        "KZ-TPL-003",
+        "KZ-VIEW-001",
+        "KZ-VIEW-004",
+        "KZ-ELEM-005",
+        "KZ-FED-001",
+        "KZ-FED-002",
+        "KZ-FED-003",
+        "KZ-FED-004",
+        "KZ-FED-005",
+        "KZ-FED-007",
+        "KZ-FED-008",
+        "KZ-FED-009",
+        "KZ-HO-001",
+        "KZ-HO-002",
+    };
+
+    // KZ-FED-006 (station-folder federation) must be present in the receipt, and may legitimately be
+    // not_applicable when no shared station folder is configured for the project.
+    private static readonly string[] RequiredPresentProjectRuleIds =
+    {
+        "KZ-FED-006",
+    };
+
+    private static readonly string[] MandatoryExportProbeRuleIds =
+    {
+        "KZ-HO-001",
+        "KZ-HO-002",
+    };
+
     /// <summary>
     /// Verifies receipt schema, canonical SHA-256 tamper seal, <c>documentVersionGuid</c>, and
     /// <c>numberOfSaves</c>. Preserved for T1 callers that only check cryptographic/version binding.
@@ -172,9 +210,11 @@ public static class HandoverReceiptVerifier
 
     /// <summary>
     /// Full contractor handover acceptance check: verifies schema, SHA-256 hash,
-    /// <c>documentVersionGuid</c>, <c>numberOfSaves</c>, receipt verdict (<c>PASS</c> or
-    /// <c>PASS_WITH_WAIVERS</c> vs <c>FAIL</c>), and re-checks every applied waiver's UTC expiry
-    /// against <paramref name="verifiedUtc"/> (defaulting to <see cref="DateTime.UtcNow"/>).
+    /// <c>documentVersionGuid</c>, <c>numberOfSaves</c>, <c>mode == "project"</c>, mandatory handover
+    /// rule completeness (<c>KZ-HO-001</c>, <c>KZ-HO-002</c>, readiness, and <c>KZ-FED-001..009</c>),
+    /// policy triangle budget ceilings, verdict consistency recomputed strictly from rule rows,
+    /// <paramref name="allowPassWithWaivers"/> policy, and every applied waiver's UTC expiry at
+    /// <paramref name="verifiedUtc"/> (defaulting to <see cref="DateTime.UtcNow"/>).
     /// </summary>
     public static HandoverVerificationResult VerifyForAcceptance(
         string receiptJson,
@@ -383,14 +423,37 @@ public static class HandoverReceiptVerifier
             return Malformed("Receipt verdict is missing or unrecognized.", effectiveCheckUtc);
         }
 
-        if (root["rules"] is not JArray rulesArray)
+        string? modeText = StringValue(root["mode"]);
+        if (!string.Equals(modeText, "project", StringComparison.Ordinal))
         {
-            return Malformed("Receipt rules array is missing.", effectiveCheckUtc);
+            return new HandoverVerificationResult(
+                HandoverVerificationStatus.VerdictFail,
+                $"Contractor handover acceptance requires mode 'project', but receipt reported '{modeText ?? "(missing)"}'.",
+                receiptVerdict: parsedVerdict,
+                receiptGeneratedUtc: generatedUtc,
+                verifiedUtc: effectiveCheckUtc,
+                documentVersionGuid: documentVersionGuid,
+                numberOfSaves: numberOfSaves);
+        }
+
+        if (root["rules"] is not JArray rulesArray || rulesArray.Count == 0)
+        {
+            return new HandoverVerificationResult(
+                HandoverVerificationStatus.VerdictFail,
+                "Receipt rules array is missing or empty; handover checks did not run.",
+                receiptVerdict: parsedVerdict,
+                receiptGeneratedUtc: generatedUtc,
+                verifiedUtc: effectiveCheckUtc,
+                documentVersionGuid: documentVersionGuid,
+                numberOfSaves: numberOfSaves);
         }
 
         List<string> failedRuleIds = new();
         List<string> expiredWaiverRuleIds = new();
         List<string> activeWaiverRuleIds = new();
+        Dictionary<string, string> ruleStatuses = new(StringComparer.Ordinal);
+        HashSet<string> evaluatedRuleIds = new(StringComparer.Ordinal);
+        HashSet<string> passingExportProbeIds = new(StringComparer.Ordinal);
 
         foreach (JToken token in rulesArray)
         {
@@ -399,36 +462,66 @@ public static class HandoverReceiptVerifier
                 return Malformed("Receipt rules array contains a non-object entry.", effectiveCheckUtc);
             }
 
-            string ruleId = StringValue(rowObj["ruleId"]) ?? "unknown";
-            string statusText = StringValue(rowObj["status"]) ?? string.Empty;
-            bool isFailingStatus = string.Equals(statusText, "fail", StringComparison.Ordinal)
-                || string.Equals(statusText, "warn", StringComparison.Ordinal);
-
-            if (rowObj["waiver"] is JObject waiverObj)
+            string? ruleId = StringValue(rowObj["ruleId"]);
+            if (string.IsNullOrWhiteSpace(ruleId))
             {
+                return Malformed("Receipt rule row is missing a ruleId.", effectiveCheckUtc);
+            }
+
+            string? statusText = StringValue(rowObj["status"]);
+            if (statusText is not ("pass" or "warn" or "fail" or "not_applicable"))
+            {
+                return Malformed($"Receipt rule '{ruleId}' carries an unknown status '{statusText ?? "(missing)"}'.", effectiveCheckUtc);
+            }
+
+            ruleStatuses[ruleId!] = statusText;
+            if (!string.Equals(statusText, "not_applicable", StringComparison.Ordinal))
+            {
+                evaluatedRuleIds.Add(ruleId!);
+            }
+
+            bool isFailingStatus = statusText is "fail" or "warn";
+            JToken? waiverToken = rowObj["waiver"];
+            if (waiverToken != null && waiverToken.Type != JTokenType.Null)
+            {
+                if (waiverToken is not JObject waiverObj)
+                {
+                    return Malformed($"Receipt rule '{ruleId}' has a malformed waiver object.", effectiveCheckUtc);
+                }
+
                 if (!HandoverWaiverEvaluator.IsWaivable(ruleId))
                 {
-                    failedRuleIds.Add(ruleId);
+                    failedRuleIds.Add(ruleId!);
                     continue;
                 }
 
                 string? expiresText = StringValue(waiverObj["expiresUtc"]);
-                if (!HandoverWaiverFile.TryParseStrictUtcExpiry(expiresText, out DateTime expiresUtc)
-                    || expiresUtc <= effectiveCheckUtc)
+                if (!HandoverWaiverFile.TryParseStrictUtcExpiry(expiresText, out DateTime expiresUtc))
                 {
-                    expiredWaiverRuleIds.Add(ruleId);
+                    return Malformed($"Receipt rule '{ruleId}' waiver is missing a valid ISO-8601 UTC expiresUtc.", effectiveCheckUtc);
+                }
+
+                if (expiresUtc <= effectiveCheckUtc)
+                {
+                    expiredWaiverRuleIds.Add(ruleId!);
                 }
                 else
                 {
-                    activeWaiverRuleIds.Add(ruleId);
+                    activeWaiverRuleIds.Add(ruleId!);
                 }
             }
             else if (isFailingStatus)
             {
-                failedRuleIds.Add(ruleId);
+                failedRuleIds.Add(ruleId!);
+            }
+            else if (string.Equals(statusText, "pass", StringComparison.Ordinal)
+                && MandatoryExportProbeRuleIds.Contains(ruleId!, StringComparer.Ordinal))
+            {
+                passingExportProbeIds.Add(ruleId!);
             }
         }
 
+        // Reject FAIL receipts directly (with full failing rule list).
         if (parsedVerdict.Value == HandoverReceiptVerdict.Fail)
         {
             string summary = failedRuleIds.Count > 0
@@ -447,6 +540,8 @@ public static class HandoverReceiptVerifier
                 failedRuleIds: failedRuleIds);
         }
 
+        // Check waiver expiration BEFORE verdict recomputation so an expired PASS_WITH_WAIVERS receipt
+        // always reports the specific WaiverExpiredAtVerification status.
         if (expiredWaiverRuleIds.Count > 0)
         {
             return new HandoverVerificationResult(
@@ -462,11 +557,45 @@ public static class HandoverReceiptVerifier
                 failedRuleIds: failedRuleIds);
         }
 
-        if (failedRuleIds.Count > 0)
+        // Verify mandatory handover rules ran (no 100%-on-empty or readiness-only receipts accepted at intake).
+        List<string> missingMandatoryRules = MandatoryProjectHandoverRuleIds
+            .Where(requiredId => !evaluatedRuleIds.Contains(requiredId))
+            .Concat(RequiredPresentProjectRuleIds.Where(requiredId => !ruleStatuses.ContainsKey(requiredId)))
+            .ToList();
+        foreach (string probeId in MandatoryExportProbeRuleIds)
+        {
+            if (evaluatedRuleIds.Contains(probeId) && !passingExportProbeIds.Contains(probeId) && !failedRuleIds.Contains(probeId))
+            {
+                failedRuleIds.Add(probeId);
+            }
+        }
+
+        if (missingMandatoryRules.Count > 0)
         {
             return new HandoverVerificationResult(
                 HandoverVerificationStatus.VerdictFail,
-                $"Receipt contains unwaived failing or non-waivable rule(s): {string.Join(", ", failedRuleIds.Distinct(StringComparer.Ordinal))}.",
+                $"Receipt is incomplete: mandatory handover/readiness rule(s) did not run ({string.Join(", ", missingMandatoryRules)}).",
+                receiptVerdict: parsedVerdict,
+                receiptGeneratedUtc: generatedUtc,
+                verifiedUtc: effectiveCheckUtc,
+                documentVersionGuid: documentVersionGuid,
+                numberOfSaves: numberOfSaves,
+                activeWaiverRuleIds: activeWaiverRuleIds,
+                failedRuleIds: missingMandatoryRules);
+        }
+
+        // Recompute expected verdict strictly from rule rows and reject disagreement as MalformedJson.
+        HandoverReceiptVerdict recomputedVerdict = failedRuleIds.Count > 0
+            ? HandoverReceiptVerdict.Fail
+            : activeWaiverRuleIds.Count > 0
+                ? HandoverReceiptVerdict.PassWithWaivers
+                : HandoverReceiptVerdict.Pass;
+
+        if (parsedVerdict.Value != recomputedVerdict)
+        {
+            return new HandoverVerificationResult(
+                HandoverVerificationStatus.MalformedJson,
+                $"Receipt verdict '{HandoverReceipt.VerdictText(parsedVerdict.Value)}' disagrees with its rule rows (expected '{HandoverReceipt.VerdictText(recomputedVerdict)}').",
                 receiptVerdict: parsedVerdict,
                 receiptGeneratedUtc: generatedUtc,
                 verifiedUtc: effectiveCheckUtc,
@@ -476,11 +605,12 @@ public static class HandoverReceiptVerifier
                 failedRuleIds: failedRuleIds);
         }
 
-        if (parsedVerdict.Value == HandoverReceiptVerdict.PassWithWaivers && !allowPassWithWaivers)
+        // Enforce strict no-waivers policy against row-level waivers AND verdict.
+        if (!allowPassWithWaivers && (activeWaiverRuleIds.Count > 0 || parsedVerdict.Value == HandoverReceiptVerdict.PassWithWaivers))
         {
             return new HandoverVerificationResult(
                 HandoverVerificationStatus.VerdictFail,
-                "Receipt verdict is PASS_WITH_WAIVERS, but strict verification rejected waived findings.",
+                "Receipt contains waived findings, which strict verification (--strict-no-waivers) rejects.",
                 receiptVerdict: parsedVerdict,
                 receiptGeneratedUtc: generatedUtc,
                 verifiedUtc: effectiveCheckUtc,
@@ -489,14 +619,48 @@ public static class HandoverReceiptVerifier
                 activeWaiverRuleIds: activeWaiverRuleIds);
         }
 
-        string okMessage = parsedVerdict.Value == HandoverReceiptVerdict.PassWithWaivers
-            ? $"Hash, document version GUID, save count, and {activeWaiverRuleIds.Count} active waiver(s) verified (PASS_WITH_WAIVERS)."
-            : "Hash, document version GUID, save count, and PASS verdict verified.";
+        // Validate heavyFamilies policy budget ceilings when present (contractors may tighten, never loosen).
+        if (root["heavyFamilies"] is JObject heavyObj)
+        {
+            if (TryReadNonNegativeLong(heavyObj["modelTriangleBudget"], out long reportedModelBudget)
+                && reportedModelBudget > HeavyFamilyBudgetOptions.DefaultModelTriangleBudget)
+            {
+                return new HandoverVerificationResult(
+                    HandoverVerificationStatus.VerdictFail,
+                    $"Receipt modelTriangleBudget ({reportedModelBudget}) exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultModelTriangleBudget}).",
+                    receiptVerdict: parsedVerdict,
+                    receiptGeneratedUtc: generatedUtc,
+                    verifiedUtc: effectiveCheckUtc,
+                    documentVersionGuid: documentVersionGuid,
+                    numberOfSaves: numberOfSaves,
+                    activeWaiverRuleIds: activeWaiverRuleIds,
+                    failedRuleIds: new[] { "KZ-HO-003" });
+            }
+
+            if (TryReadNonNegativeInteger(heavyObj["perInstanceTriangleBudget"], out int reportedPerInstanceBudget)
+                && reportedPerInstanceBudget > HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget)
+            {
+                return new HandoverVerificationResult(
+                    HandoverVerificationStatus.VerdictFail,
+                    $"Receipt perInstanceTriangleBudget ({reportedPerInstanceBudget}) exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget}).",
+                    receiptVerdict: parsedVerdict,
+                    receiptGeneratedUtc: generatedUtc,
+                    verifiedUtc: effectiveCheckUtc,
+                    documentVersionGuid: documentVersionGuid,
+                    numberOfSaves: numberOfSaves,
+                    activeWaiverRuleIds: activeWaiverRuleIds,
+                    failedRuleIds: new[] { "KZ-HO-003" });
+            }
+        }
+
+        string okMessage = recomputedVerdict == HandoverReceiptVerdict.PassWithWaivers
+            ? $"Hash, document version GUID, save count, mandatory checks, and {activeWaiverRuleIds.Count} active waiver(s) verified (PASS_WITH_WAIVERS)."
+            : "Hash, document version GUID, save count, mandatory checks, and PASS verdict verified.";
 
         return new HandoverVerificationResult(
             HandoverVerificationStatus.Valid,
             okMessage,
-            receiptVerdict: parsedVerdict,
+            receiptVerdict: recomputedVerdict,
             receiptGeneratedUtc: generatedUtc,
             verifiedUtc: effectiveCheckUtc,
             documentVersionGuid: documentVersionGuid,
@@ -536,6 +700,13 @@ public static class HandoverReceiptVerifier
         value = 0;
         return token?.Type == JTokenType.Integer
             && int.TryParse(token.ToString(Formatting.None), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool TryReadNonNegativeLong(JToken? token, out long value)
+    {
+        value = 0;
+        return token?.Type == JTokenType.Integer
+            && long.TryParse(token.ToString(Formatting.None), NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
 
     private static HandoverVerificationResult Malformed(string reason, DateTime? verifiedUtc) =>

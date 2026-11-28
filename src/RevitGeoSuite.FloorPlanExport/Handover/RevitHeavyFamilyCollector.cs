@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
@@ -9,16 +8,49 @@ using RevitGeoSuite.FloorPlanExport.Export;
 
 namespace RevitGeoSuite.FloorPlanExport.Handover;
 
+/// <summary>Result of collecting placed <see cref="FamilyInstance"/> 3D triangle counts from a Revit document.</summary>
+public sealed class RevitHeavyFamilyCollectionResult
+{
+    public RevitHeavyFamilyCollectionResult(
+        IReadOnlyList<FamilyTriangleSample> samples,
+        int measurementFailureCount,
+        IReadOnlyList<string> failureDiagnostics)
+    {
+        Samples = Array.AsReadOnly((samples ?? Array.Empty<FamilyTriangleSample>()).ToArray());
+        MeasurementFailureCount = Math.Max(0, measurementFailureCount);
+        FailureDiagnostics = Array.AsReadOnly((failureDiagnostics ?? Array.Empty<string>()).ToArray());
+    }
+
+    public IReadOnlyList<FamilyTriangleSample> Samples { get; }
+
+    public int MeasurementFailureCount { get; }
+
+    public IReadOnlyList<string> FailureDiagnostics { get; }
+}
+
 /// <summary>
-/// Read-only Revit geometry collector that measures placed <see cref="FamilyInstance"/> 3D triangle
-/// counts (excluding Forma Companion showcase elements and Coarse-only <c>K_Footprint</c> subcategory
-/// geometry) to feed <see cref="HeavyFamilyBudgetAnalyzer"/> for the T11 handover receipt.
+/// Read-only Revit geometry collector that measures EVERY placed <see cref="FamilyInstance"/>'s
+/// actual 3D triangle count (excluding Forma Companion showcase elements and Coarse-only
+/// <c>K_Footprint</c> subcategory geometry) to feed <see cref="HeavyFamilyBudgetAnalyzer"/>.
+/// <para>
+/// Measures each instance independently (no symbol-only cache, because instance parameters such as
+/// arrays, lengths, and visibility toggles change per-instance geometry without marking
+/// <c>HasModifiedGeometry()</c>), tracks the peak single-instance triangle count per family so a
+/// heavy type is never hidden by averaging, and surfaces geometry/triangulation failures rather than
+/// silently dropping them.
+/// </para>
 /// </summary>
 public static class RevitHeavyFamilyCollector
 {
     private const string FootprintSubcategoryName = "K_Footprint";
 
     public static IReadOnlyList<FamilyTriangleSample> Collect(
+        Document document,
+        ViewDetailLevel detailLevel = ViewDetailLevel.Medium,
+        StarterKitSpec? kitSpec = null) =>
+        CollectDetailed(document, detailLevel, kitSpec).Samples;
+
+    public static RevitHeavyFamilyCollectionResult CollectDetailed(
         Document document,
         ViewDetailLevel detailLevel = ViewDetailLevel.Medium,
         StarterKitSpec? kitSpec = null)
@@ -41,7 +73,8 @@ public static class RevitHeavyFamilyCollector
 
         // Group placed instances by (FamilyName, CategoryName) using 64-bit ElementId.Value.
         Dictionary<string, FamilyAccumulator> buckets = new(StringComparer.Ordinal);
-        Dictionary<long, long> symbolGeometryTriangleCache = new();
+        List<string> failureDiagnostics = new();
+        int measurementFailureCount = 0;
 
         foreach (FamilyInstance instance in new FilteredElementCollector(document)
             .OfClass(typeof(FamilyInstance))
@@ -56,9 +89,20 @@ public static class RevitHeavyFamilyCollector
             FamilySymbol? symbol = instance.Symbol;
             string familyName = symbol?.FamilyName ?? instance.Name ?? $"Family_{instance.Id.Value}";
             string categoryName = instance.Category?.Name ?? symbol?.Category?.Name ?? "Uncategorized";
-            long symbolId = symbol != null ? symbol.Id.Value : 0L;
 
-            long triangles = MeasureInstanceTriangles(instance, symbolId, geomOptions, document, symbolGeometryTriangleCache);
+            (long triangles, int faceErrors, string? errorMessage) = MeasureInstanceTriangles(instance, geomOptions, document);
+            if (errorMessage != null || faceErrors > 0)
+            {
+                measurementFailureCount++;
+                if (failureDiagnostics.Count < 10)
+                {
+                    failureDiagnostics.Add(
+                        errorMessage != null
+                            ? $"Element #{instance.Id.Value} ({familyName}): {errorMessage}"
+                            : $"Element #{instance.Id.Value} ({familyName}): {faceErrors} face triangulation failure(s).");
+                }
+            }
+
             if (triangles <= 0)
             {
                 continue;
@@ -74,6 +118,10 @@ public static class RevitHeavyFamilyCollector
 
             acc.InstanceCount++;
             acc.TotalTriangles += triangles;
+            if (triangles > acc.MaxTrianglesPerInstance)
+            {
+                acc.MaxTrianglesPerInstance = triangles;
+            }
         }
 
         List<FamilyTriangleSample> samples = new(buckets.Count);
@@ -90,50 +138,37 @@ public static class RevitHeavyFamilyCollector
                 instanceCount: acc.InstanceCount,
                 trianglesPerInstance: avgPerInstance,
                 totalTriangles: acc.TotalTriangles,
-                triangleBudgetPerInstance: acc.BudgetOverride));
+                triangleBudgetPerInstance: acc.BudgetOverride,
+                maxTrianglesPerInstance: acc.MaxTrianglesPerInstance));
         }
 
-        return samples;
+        return new RevitHeavyFamilyCollectionResult(samples, measurementFailureCount, failureDiagnostics);
     }
 
-    private static long MeasureInstanceTriangles(
+    private static (long Triangles, int FaceErrors, string? ErrorMessage) MeasureInstanceTriangles(
         FamilyInstance instance,
-        long symbolId,
         Options geomOptions,
-        Document document,
-        Dictionary<long, long> symbolCache)
+        Document document)
     {
         try
         {
             GeometryElement? geom = instance.get_Geometry(geomOptions);
             if (geom == null)
             {
-                return 0L;
+                return (0L, 0, null);
             }
 
-            // Fast path: if the instance only carries a single non-modified GeometryInstance matching its symbol,
-            // cache the symbol's tessellated triangle count to keep large station models fast.
-            bool canUseSymbolCache = symbolId > 0 && !instance.HasModifiedGeometry();
-            if (canUseSymbolCache && symbolCache.TryGetValue(symbolId, out long cachedTriangles))
-            {
-                return cachedTriangles;
-            }
-
-            long count = CountGeometryTriangles(document, geom);
-            if (canUseSymbolCache)
-            {
-                symbolCache[symbolId] = count;
-            }
-
-            return count;
+            int faceErrors = 0;
+            long count = CountGeometryTriangles(document, geom, ref faceErrors);
+            return (count, faceErrors, null);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return 0L;
+            return (0L, 1, $"Geometry extraction failed ({ex.GetType().Name}: {ex.Message})");
         }
     }
 
-    private static long CountGeometryTriangles(Document document, GeometryElement geometry)
+    private static long CountGeometryTriangles(Document document, GeometryElement geometry, ref int faceErrors)
     {
         long total = 0L;
         foreach (GeometryObject obj in geometry)
@@ -145,7 +180,7 @@ public static class RevitHeavyFamilyCollector
                     continue;
                 }
 
-                total += CountSolidTriangles(document, solid);
+                total += CountSolidTriangles(document, solid, ref faceErrors);
             }
             else if (obj is Mesh mesh)
             {
@@ -158,10 +193,11 @@ public static class RevitHeavyFamilyCollector
             }
             else if (obj is GeometryInstance geoInstance)
             {
-                GeometryElement? symbolGeom = geoInstance.GetSymbolGeometry();
-                if (symbolGeom != null)
+                // Use instance geometry (or fallback to symbol geometry) so per-instance parameters are respected.
+                GeometryElement? instanceGeom = geoInstance.GetInstanceGeometry() ?? geoInstance.GetSymbolGeometry();
+                if (instanceGeom != null)
                 {
-                    total += CountGeometryTriangles(document, symbolGeom);
+                    total += CountGeometryTriangles(document, instanceGeom, ref faceErrors);
                 }
             }
         }
@@ -169,7 +205,7 @@ public static class RevitHeavyFamilyCollector
         return total;
     }
 
-    private static long CountSolidTriangles(Document document, Solid solid)
+    private static long CountSolidTriangles(Document document, Solid solid, ref int faceErrors)
     {
         long total = 0L;
         foreach (Face face in solid.Faces)
@@ -187,9 +223,9 @@ public static class RevitHeavyFamilyCollector
                     total += Math.Max(0, mesh.NumTriangles);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Skip degenerate faces cleanly.
+                faceErrors++;
             }
         }
 
@@ -266,5 +302,7 @@ public static class RevitHeavyFamilyCollector
         public int InstanceCount { get; set; }
 
         public long TotalTriangles { get; set; }
+
+        public long MaxTrianglesPerInstance { get; set; }
     }
 }

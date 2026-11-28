@@ -12,10 +12,10 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Handover;
 /// Combines:
 /// <list type="number">
 /// <item><description>Template/Project readiness evaluation (<see cref="ProjectReadinessEvaluator"/>).</description></item>
-/// <item><description>T10 federation rules (<c>KZ-FED-001..009</c>) without duplicating rule rows.</description></item>
+/// <item><description>T10 federation rules (<c>KZ-FED-001..009</c>) — enforced mandatory in Project mode (never masked by a <c>KZ-FED-008</c> waiver).</description></item>
 /// <item><description>Scratch-copy 2D GeoPackage (<c>KZ-HO-001</c>) and 3D Tiles (<c>KZ-HO-002</c>) export probes.</description></item>
-/// <item><description>Top-10 heaviest families 3D triangle budget breakdown (<c>KZ-HO-003</c>).</description></item>
-/// <item><description>Maintainer <c>handover/waivers.json</c> evaluation with strict expiry, scope, and non-waivable guards.</description></item>
+/// <item><description>Top-10 heaviest families 3D triangle budget breakdown (<c>KZ-HO-003</c>), using the 3D probe's total exported triangle count and policy-clamped budgets.</description></item>
+/// <item><description>Maintainer <c>handover/waivers.json</c> evaluation with strict expiry, <c>HostModelId</c>-bound scope, and non-waivable guards.</description></item>
 /// <item><description>Privacy-clean canonical JSON + bilingual EN/JA HTML <see cref="HandoverReceipt"/> generation.</description></item>
 /// </list>
 /// Never reports 100%-on-empty: if any mandatory check fails to run, the verdict is forced to <c>FAIL</c>
@@ -26,6 +26,19 @@ public static class ContractorHandoverCheckRunner
     public const string RuleExport2D = "KZ-HO-001";
     public const string RuleExport3D = "KZ-HO-002";
     public const string RuleHeavyFamilies = "KZ-HO-003";
+
+    private static readonly string[] AllFederationRuleIds =
+    {
+        "KZ-FED-001",
+        "KZ-FED-002",
+        "KZ-FED-003",
+        "KZ-FED-004",
+        "KZ-FED-005",
+        "KZ-FED-006",
+        "KZ-FED-007",
+        "KZ-FED-008",
+        "KZ-FED-009",
+    };
 
     public static ContractorHandoverCheckResult Run(ContractorHandoverCheckRequest request)
     {
@@ -39,6 +52,25 @@ public static class ContractorHandoverCheckRunner
         List<HandoverRuleRow> rawRows = new();
         HashSet<string> mandatoryUnrunRuleIds = new(StringComparer.Ordinal);
         bool hasRunMandatoryChecks = true;
+
+        // 0. Precondition checks (unsaved edits, unreadable BasicFileInfo, scratch-copy mismatch).
+        if (request.HasUnsavedChanges)
+        {
+            hasRunMandatoryChecks = false;
+            diagnostics.Add("Document has unsaved edits in memory; save the .rvt before running Contractor Handover Check. / 未保存の変更があるため、先に .rvt を保存してから引渡しチェックを実行してください。");
+        }
+
+        if (request.PreconditionFailures != null)
+        {
+            foreach (string failure in request.PreconditionFailures)
+            {
+                if (!string.IsNullOrWhiteSpace(failure))
+                {
+                    hasRunMandatoryChecks = false;
+                    diagnostics.Add(failure.Trim());
+                }
+            }
+        }
 
         // 1. Evaluate readiness (includes T10 KZ-FED-001..009 when ReadinessSnapshot.Federation is set).
         ProjectReadinessReport? readinessReport = null;
@@ -67,7 +99,7 @@ public static class ContractorHandoverCheckRunner
             diagnostics.Add("Readiness snapshot was not provided; mandatory readiness checks did not run.");
         }
 
-        // 2. Merge standalone T10 FederationReport if provided separately (without duplicating KZ-FED-*).
+        // 2. Enforce T10 Federation Checker ran in Project mode (never allow a KZ-FED-008 waiver to mask unrun federation checks).
         if (request.FederationReport != null)
         {
             HashSet<string> existingRuleIds = new(rawRows.Select(r => r.RuleId), StringComparer.Ordinal);
@@ -79,6 +111,17 @@ public static class ContractorHandoverCheckRunner
                     existingRuleIds.Add(fedRow.RuleId);
                 }
             }
+        }
+        else if (string.Equals(modeText, "project", StringComparison.Ordinal)
+            && readinessReport?.FederationReport == null)
+        {
+            hasRunMandatoryChecks = false;
+            foreach (string fedRuleId in AllFederationRuleIds)
+            {
+                mandatoryUnrunRuleIds.Add(fedRuleId);
+            }
+
+            diagnostics.Add("Mandatory T10 federation checks (KZ-FED-001..009) did not run; waivers cannot mask unrun federation checks.");
         }
 
         // 3. Create isolated scratch workspace and run actual 2D & 3D export probes.
@@ -137,14 +180,40 @@ public static class ContractorHandoverCheckRunner
         }
 
         // 4. Compute deterministic Top-10 heaviest families 3D triangle breakdown.
-        HeavyFamilyBreakdown? heavyFamilies = null;
-        if (request.HeavyFamilySamples != null || request.TotalModelTrianglesOverride.HasValue)
+        //    - Tighten-only budget enforcement via ClampToPolicyCeilings().
+        //    - Use the 3D export probe's total exported triangle count so walls, floors, stairs,
+        //      and imports count toward the 500,000 model triangle budget!
+        long? effectiveTotalModelTriangles = request.TotalModelTrianglesOverride;
+        if (export3DResult != null && export3DResult.Executed && export3DResult.FeatureOrTriangleCount > 0)
         {
-            HeavyFamilyBudgetOptions budgetOptions = request.HeavyFamilyOptions ?? HeavyFamilyBudgetOptions.Default;
+            effectiveTotalModelTriangles = effectiveTotalModelTriangles.HasValue
+                ? Math.Max(effectiveTotalModelTriangles.Value, export3DResult.FeatureOrTriangleCount)
+                : export3DResult.FeatureOrTriangleCount;
+        }
+
+        HeavyFamilyBreakdown? heavyFamilies = null;
+        if (request.HeavyFamilySamples != null
+            || effectiveTotalModelTriangles.HasValue
+            || request.HeavyFamilyMeasurementFailureCount > 0)
+        {
+            HeavyFamilyBudgetOptions budgetOptions = (request.HeavyFamilyOptions ?? HeavyFamilyBudgetOptions.Default)
+                .ClampToPolicyCeilings();
+
             heavyFamilies = HeavyFamilyBudgetAnalyzer.Analyze(
                 request.HeavyFamilySamples,
                 budgetOptions,
-                request.TotalModelTrianglesOverride);
+                effectiveTotalModelTriangles,
+                request.HeavyFamilyMeasurementFailureCount);
+
+            if (request.HeavyFamilyMeasurementFailureCount > 0)
+            {
+                diagnostics.Add($"3D triangle measurement failed for {request.HeavyFamilyMeasurementFailureCount} family instance(s); KZ-HO-003 flagged for review.");
+                if (heavyFamilies.TotalFamilyCount == 0)
+                {
+                    hasRunMandatoryChecks = false;
+                    mandatoryUnrunRuleIds.Add(RuleHeavyFamilies);
+                }
+            }
 
             HandoverRuleStatus budgetStatus;
             int violationCount;
@@ -155,9 +224,15 @@ public static class ContractorHandoverCheckRunner
             }
             else
             {
-                bool isHardFail = budgetOptions.FailOnBudgetExceeded || heavyFamilies.ExceedsModelBudget;
+                bool isHardFail = budgetOptions.FailOnBudgetExceeded
+                    || heavyFamilies.ExceedsModelBudget
+                    || (request.HeavyFamilyMeasurementFailureCount > 0 && heavyFamilies.TotalFamilyCount == 0);
                 budgetStatus = isHardFail ? HandoverRuleStatus.Fail : HandoverRuleStatus.Warn;
-                violationCount = Math.Max(1, heavyFamilies.ExceedingFamilyCount + (heavyFamilies.ExceedsModelBudget ? 1 : 0));
+                violationCount = Math.Max(
+                    1,
+                    heavyFamilies.ExceedingFamilyCount
+                        + (heavyFamilies.ExceedsModelBudget ? 1 : 0)
+                        + heavyFamilies.MeasurementFailureCount);
             }
 
             rawRows.Add(new HandoverRuleRow(
@@ -177,9 +252,9 @@ public static class ContractorHandoverCheckRunner
             diagnostics.Add("Document has no saved DocumentVersion GUID; save the .rvt before running Contractor Handover Check.");
         }
 
-        // 6. Load optional maintainer waivers.json and evaluate verdict.
+        // 6. Load optional maintainer waivers.json and evaluate verdict (scope bound strictly to stored HostModelId).
         HandoverWaiverLoadResult waiverLoad = LoadWaivers(request, diagnostics);
-        List<string> targetScopes = BuildTargetScopes(request, model);
+        List<string> targetScopes = BuildTargetScopes(request);
         HandoverWaiverEvaluationResult waiverEval = HandoverWaiverEvaluator.Evaluate(
             rawRows,
             generatedUtc,
@@ -213,9 +288,13 @@ public static class ContractorHandoverCheckRunner
             }
         }
 
-        if (heavyFamilies != null && !metrics.ContainsKey("totalTriangles3D"))
+        if (heavyFamilies != null)
         {
             metrics["totalTriangles3D"] = heavyFamilies.TotalModelTriangles;
+        }
+        else if (effectiveTotalModelTriangles.HasValue)
+        {
+            metrics["totalTriangles3D"] = Math.Max(0L, effectiveTotalModelTriangles.Value);
         }
 
         HandoverReceipt receipt = new(
@@ -330,22 +409,24 @@ public static class ContractorHandoverCheckRunner
         return HandoverWaiverLoadResult.Empty();
     }
 
-    private static List<string> BuildTargetScopes(ContractorHandoverCheckRequest request, HandoverReceiptModel model)
+    /// <summary>
+    /// Builds waiver scope targets strictly from the model's stored <c>HostModelId</c> (plus any
+    /// explicit caller-provided scopes), never from contractor-editable aliases or generic
+    /// <c>"model-1"</c>/<c>"host"</c> labels.
+    /// </summary>
+    private static List<string> BuildTargetScopes(ContractorHandoverCheckRequest request)
     {
         List<string> scopes = new();
-        if (!string.IsNullOrWhiteSpace(model.ModelAlias))
-        {
-            scopes.Add(model.ModelAlias);
-        }
-
-        if (!string.IsNullOrWhiteSpace(model.Role))
-        {
-            scopes.Add(model.Role);
-        }
-
         if (request.ReadinessSnapshot != null && !string.IsNullOrWhiteSpace(request.ReadinessSnapshot.HostModelId))
         {
-            scopes.Add(request.ReadinessSnapshot.HostModelId);
+            scopes.Add(request.ReadinessSnapshot.HostModelId.Trim());
+        }
+
+        if (request.ReadinessSnapshot?.Federation != null
+            && !string.IsNullOrWhiteSpace(request.ReadinessSnapshot.Federation.HostModelId)
+            && !scopes.Contains(request.ReadinessSnapshot.Federation.HostModelId.Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            scopes.Add(request.ReadinessSnapshot.Federation.HostModelId.Trim());
         }
 
         if (request.WaiverTargetScopes != null)

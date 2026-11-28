@@ -221,6 +221,7 @@ public sealed class HandoverReceipt
     /// <summary>Lowercase hex SHA-256 digest of the canonical JSON excluding the <c>sha256</c> property.</summary>
     public string ComputeSha256() => HandoverReceiptHashing.Sha256Hex(ToJsonWithoutHash());
 
+#if !KANIZU_RECEIPT_VERIFIER_STANDALONE
     /// <summary>Build a receipt from a <see cref="ProjectReadinessReport"/> and apply a waiver set.</summary>
     public static HandoverReceipt FromReadinessReport(
         ProjectReadinessReport report,
@@ -331,6 +332,7 @@ public sealed class HandoverReceipt
             heavyFamilies,
             collectedIssues);
     }
+#endif
 
     // Receipt fields accept a small public vocabulary. Model data and waiver notes can contain
     // arbitrary names or paths, so public summaries come only from the rule catalog.
@@ -370,6 +372,7 @@ public sealed class HandoverReceipt
         return HandoverRuleSeverity.Warning;
     }
 
+#if !KANIZU_RECEIPT_VERIFIER_STANDALONE
     private static HandoverRuleStatus MapStatus(ReadinessCheckStatus status) => status switch
     {
         ReadinessCheckStatus.Pass => HandoverRuleStatus.Pass,
@@ -377,6 +380,7 @@ public sealed class HandoverReceipt
         ReadinessCheckStatus.Fail => HandoverRuleStatus.Fail,
         _ => HandoverRuleStatus.NotApplicable,
     };
+#endif
 
     private string ToJsonInternal(bool computeHash)
     {
@@ -434,6 +438,7 @@ public sealed class HandoverReceipt
             ["topFamiliesSharePercent"] = breakdown.TopFamiliesTriangleSharePercent,
             ["exceedsModelBudget"] = breakdown.ExceedsModelBudget,
             ["exceedingFamilyCount"] = breakdown.ExceedingFamilyCount,
+            ["measurementFailureCount"] = breakdown.MeasurementFailureCount,
             ["topFamilies"] = new JArray(breakdown.TopFamilies.Select(entry =>
             {
                 JObject item = new()
@@ -444,6 +449,7 @@ public sealed class HandoverReceipt
                     ["category"] = entry.CategoryName,
                     ["instanceCount"] = entry.InstanceCount,
                     ["trianglesPerInstance"] = entry.TrianglesPerInstance,
+                    ["maxTrianglesPerInstance"] = entry.MaxTrianglesPerInstance,
                     ["totalTriangles"] = entry.TotalTriangles,
                     ["percentOfTotal"] = entry.PercentOfTotalBudget,
                     ["exceedsBudget"] = entry.ExceedsPerInstanceBudget,

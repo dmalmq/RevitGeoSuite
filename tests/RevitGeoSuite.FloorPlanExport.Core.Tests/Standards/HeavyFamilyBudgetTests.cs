@@ -26,7 +26,7 @@ public sealed class HeavyFamilyBudgetTests
 
         for (int i = 1; i <= 9; i++)
         {
-            samples.Add(new FamilyTriangleSample($"KNZ_Item_{i:00}", $"KNZ_Item_{i:00}", "OST_Furniture", instanceCount: 2, trianglesPerInstance: 100 * i));
+            samples.Add(new FamilyTriangleSample($"KNZ_ITEM_{i:00}", $"KNZ_ITEM_{i:00}", "OST_Furniture", instanceCount: 2, trianglesPerInstance: 100 * i));
         }
 
         // Duplicate sample for Vendor_Heavy_Gate should aggregate cleanly (+10 instances, +20000 tris -> 60000 total).
@@ -37,19 +37,21 @@ public sealed class HeavyFamilyBudgetTests
         Assert.Equal(14, breakdown.TotalFamilyCount);
         Assert.Equal(10, breakdown.TopFamilies.Count);
         Assert.Equal(1, breakdown.TopFamilies[0].Rank);
-        Assert.Equal("Vendor_Heavy_Escalator", breakdown.TopFamilies[0].FamilyName);
+        Assert.Equal("family-1", breakdown.TopFamilies[0].FamilyName);
+        Assert.Equal("Vendor_Heavy_Escalator", breakdown.TopFamilies[0].LocalDisplayName);
         Assert.Equal(100_000, breakdown.TopFamilies[0].TotalTriangles);
         Assert.True(breakdown.TopFamilies[0].ExceedsPerInstanceBudget);
 
         Assert.Equal(2, breakdown.TopFamilies[1].Rank);
-        Assert.Equal("Vendor_Heavy_Gate", breakdown.TopFamilies[1].FamilyName);
+        Assert.Equal("family-2", breakdown.TopFamilies[1].FamilyName);
+        Assert.Equal("Vendor_Heavy_Gate", breakdown.TopFamilies[1].LocalDisplayName);
         Assert.Equal(30, breakdown.TopFamilies[1].InstanceCount);
         Assert.Equal(60_000, breakdown.TopFamilies[1].TotalTriangles);
 
         // Tie-break at 5,000 total triangles: HigherPerInst (1000/inst) -> Fam_Tie_A -> Fam_Tie_B.
-        Assert.Equal("Fam_Tie_HigherPerInst", breakdown.TopFamilies[2].FamilyName);
-        Assert.Equal("Fam_Tie_A", breakdown.TopFamilies[3].FamilyName);
-        Assert.Equal("Fam_Tie_B", breakdown.TopFamilies[4].FamilyName);
+        Assert.Equal("Fam_Tie_HigherPerInst", breakdown.TopFamilies[2].LocalDisplayName);
+        Assert.Equal("Fam_Tie_A", breakdown.TopFamilies[3].LocalDisplayName);
+        Assert.Equal("Fam_Tie_B", breakdown.TopFamilies[4].LocalDisplayName);
 
         // Percentages match TotalModelTriangles.
         double expectedPct0 = Math.Round((100.0 * 100_000) / breakdown.TotalModelTriangles, 2, MidpointRounding.AwayFromZero);
@@ -61,8 +63,30 @@ public sealed class HeavyFamilyBudgetTests
         samples.Reverse();
         HeavyFamilyBreakdown reversed = HeavyFamilyBudgetAnalyzer.Analyze(samples);
         Assert.Equal(
-            breakdown.TopFamilies.Select(f => $"{f.Rank}:{f.FamilyName}:{f.TotalTriangles}"),
-            reversed.TopFamilies.Select(f => $"{f.Rank}:{f.FamilyName}:{f.TotalTriangles}"));
+            breakdown.TopFamilies.Select(f => $"{f.Rank}:{f.FamilyName}:{f.LocalDisplayName}:{f.TotalTriangles}"),
+            reversed.TopFamilies.Select(f => $"{f.Rank}:{f.FamilyName}:{f.LocalDisplayName}:{f.TotalTriangles}"));
+    }
+
+    [Fact]
+    public void PeakInstanceTrianglesTriggersBudgetViolationEvenWhenAverageIsUnderBudget()
+    {
+        // 99 light instances (100 tris) + 1 heavy type instance (50,000 tris) => avg 599 <= 600, max 50,000 > 600!
+        FamilyTriangleSample sample = new(
+            familyName: "Mixed_Family",
+            familyId: "Mixed_Family",
+            categoryName: "OST_GenericModel",
+            instanceCount: 100,
+            trianglesPerInstance: 599,
+            totalTriangles: 59_900,
+            maxTrianglesPerInstance: 50_000);
+
+        HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(new[] { sample });
+
+        Assert.Single(breakdown.TopFamilies);
+        Assert.Equal(50_000, breakdown.TopFamilies[0].MaxTrianglesPerInstance);
+        Assert.True(breakdown.TopFamilies[0].ExceedsPerInstanceBudget);
+        Assert.Equal(1, breakdown.ExceedingFamilyCount);
+        Assert.True(breakdown.HasAnyBudgetViolation);
     }
 
     [Fact]
@@ -82,12 +106,14 @@ public sealed class HeavyFamilyBudgetTests
     }
 
     [Fact]
-    public void SanitizesPathsEmailsAndCoordinatesInFamilyNamesWhilePreservingJapaneseAndStarterKitNames()
+    public void ShareableReceiptAnonymizesCustomStationAndUserFamilyNamesWhilePreservingStarterKitKnzIds()
     {
         FamilyTriangleSample[] samples =
         {
             new(@"C:\Users\alice\TokyoStation_35.6812,139.7671_Bench_alice@corp.example", null, "OST_Furniture", 4, 1500),
-            new("j エスカレータ-lightweight", "KNZ_CIRC_Escalator", "OST_SpecialityEquipment", 2, 420, triangleBudgetPerInstance: 600),
+            new("渋谷駅_改札機", null, "OST_SpecialityEquipment", 6, 900),
+            new("Tanaka_bench", null, "OST_Furniture", 3, 800),
+            new("KNZ_CIRC_Escalator", "KNZ_CIRC_Escalator", "OST_SpecialityEquipment", 2, 420, triangleBudgetPerInstance: 600),
         };
 
         HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(samples);
@@ -111,32 +137,39 @@ public sealed class HeavyFamilyBudgetTests
         string json = receipt.ToJson();
         string html = HandoverReceiptHtmlRenderer.Render(receipt);
 
-        // Privacy assertions: zero local paths, emails, usernames, or coordinates leaked.
-        foreach (string forbidden in new[] { @"C:\Users", "alice", "corp.example", "35.6812", "139.7671" })
+        // Privacy assertions: zero local paths, emails, coordinates, station names, or usernames leaked in shareable receipt!
+        foreach (string forbidden in new[] { @"C:\Users", "alice", "corp.example", "35.6812", "139.7671", "TokyoStation", "渋谷駅", "Tanaka" })
         {
             Assert.DoesNotContain(forbidden, json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(forbidden, html, StringComparison.OrdinalIgnoreCase);
         }
 
-        // Clean Starter Kit & Japanese family names preserved and rendered in bilingual HTML.
-        Assert.Contains("j エスカレータ-lightweight", json, StringComparison.Ordinal);
-        Assert.Contains("j エスカレータ-lightweight", html, StringComparison.Ordinal);
+        // Known Starter Kit KNZ_* family ID is preserved verbatim; custom families use opaque family-N tokens.
+        Assert.Contains("KNZ_CIRC_Escalator", json, StringComparison.Ordinal);
+        Assert.Contains("KNZ_CIRC_Escalator", html, StringComparison.Ordinal);
+        Assert.Contains("family-1", json, StringComparison.Ordinal);
+        Assert.Contains("family-2", json, StringComparison.Ordinal);
+        Assert.Contains("family-3", json, StringComparison.Ordinal);
         Assert.Contains("Top-10 Heaviest Families (3D Budget)", html, StringComparison.Ordinal);
         Assert.Contains("3D ポリゴン上位 10 ファミリ", html, StringComparison.Ordinal);
+
+        // LocalDisplayName retains the real local name for contractor Revit dialog guidance!
+        Assert.Contains(breakdown.TopFamilies, f => f.LocalDisplayName == "渋谷駅_改札機");
+        Assert.Contains(breakdown.TopFamilies, f => f.LocalDisplayName == "Tanaka_bench");
 
         // JSON schema & SHA-256 verification succeeds with heavyFamilies included.
         JObject root = JObject.Parse(json);
         Assert.NotNull(root["heavyFamilies"]);
-        Assert.Equal(2, ((JArray)root["heavyFamilies"]!["topFamilies"]!).Count);
+        Assert.Equal(4, ((JArray)root["heavyFamilies"]!["topFamilies"]!).Count);
         Assert.True(HandoverReceiptVerifier.Verify(json, DocVersion, 7).IsValid);
     }
 
     [Fact]
-    public void HtmlRendererEscapesMaliciousFamilyNameAgainstXss()
+    public void HtmlRendererEscapesMaliciousCategoryAndAnonymizesMaliciousCustomFamilyName()
     {
         HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(new[]
         {
-            new FamilyTriangleSample("<script>alert('xss')</script>Bench", null, "OST_Furniture", 1, 900),
+            new FamilyTriangleSample("<script>alert('xss')</script>Bench", null, "<b>Furniture & Chairs</b>", 1, 900),
         });
 
         HandoverReceipt receipt = new(
@@ -154,6 +187,8 @@ public sealed class HeavyFamilyBudgetTests
 
         string html = HandoverReceiptHtmlRenderer.Render(receipt);
         Assert.DoesNotContain("<script>", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("&lt;script&gt;", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<b>Furniture", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("&lt;b&gt;Furniture &amp; Chairs", html, StringComparison.Ordinal);
+        Assert.Contains("family-1", html, StringComparison.Ordinal);
     }
 }

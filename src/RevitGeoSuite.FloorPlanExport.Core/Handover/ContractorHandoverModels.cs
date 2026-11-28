@@ -101,6 +101,15 @@ public sealed class ContractorHandoverCheckRequest
     /// <summary>Optional pre-collected 3D family triangle samples for the Top-10 heaviest families breakdown.</summary>
     public IReadOnlyList<FamilyTriangleSample>? HeavyFamilySamples { get; set; }
 
+    /// <summary>Count of placed families whose 3D geometry measurement failed during collection (never silently dropped).</summary>
+    public int HeavyFamilyMeasurementFailureCount { get; set; }
+
+    /// <summary>True when the live document has unsaved in-memory edits (must fail handover rather than bind to an older saved .rvt).</summary>
+    public bool HasUnsavedChanges { get; set; }
+
+    /// <summary>Optional precondition failure messages (e.g. unsaved document, unreadable BasicFileInfo, scratch copy mismatch) that force FAIL.</summary>
+    public IReadOnlyList<string>? PreconditionFailures { get; set; }
+
     /// <summary>Optional override for total model 3D triangles (including system families/walls/floors).</summary>
     public long? TotalModelTrianglesOverride { get; set; }
 
@@ -221,10 +230,12 @@ public sealed class ContractorHandoverCheckResult
 public sealed class ContractorHandoverCheckOptions
 {
     public const string DefaultConfigEnvironmentVariable = "KANIZU_HANDOVER_CHECK_CONFIG";
+    public const string DefaultBaseFileNameSuffix = "handover-receipt";
 
     public string OutputDirectory { get; set; } = string.Empty;
 
-    public string BaseFileName { get; set; } = "handover-receipt";
+    /// <summary>Optional explicit receipt file base name. When empty, a per-model filename is derived from the .rvt stem or ModelId so multiple models in one folder never overwrite each other.</summary>
+    public string BaseFileName { get; set; } = string.Empty;
 
     public string? WaiversFilePath { get; set; }
 
@@ -246,6 +257,67 @@ public sealed class ContractorHandoverCheckOptions
 
     public bool FailOnBudgetExceeded { get; set; }
 
+    /// <summary>
+    /// Computes a collision-free receipt file base name (without extension). Uses an explicit
+    /// <paramref name="configuredBaseFileName"/> when provided; otherwise prefixes with the sanitized
+    /// <c>.rvt</c> filename stem (or <paramref name="hostModelId"/>) so two models in one directory
+    /// never overwrite each other's receipts.
+    /// </summary>
+    public static string BuildReceiptBaseFileName(
+        string? configuredBaseFileName,
+        string? documentPath,
+        string? hostModelId = null)
+    {
+        string explicitBase = SanitizeFileStem(configuredBaseFileName);
+        if (explicitBase.Length > 0)
+        {
+            return explicitBase;
+        }
+
+        string modelStem = string.Empty;
+        if (!string.IsNullOrWhiteSpace(documentPath))
+        {
+            string normalizedPath = documentPath!.Trim();
+            int lastSlash = normalizedPath.LastIndexOfAny(new[] { '/', '\\' });
+            string fileNameOnly = lastSlash >= 0 ? normalizedPath.Substring(lastSlash + 1) : normalizedPath;
+            modelStem = SanitizeFileStem(Path.GetFileNameWithoutExtension(fileNameOnly));
+        }
+
+        if (modelStem.Length == 0 && !string.IsNullOrWhiteSpace(hostModelId))
+        {
+            modelStem = SanitizeFileStem(hostModelId!.Trim());
+        }
+
+        return modelStem.Length > 0
+            ? $"{modelStem}.{DefaultBaseFileNameSuffix}"
+            : DefaultBaseFileNameSuffix;
+    }
+
+    private static string SanitizeFileStem(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        StringBuilder sb = new(raw!.Length);
+        foreach (char ch in raw.Trim())
+        {
+            if (Array.IndexOf(invalid, ch) >= 0 || ch == '/' || ch == '\\' || ch == ':' || char.IsControl(ch))
+            {
+                sb.Append('_');
+            }
+            else
+            {
+                sb.Append(ch);
+            }
+        }
+
+        string cleaned = sb.ToString().Trim(' ', '.', '_');
+        return cleaned.Length > 80 ? cleaned.Substring(0, 80).TrimEnd(' ', '.', '_') : cleaned;
+    }
+
     public static ContractorHandoverCheckOptions FromJson(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -257,7 +329,7 @@ public sealed class ContractorHandoverCheckOptions
         return new ContractorHandoverCheckOptions
         {
             OutputDirectory = obj.Value<string>("outputDirectory")?.Trim() ?? string.Empty,
-            BaseFileName = obj.Value<string>("baseFileName")?.Trim() ?? "handover-receipt",
+            BaseFileName = obj.Value<string>("baseFileName")?.Trim() ?? string.Empty,
             WaiversFilePath = obj.Value<string>("waiversFilePath")?.Trim(),
             StationFolderOverride = obj.Value<string>("stationFolderOverride")?.Trim(),
             ModelAlias = obj.Value<string>("modelAlias")?.Trim() ?? "model-1",
@@ -341,7 +413,10 @@ public static class ContractorHandoverStrings
                 sb.AppendLine($"3D 三角形合計: {receipt.HeavyFamilies.TotalModelTriangles:N0} / 上限 {receipt.HeavyFamilies.ModelTriangleBudget:N0}");
                 foreach (HeavyFamilyEntry top in receipt.HeavyFamilies.TopFamilies.Take(3))
                 {
-                    sb.AppendLine($"  #{top.Rank} {top.FamilyName}: {top.TotalTriangles:N0} tris ({top.InstanceCount} 個, {top.PercentOfTotalBudget:0.00}%)");
+                    string display = string.Equals(top.FamilyName, top.LocalDisplayName, StringComparison.Ordinal)
+                        ? top.FamilyName
+                        : $"[{top.FamilyName}] {top.LocalDisplayName}";
+                    sb.AppendLine($"  #{top.Rank} {display}: {top.TotalTriangles:N0} tris ({top.InstanceCount} 個, max {top.MaxTrianglesPerInstance:N0}/個, {top.PercentOfTotalBudget:0.00}%)");
                 }
             }
 
@@ -364,7 +439,10 @@ public static class ContractorHandoverStrings
                 sb.AppendLine($"3D Triangles Total: {receipt.HeavyFamilies.TotalModelTriangles:N0} / Budget {receipt.HeavyFamilies.ModelTriangleBudget:N0}");
                 foreach (HeavyFamilyEntry top in receipt.HeavyFamilies.TopFamilies.Take(3))
                 {
-                    sb.AppendLine($"  #{top.Rank} {top.FamilyName}: {top.TotalTriangles:N0} tris ({top.InstanceCount} inst, {top.PercentOfTotalBudget:0.00}%)");
+                    string display = string.Equals(top.FamilyName, top.LocalDisplayName, StringComparison.Ordinal)
+                        ? top.FamilyName
+                        : $"[{top.FamilyName}] {top.LocalDisplayName}";
+                    sb.AppendLine($"  #{top.Rank} {display}: {top.TotalTriangles:N0} tris ({top.InstanceCount} inst, max {top.MaxTrianglesPerInstance:N0}/inst, {top.PercentOfTotalBudget:0.00}%)");
                 }
             }
 

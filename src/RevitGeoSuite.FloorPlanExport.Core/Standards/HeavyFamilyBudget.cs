@@ -4,16 +4,24 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+#if !KANIZU_RECEIPT_VERIFIER_STANDALONE
+using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
+#endif
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Standards;
 
 /// <summary>
-/// Privacy sanitizer used for shareable handover receipt strings such as family labels,
-/// stripping local drive/UNC/POSIX paths, emails, usernames, and raw coordinate pairs.
+/// Privacy sanitizer used for handover receipt strings.
+/// In shareable receipts (JSON/HTML), ONLY known Kanizu Starter Kit <c>KNZ_*</c> family IDs are
+/// preserved verbatim; all custom, vendor, or station-specific family names are anonymized to
+/// deterministic opaque tokens (<c>family-1</c>, <c>family-2</c>, …) while local display names
+/// stay strictly in local contractor UI summaries.
 /// </summary>
 public static class HandoverPrivacySanitizer
 {
     private const int MaxFamilyLabelLength = 96;
+
+    private static readonly Lazy<HashSet<string>> KnownStarterKitFamilyIds = new(LoadKnownStarterKitFamilyIds);
 
     private static readonly Regex WindowsPathPattern = new(
         @"[A-Za-z]:\\[^\s""'<>|]+|\\\\[^\s""'<>|]+",
@@ -35,12 +43,83 @@ public static class HandoverPrivacySanitizer
         @"\s+",
         RegexOptions.CultureInvariant);
 
+    private static readonly Regex OpaqueFamilyToken = new(
+        @"\Afamily-[1-9][0-9]{0,3}\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex KnownStarterKitPattern = new(
+        @"\AKNZ_[A-Z0-9_]{2,60}\z",
+        RegexOptions.CultureInvariant);
+
     /// <summary>
-    /// Sanitizes a family name or identifier for inclusion in a shareable handover receipt.
-    /// Preserves clean family names (e.g. <c>KNZ_CIRC_Escalator</c>, <c>j エスカレータ-lightweight</c>)
-    /// while stripping local paths, emails, and coordinate pairs.
+    /// Resolves the privacy-safe shareable receipt label for a family.
+    /// Returns the canonical <c>KNZ_*</c> Starter Kit family ID when recognized, or the opaque
+    /// fallback token (<c>family-N</c>) for any custom/vendor/station-specific family name so
+    /// station names and usernames can never leak into shareable JSON or HTML receipts.
     /// </summary>
-    public static string SanitizeFamilyLabel(string? raw, string fallback)
+    public static string ToShareableFamilyLabel(string? rawName, string? rawId, string opaqueFallback)
+    {
+        if (TryMatchKnownStarterKitFamily(rawId, out string canonicalId))
+        {
+            return canonicalId;
+        }
+
+        if (TryMatchKnownStarterKitFamily(rawName, out string canonicalName))
+        {
+            return canonicalName;
+        }
+
+        string trimmedName = (rawName ?? string.Empty).Trim();
+        if (OpaqueFamilyToken.IsMatch(trimmedName))
+        {
+            return trimmedName;
+        }
+
+        string trimmedId = (rawId ?? string.Empty).Trim();
+        if (OpaqueFamilyToken.IsMatch(trimmedId))
+        {
+            return trimmedId;
+        }
+
+        return opaqueFallback;
+    }
+
+    public static bool IsKnownStarterKitFamily(string? candidate) =>
+        TryMatchKnownStarterKitFamily(candidate, out _);
+
+    private static bool TryMatchKnownStarterKitFamily(string? candidate, out string canonical)
+    {
+        canonical = string.Empty;
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            return false;
+        }
+
+        string trimmed = candidate!.Trim();
+        HashSet<string> known = KnownStarterKitFamilyIds.Value;
+        foreach (string id in known)
+        {
+            if (string.Equals(id, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = id;
+                return true;
+            }
+        }
+
+        if (KnownStarterKitPattern.IsMatch(trimmed))
+        {
+            canonical = trimmed;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Sanitizes a family name for local contractor-only diagnostics (stripping drive/UNC/POSIX paths,
+    /// emails, and coordinate pairs while retaining human-readable local names for Revit dialogs).
+    /// </summary>
+    public static string SanitizeLocalFamilyLabel(string? raw, string fallback)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -53,7 +132,6 @@ public static class HandoverPrivacySanitizer
         text = EmailPattern.Replace(text, string.Empty);
         text = CoordinatePairPattern.Replace(text, string.Empty);
 
-        // Strip any remaining path separators or control characters.
         StringBuilder cleaned = new(text.Length);
         foreach (char ch in text)
         {
@@ -78,15 +156,46 @@ public static class HandoverPrivacySanitizer
             : collapsed;
     }
 
+    /// <summary>Backward-compatible alias for <see cref="SanitizeLocalFamilyLabel"/>.</summary>
+    public static string SanitizeFamilyLabel(string? raw, string fallback) =>
+        SanitizeLocalFamilyLabel(raw, fallback);
+
     /// <summary>Sanitizes a Revit category label (e.g. <c>OST_GenericModel</c> or <c>Furniture</c>).</summary>
     public static string SanitizeCategoryLabel(string? raw)
     {
-        string sanitized = SanitizeFamilyLabel(raw, "Uncategorized");
+        string sanitized = SanitizeLocalFamilyLabel(raw, "Uncategorized");
         return sanitized.Length > 48 ? sanitized.Substring(0, 48).TrimEnd() : sanitized;
+    }
+
+    private static HashSet<string> LoadKnownStarterKitFamilyIds()
+    {
+        HashSet<string> ids = new(StringComparer.OrdinalIgnoreCase);
+#if !KANIZU_RECEIPT_VERIFIER_STANDALONE
+        try
+        {
+            StarterKitSpec? spec = StarterKitSpecLoader.LoadEmbedded().Spec;
+            if (spec != null)
+            {
+                foreach (FamilyGeometrySpec family in spec.Families)
+                {
+                    if (!string.IsNullOrWhiteSpace(family.Id))
+                    {
+                        ids.Add(family.Id.Trim());
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Fallback to KNZ_* pattern matching if embedded spec cannot be loaded.
+        }
+#endif
+
+        return ids;
     }
 }
 
-/// <summary>Measured 3D triangle sample for one family (or aggregated family symbol group).</summary>
+/// <summary>Measured 3D triangle sample for one family (or placed type/instance group).</summary>
 public sealed class FamilyTriangleSample
 {
     public FamilyTriangleSample(
@@ -96,7 +205,8 @@ public sealed class FamilyTriangleSample
         int instanceCount,
         long trianglesPerInstance,
         long? totalTriangles = null,
-        int? triangleBudgetPerInstance = null)
+        int? triangleBudgetPerInstance = null,
+        long? maxTrianglesPerInstance = null)
     {
         FamilyName = familyName ?? string.Empty;
         FamilyId = familyId ?? string.Empty;
@@ -109,6 +219,12 @@ public sealed class FamilyTriangleSample
         TriangleBudgetPerInstance = triangleBudgetPerInstance.HasValue && triangleBudgetPerInstance.Value > 0
             ? triangleBudgetPerInstance
             : (int?)null;
+        long avgOrSingle = InstanceCount > 0
+            ? Math.Max(TrianglesPerInstance, (long)Math.Round((double)TotalTriangles / InstanceCount, MidpointRounding.AwayFromZero))
+            : TrianglesPerInstance;
+        MaxTrianglesPerInstance = maxTrianglesPerInstance.HasValue
+            ? Math.Max(0L, Math.Max(maxTrianglesPerInstance.Value, avgOrSingle))
+            : avgOrSingle;
     }
 
     public string FamilyName { get; }
@@ -120,6 +236,9 @@ public sealed class FamilyTriangleSample
     public int InstanceCount { get; }
 
     public long TrianglesPerInstance { get; }
+
+    /// <summary>Maximum measured triangle count of any single placed instance/type in this family.</summary>
+    public long MaxTrianglesPerInstance { get; }
 
     public long TotalTriangles { get; }
 
@@ -142,6 +261,18 @@ public sealed class HeavyFamilyBudgetOptions
     public int PerInstanceTriangleBudget { get; set; } = DefaultPerInstanceTriangleBudget;
 
     public bool FailOnBudgetExceeded { get; set; }
+
+    /// <summary>
+    /// Returns a copy whose budgets are clamped to the Kanizu policy ceilings so contractor
+    /// configuration may tighten budgets but never loosen them above policy defaults.
+    /// </summary>
+    public HeavyFamilyBudgetOptions ClampToPolicyCeilings() => new()
+    {
+        TopCount = Math.Max(1, Math.Min(TopCount, DefaultTopCount)),
+        ModelTriangleBudget = Math.Min(Math.Max(1L, ModelTriangleBudget), DefaultModelTriangleBudget),
+        PerInstanceTriangleBudget = Math.Min(Math.Max(1, PerInstanceTriangleBudget), DefaultPerInstanceTriangleBudget),
+        FailOnBudgetExceeded = FailOnBudgetExceeded,
+    };
 }
 
 /// <summary>One ranked entry in the Top-10 heaviest families 3D budget breakdown.</summary>
@@ -157,17 +288,26 @@ public sealed class HeavyFamilyEntry
         long totalTriangles,
         double percentOfTotalBudget,
         int? triangleBudgetPerInstance = null,
-        bool exceedsPerInstanceBudget = false)
+        bool exceedsPerInstanceBudget = false,
+        long? maxTrianglesPerInstance = null,
+        string? localDisplayName = null)
     {
         Rank = Math.Max(1, rank);
-        string fallback = $"family-{Rank.ToString(CultureInfo.InvariantCulture)}";
-        FamilyName = HandoverPrivacySanitizer.SanitizeFamilyLabel(familyName, fallback);
-        FamilyId = HandoverPrivacySanitizer.SanitizeFamilyLabel(
-            string.IsNullOrWhiteSpace(familyId) ? FamilyName : familyId,
-            fallback);
+        string opaqueFallback = $"family-{Rank.ToString(CultureInfo.InvariantCulture)}";
+        FamilyName = HandoverPrivacySanitizer.ToShareableFamilyLabel(familyName, familyId, opaqueFallback);
+        FamilyId = HandoverPrivacySanitizer.ToShareableFamilyLabel(
+            string.IsNullOrWhiteSpace(familyId) ? familyName : familyId,
+            familyName,
+            opaqueFallback);
+        LocalDisplayName = HandoverPrivacySanitizer.SanitizeLocalFamilyLabel(
+            string.IsNullOrWhiteSpace(localDisplayName) ? familyName : localDisplayName,
+            FamilyName);
         CategoryName = HandoverPrivacySanitizer.SanitizeCategoryLabel(categoryName);
         InstanceCount = Math.Max(0, instanceCount);
         TrianglesPerInstance = Math.Max(0L, trianglesPerInstance);
+        MaxTrianglesPerInstance = maxTrianglesPerInstance.HasValue
+            ? Math.Max(TrianglesPerInstance, Math.Max(0L, maxTrianglesPerInstance.Value))
+            : TrianglesPerInstance;
         TotalTriangles = Math.Max(0L, totalTriangles);
         PercentOfTotalBudget = ClampPercent(percentOfTotalBudget);
         TriangleBudgetPerInstance = triangleBudgetPerInstance.HasValue && triangleBudgetPerInstance.Value > 0
@@ -178,15 +318,23 @@ public sealed class HeavyFamilyEntry
 
     public int Rank { get; }
 
+    /// <summary>Privacy-clean shareable label (<c>KNZ_*</c> for Starter Kit families, opaque <c>family-N</c> for custom families).</summary>
     public string FamilyName { get; }
 
+    /// <summary>Privacy-clean shareable identifier (<c>KNZ_*</c> or opaque <c>family-N</c>).</summary>
     public string FamilyId { get; }
+
+    /// <summary>Sanitized local family name shown ONLY in Revit's local contractor summary dialog; never serialized to shareable receipts.</summary>
+    public string LocalDisplayName { get; }
 
     public string CategoryName { get; }
 
     public int InstanceCount { get; }
 
     public long TrianglesPerInstance { get; }
+
+    /// <summary>Highest single-instance/type triangle count observed in this family (compared against <see cref="TriangleBudgetPerInstance"/>).</summary>
+    public long MaxTrianglesPerInstance { get; }
 
     public long TotalTriangles { get; }
 
@@ -217,7 +365,8 @@ public sealed class HeavyFamilyBreakdown
         long modelTriangleBudget,
         int perInstanceTriangleBudget,
         IReadOnlyList<HeavyFamilyEntry> topFamilies,
-        int exceedingFamilyCount = 0)
+        int exceedingFamilyCount = 0,
+        int measurementFailureCount = 0)
     {
         TotalModelTriangles = Math.Max(0L, totalModelTriangles);
         TotalFamilyCount = Math.Max(0, totalFamilyCount);
@@ -234,6 +383,7 @@ public sealed class HeavyFamilyBreakdown
         ExceedingFamilyCount = Math.Max(
             exceedingFamilyCount,
             TopFamilies.Count(f => f.ExceedsPerInstanceBudget));
+        MeasurementFailureCount = Math.Max(0, measurementFailureCount);
     }
 
     public long TotalModelTriangles { get; }
@@ -254,7 +404,9 @@ public sealed class HeavyFamilyBreakdown
 
     public int ExceedingFamilyCount { get; }
 
-    public bool HasAnyBudgetViolation => ExceedsModelBudget || ExceedingFamilyCount > 0;
+    public int MeasurementFailureCount { get; }
+
+    public bool HasAnyBudgetViolation => ExceedsModelBudget || ExceedingFamilyCount > 0 || MeasurementFailureCount > 0;
 }
 
 /// <summary>
@@ -266,7 +418,8 @@ public static class HeavyFamilyBudgetAnalyzer
     public static HeavyFamilyBreakdown Analyze(
         IEnumerable<FamilyTriangleSample>? samples,
         HeavyFamilyBudgetOptions? options = null,
-        long? totalModelTrianglesOverride = null)
+        long? totalModelTrianglesOverride = null,
+        int measurementFailureCount = 0)
     {
         HeavyFamilyBudgetOptions effective = options ?? HeavyFamilyBudgetOptions.Default;
         int topCount = Math.Max(1, effective.TopCount);
@@ -285,21 +438,22 @@ public static class HeavyFamilyBudgetAnalyzer
 
             fallbackSeq++;
             string fallback = $"family-{fallbackSeq.ToString(CultureInfo.InvariantCulture)}";
-            string cleanName = HandoverPrivacySanitizer.SanitizeFamilyLabel(sample.FamilyName, fallback);
-            string cleanId = HandoverPrivacySanitizer.SanitizeFamilyLabel(
-                string.IsNullOrWhiteSpace(sample.FamilyId) ? cleanName : sample.FamilyId,
-                cleanName);
+            string localName = HandoverPrivacySanitizer.SanitizeLocalFamilyLabel(sample.FamilyName, fallback);
+            string localId = HandoverPrivacySanitizer.SanitizeLocalFamilyLabel(
+                string.IsNullOrWhiteSpace(sample.FamilyId) ? localName : sample.FamilyId,
+                localName);
             string cleanCategory = HandoverPrivacySanitizer.SanitizeCategoryLabel(sample.CategoryName);
 
-            string key = $"{cleanName}\u001F{cleanId}\u001F{cleanCategory}";
+            string key = $"{localName}\u001F{localId}\u001F{cleanCategory}";
             if (!aggregated.TryGetValue(key, out AggregatedFamily? bucket))
             {
-                bucket = new AggregatedFamily(cleanName, cleanId, cleanCategory, sample.TriangleBudgetPerInstance);
+                bucket = new AggregatedFamily(localName, localId, cleanCategory, sample.TriangleBudgetPerInstance);
                 aggregated[key] = bucket;
             }
 
             bucket.InstanceCount = checked(bucket.InstanceCount + sample.InstanceCount);
             bucket.TotalTriangles = checked(bucket.TotalTriangles + sample.TotalTriangles);
+            bucket.MaxTrianglesPerInstance = Math.Max(bucket.MaxTrianglesPerInstance, sample.MaxTrianglesPerInstance);
             if (sample.TriangleBudgetPerInstance.HasValue)
             {
                 bucket.BudgetOverride = bucket.BudgetOverride.HasValue
@@ -320,18 +474,19 @@ public static class HeavyFamilyBudgetAnalyzer
 
         List<AggregatedFamily> ordered = measured
             .OrderByDescending(item => item.TotalTriangles)
+            .ThenByDescending(item => item.EffectivePeakTrianglesPerInstance)
             .ThenByDescending(item => item.TrianglesPerInstance)
             .ThenByDescending(item => item.InstanceCount)
-            .ThenBy(item => item.FamilyName, StringComparer.Ordinal)
-            .ThenBy(item => item.FamilyId, StringComparer.Ordinal)
+            .ThenBy(item => item.LocalName, StringComparer.Ordinal)
+            .ThenBy(item => item.LocalId, StringComparer.Ordinal)
             .ThenBy(item => item.CategoryName, StringComparer.Ordinal)
             .ToList();
 
         int exceedingCount = 0;
         foreach (AggregatedFamily item in ordered)
         {
-            int effectiveLimit = item.BudgetOverride ?? perInstanceBudget;
-            if (item.TrianglesPerInstance > effectiveLimit)
+            int effectiveLimit = Math.Min(item.BudgetOverride ?? perInstanceBudget, perInstanceBudget);
+            if (item.EffectivePeakTrianglesPerInstance > effectiveLimit)
             {
                 exceedingCount++;
             }
@@ -341,23 +496,26 @@ public static class HeavyFamilyBudgetAnalyzer
         for (int i = 0; i < ordered.Count && i < topCount; i++)
         {
             AggregatedFamily item = ordered[i];
-            int effectiveLimit = item.BudgetOverride ?? perInstanceBudget;
-            long trisPerInstance = item.TrianglesPerInstance;
+            int effectiveLimit = Math.Min(item.BudgetOverride ?? perInstanceBudget, perInstanceBudget);
+            long avgPerInstance = item.TrianglesPerInstance;
+            long maxPerInstance = item.EffectivePeakTrianglesPerInstance;
             double percent = totalModelTriangles > 0
                 ? (100.0 * item.TotalTriangles) / totalModelTriangles
                 : 0d;
 
             topEntries.Add(new HeavyFamilyEntry(
                 rank: i + 1,
-                familyName: item.FamilyName,
-                familyId: item.FamilyId,
+                familyName: item.LocalName,
+                familyId: item.LocalId,
                 categoryName: item.CategoryName,
                 instanceCount: item.InstanceCount,
-                trianglesPerInstance: trisPerInstance,
+                trianglesPerInstance: avgPerInstance,
                 totalTriangles: item.TotalTriangles,
                 percentOfTotalBudget: percent,
                 triangleBudgetPerInstance: effectiveLimit,
-                exceedsPerInstanceBudget: trisPerInstance > effectiveLimit));
+                exceedsPerInstanceBudget: maxPerInstance > effectiveLimit,
+                maxTrianglesPerInstance: maxPerInstance,
+                localDisplayName: item.LocalName));
         }
 
         return new HeavyFamilyBreakdown(
@@ -367,22 +525,23 @@ public static class HeavyFamilyBudgetAnalyzer
             modelTriangleBudget: modelBudget,
             perInstanceTriangleBudget: perInstanceBudget,
             topFamilies: topEntries,
-            exceedingFamilyCount: exceedingCount);
+            exceedingFamilyCount: exceedingCount,
+            measurementFailureCount: measurementFailureCount);
     }
 
     private sealed class AggregatedFamily
     {
-        public AggregatedFamily(string familyName, string familyId, string categoryName, int? budgetOverride)
+        public AggregatedFamily(string localName, string localId, string categoryName, int? budgetOverride)
         {
-            FamilyName = familyName;
-            FamilyId = familyId;
+            LocalName = localName;
+            LocalId = localId;
             CategoryName = categoryName;
             BudgetOverride = budgetOverride;
         }
 
-        public string FamilyName { get; }
+        public string LocalName { get; }
 
-        public string FamilyId { get; }
+        public string LocalId { get; }
 
         public string CategoryName { get; }
 
@@ -390,10 +549,14 @@ public static class HeavyFamilyBudgetAnalyzer
 
         public long TotalTriangles { get; set; }
 
+        public long MaxTrianglesPerInstance { get; set; }
+
         public int? BudgetOverride { get; set; }
 
         public long TrianglesPerInstance => InstanceCount > 0
             ? (long)Math.Round((double)TotalTriangles / InstanceCount, MidpointRounding.AwayFromZero)
             : 0L;
+
+        public long EffectivePeakTrianglesPerInstance => Math.Max(MaxTrianglesPerInstance, TrianglesPerInstance);
     }
 }

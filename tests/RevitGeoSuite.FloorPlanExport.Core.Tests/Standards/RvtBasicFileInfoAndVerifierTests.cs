@@ -1,6 +1,9 @@
 using System;
 using System.IO;
+using System.Linq;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using Xunit;
 
@@ -8,6 +11,7 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Standards;
 
 public sealed class RvtBasicFileInfoAndVerifierTests
 {
+    private const string HostModelId = "11111111-aaaa-bbbb-cccc-222222222222";
     private static readonly DateTime GeneratedUtc = new(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc);
     private static readonly Guid DocGuid = new("22222222-3333-4444-5555-666666666666");
 
@@ -92,24 +96,24 @@ public sealed class RvtBasicFileInfoAndVerifierTests
                 Ole2BasicFileInfoFixtureWriter.BuildCompoundFile(
                     Ole2BasicFileInfoFixtureWriter.BuildBasicFileInfoPayload(DocGuid, numberOfSaves: 25)));
 
-            // 1. PASS receipt matches .rvt
-            HandoverReceipt passReceipt = BuildReceipt(HandoverReceiptVerdict.Pass, DocGuid, 25, waiverExpiry: null);
+            // 1. Complete PASS handover receipt matches .rvt
+            HandoverReceipt passReceipt = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 25, waiverExpiry: null);
             string passJsonPath = Path.Combine(tempDir, "pass.json");
             File.WriteAllText(passJsonPath, passReceipt.ToJson());
 
             HandoverVerificationResult passResult = HandoverReceiptVerifier.VerifyFile(passJsonPath, rvtPath, GeneratedUtc.AddDays(1));
-            Assert.True(passResult.IsValid);
+            Assert.True(passResult.IsValid, passResult.Reason);
             Assert.Equal(HandoverVerificationStatus.Valid, passResult.Status);
             Assert.Equal(HandoverReceiptVerdict.Pass, passResult.ReceiptVerdict);
 
-            // 2. PASS_WITH_WAIVERS before expiry -> Valid; AFTER expiry -> WaiverExpiredAtVerification!
+            // 2. Complete PASS_WITH_WAIVERS before expiry -> Valid; AFTER expiry -> WaiverExpiredAtVerification!
             DateTime waiverExpiry = GeneratedUtc.AddDays(10);
-            HandoverReceipt waivedReceipt = BuildReceipt(HandoverReceiptVerdict.PassWithWaivers, DocGuid, 25, waiverExpiry);
+            HandoverReceipt waivedReceipt = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.PassWithWaivers, DocGuid, 25, waiverExpiry);
             string waivedJsonPath = Path.Combine(tempDir, "waived.json");
             File.WriteAllText(waivedJsonPath, waivedReceipt.ToJson());
 
             HandoverVerificationResult beforeExpiry = HandoverReceiptVerifier.VerifyFile(waivedJsonPath, rvtPath, GeneratedUtc.AddDays(5));
-            Assert.True(beforeExpiry.IsValid);
+            Assert.True(beforeExpiry.IsValid, beforeExpiry.Reason);
             Assert.Contains("KZ-TPL-003", beforeExpiry.ActiveWaiverRuleIds);
 
             HandoverVerificationResult afterExpiry = HandoverReceiptVerifier.VerifyFile(waivedJsonPath, rvtPath, GeneratedUtc.AddDays(11));
@@ -127,7 +131,7 @@ public sealed class RvtBasicFileInfoAndVerifierTests
             Assert.Equal(HandoverVerificationStatus.VerdictFail, strictReject.Status);
 
             // 3. FAIL receipt -> VerdictFail even when hash & GUID & save count match!
-            HandoverReceipt failReceipt = BuildReceipt(HandoverReceiptVerdict.Fail, DocGuid, 25, waiverExpiry: null);
+            HandoverReceipt failReceipt = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Fail, DocGuid, 25, waiverExpiry: null);
             string failJsonPath = Path.Combine(tempDir, "fail.json");
             File.WriteAllText(failJsonPath, failReceipt.ToJson());
 
@@ -174,9 +178,73 @@ public sealed class RvtBasicFileInfoAndVerifierTests
     }
 
     [Fact]
+    public void AcceptanceVerifierRejectsEmptyRulesTemplateModeMissingProbesUnknownStatusVerdictDisagreementAndLoosenedBudgets()
+    {
+        // 1. Empty rules array claiming PASS -> rejected!
+        HandoverReceipt emptyRules = new(
+            "1.0.0", 3, "2.1.3", GeneratedUtc, "project", "contractor",
+            HandoverReceiptVerdict.Pass, 100,
+            new HandoverReceiptModel("model-1", DocGuid, 10, "host"),
+            Array.Empty<HandoverRuleRow>());
+        HandoverVerificationResult emptyRes = HandoverReceiptVerifier.VerifyForAcceptance(emptyRules.ToJson(), DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(emptyRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.VerdictFail, emptyRes.Status);
+
+        // 2. Template mode receipt claiming PASS -> rejected!
+        HandoverReceipt templateMode = new(
+            "1.0.0", 3, "2.1.3", GeneratedUtc, "template", "contractor",
+            HandoverReceiptVerdict.Pass, 100,
+            new HandoverReceiptModel("model-1", DocGuid, 10, "host"),
+            BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 10, null).Rules);
+        HandoverVerificationResult tplRes = HandoverReceiptVerifier.VerifyForAcceptance(templateMode.ToJson(), DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(tplRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.VerdictFail, tplRes.Status);
+
+        // 3. Readiness-only receipt missing KZ-HO-001 / KZ-HO-002 -> rejected!
+        HandoverReceipt readinessOnly = new(
+            "1.0.0", 3, "2.1.3", GeneratedUtc, "project", "contractor",
+            HandoverReceiptVerdict.Pass, 100,
+            new HandoverReceiptModel("model-1", DocGuid, 10, "host"),
+            BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 10, null).Rules
+                .Where(r => r.RuleId != "KZ-HO-001" && r.RuleId != "KZ-HO-002")
+                .ToList());
+        HandoverVerificationResult missingProbesRes = HandoverReceiptVerifier.VerifyForAcceptance(readinessOnly.ToJson(), DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(missingProbesRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.VerdictFail, missingProbesRes.Status);
+        Assert.Contains("KZ-HO-001", missingProbesRes.FailedRuleIds);
+        Assert.Contains("KZ-HO-002", missingProbesRes.FailedRuleIds);
+
+        // 4. Forged receipt with verdict="PASS" but row-level active waiver -> rejected as MalformedJson (and rejected in strict mode)!
+        string waivedJson = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.PassWithWaivers, DocGuid, 10, GeneratedUtc.AddDays(30)).ToJson();
+        string forgedPassWithWaiver = ResealJson(waivedJson, root => root["verdict"] = "PASS");
+        HandoverVerificationResult forgedRes = HandoverReceiptVerifier.VerifyForAcceptance(forgedPassWithWaiver, DocGuid, 10, GeneratedUtc.AddHours(1), allowPassWithWaivers: false);
+        Assert.False(forgedRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, forgedRes.Status);
+
+        // 5. Unknown status string (e.g. "skipped") -> rejected as MalformedJson!
+        string passJson = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 10, null).ToJson();
+        string unknownStatus = ResealJson(passJson, root => ((JObject)((JArray)root["rules"]!)[0])["status"] = "skipped");
+        HandoverVerificationResult unknownRes = HandoverReceiptVerifier.VerifyForAcceptance(unknownStatus, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(unknownRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, unknownRes.Status);
+
+        // 6. Forged receipt loosening heavyFamilies.modelTriangleBudget above 500,000 policy ceiling -> rejected!
+        string loosenedBudget = ResealJson(passJson, root =>
+        {
+            if (root["heavyFamilies"] is JObject hf)
+            {
+                hf["modelTriangleBudget"] = 9_999_999;
+            }
+        });
+        HandoverVerificationResult budgetRes = HandoverReceiptVerifier.VerifyForAcceptance(loosenedBudget, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(budgetRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.VerdictFail, budgetRes.Status);
+    }
+
+    [Fact]
     public void CustomVersionReaderAbstractionIntegratesWithVerifyJsonAgainstRvtFile()
     {
-        HandoverReceipt receipt = BuildReceipt(HandoverReceiptVerdict.Pass, DocGuid, 9, waiverExpiry: null);
+        HandoverReceipt receipt = BuildCompleteHandoverReceipt(HandoverReceiptVerdict.Pass, DocGuid, 9, waiverExpiry: null);
         IRvtDocumentVersionReader stubReader = new StubVersionReader(new RvtDocumentVersionInfo(DocGuid, 9));
 
         HandoverVerificationResult result = HandoverReceiptVerifier.VerifyJsonAgainstRvtFile(
@@ -185,42 +253,53 @@ public sealed class RvtBasicFileInfoAndVerifierTests
             verifiedUtc: GeneratedUtc.AddHours(2),
             versionReader: stubReader);
 
-        Assert.True(result.IsValid);
+        Assert.True(result.IsValid, result.Reason);
         Assert.Equal(DocGuid, result.DocumentVersionGuid);
         Assert.Equal(9, result.NumberOfSaves);
     }
 
-    private static HandoverReceipt BuildReceipt(
-        HandoverReceiptVerdict verdict,
+    private static HandoverReceipt BuildCompleteHandoverReceipt(
+        HandoverReceiptVerdict targetVerdict,
         Guid guid,
         int saves,
         DateTime? waiverExpiry)
     {
-        HandoverRuleRow row = verdict switch
-        {
-            HandoverReceiptVerdict.Pass => new HandoverRuleRow("KZ-PARAM-001", "standard-version", HandoverRuleSeverity.Error, HandoverRuleStatus.Pass, 0, "OK"),
-            HandoverReceiptVerdict.PassWithWaivers => new HandoverRuleRow(
-                "KZ-TPL-003",
-                "qa-schedule-floors",
-                HandoverRuleSeverity.Error,
-                HandoverRuleStatus.Fail,
-                1,
-                "Missing QA schedule.",
-                new HandoverWaiver("KZ-TPL-003", "Waived", "Maintainer", waiverExpiry)),
-            _ => new HandoverRuleRow("KZ-TPL-003", "qa-schedule-floors", HandoverRuleSeverity.Error, HandoverRuleStatus.Fail, 1, "Missing QA schedule."),
-        };
+        bool missingQa = targetVerdict != HandoverReceiptVerdict.Pass;
+        string? waiversJson = targetVerdict == HandoverReceiptVerdict.PassWithWaivers && waiverExpiry.HasValue
+            ? HandoverWaiverFile.Serialize(new[]
+            {
+                new HandoverWaiverEntry("KZ-TPL-003", "Waived for acceptance test", "Maintainer", waiverExpiry.Value, scope: HostModelId),
+            })
+            : null;
 
-        return new HandoverReceipt(
-            kitVersion: "1.0.0",
-            standardVersion: 3,
-            kanizuRevitVersion: "2.1.3",
-            generatedUtc: GeneratedUtc,
-            mode: "project",
-            profile: "contractor",
-            verdict: verdict,
-            scorePercent: verdict == HandoverReceiptVerdict.Pass ? 100 : 80,
-            model: new HandoverReceiptModel("model-1", guid, saves, "host"),
-            rules: new[] { row });
+        ContractorHandoverCheckResult run = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = ContractorHandoverCheckRunnerTests.BuildPassingProjectSnapshot(missingQaSchedule: missingQa),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 4, 12),
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 1, 20),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export3DTiles, 1, 1000),
+            WaiversJson = waiversJson,
+            Model = new HandoverReceiptModel("model-1", guid, saves, "host"),
+            GeneratedUtc = GeneratedUtc,
+        });
+
+        Assert.Equal(targetVerdict, run.Verdict);
+        return run.Receipt;
+    }
+
+    private static string ResealJson(string originalJson, Action<JObject> mutate)
+    {
+        using StringReader sr = new(originalJson);
+        using JsonTextReader reader = new(sr) { DateParseHandling = DateParseHandling.None };
+        JObject root = JObject.Load(reader);
+        root.Remove("sha256");
+        mutate(root);
+        string canonical = CanonicalJsonHelper.Serialize(root);
+        root["sha256"] = Sha256Helper.Hex(canonical);
+        return root.ToString(Formatting.None);
     }
 
     private sealed class StubVersionReader : IRvtDocumentVersionReader

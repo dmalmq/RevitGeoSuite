@@ -21,10 +21,13 @@ namespace RevitGeoSuite.FloorPlanExport.Handover;
 
 /// <summary>
 /// Revit API orchestrator for the T11 Contractor Handover Check.
-/// Reads readiness, T10 federation, Top-10 heaviest families, and <c>Document.GetDocumentVersion()</c>,
-/// creates an isolated scratch copy of the saved <c>.rvt</c> on disk so the actual 2D and 3D exporters
-/// run without mutating the contractor's open authoring model, applies optional maintainer
-/// <c>handover/waivers.json</c>, and produces a privacy-clean, verifiable <see cref="HandoverReceipt"/>.
+/// Reads readiness, T10 federation, Top-10 heaviest families, and <c>Document.GetDocumentVersion()</c>;
+/// strictly rejects unsaved in-memory edits (<see cref="Document.IsModified"/>) or unreadable
+/// <see cref="BasicFileInfo"/>; creates a sibling scratch copy of the saved <c>.rvt</c> (preserving
+/// relative Revit link paths and re-verifying its <c>DocumentVersion</c> after copy); runs BOTH
+/// the actual 2D GeoPackage exporter (including loaded non-showcase links with complete link coverage
+/// and per-view non-empty verification) and the actual 3D Tiles exporter; clamps budgets to policy
+/// ceilings; and produces a privacy-clean, verifiable <see cref="HandoverReceipt"/>.
 /// </summary>
 public static class RevitContractorHandoverRunner
 {
@@ -32,7 +35,7 @@ public static class RevitContractorHandoverRunner
         Application application,
         Document document,
         ContractorHandoverCheckOptions? options = null,
-        Func<Document, string, HandoverExportProbeResult>? tiles3DExportProbe = null)
+        Func<Document, string, IReadOnlyCollection<string>, HandoverExportProbeResult>? tiles3DExportProbe = null)
     {
         if (application is null)
         {
@@ -50,10 +53,15 @@ public static class RevitContractorHandoverRunner
         }
 
         ContractorHandoverCheckOptions effective = options ?? new ContractorHandoverCheckOptions();
-        List<string> localWarnings = new();
+        List<string> preconditionFailures = new();
+        List<string> localDiagnostics = new();
 
-        // 1. Bind to Document.GetDocumentVersion() and cross-check saved .rvt on disk.
-        (Guid versionGuid, int numberOfSaves, string savedPath) = ResolveDocumentVersion(document, localWarnings);
+        // 1. Bind strictly to Document.GetDocumentVersion() & BasicFileInfo on disk; reject unsaved edits.
+        bool hasUnsavedChanges = document.IsModified;
+        (Guid versionGuid, int numberOfSaves, string savedPath) = ResolveDocumentVersionStrict(
+            document,
+            hasUnsavedChanges,
+            preconditionFailures);
 
         // 2. Read live readiness snapshot (includes T10 KZ-FED-001..009 in Project mode).
         ModelSnapshot modelSnapshot = ModelSnapshotReader.Read(document);
@@ -70,42 +78,64 @@ public static class RevitContractorHandoverRunner
                 includeStationFolder: true);
         }
 
-        // 3. Collect Top-10 heaviest families 3D triangle samples.
-        IReadOnlyList<FamilyTriangleSample> heavySamples = RevitHeavyFamilyCollector.Collect(document);
+        // 3. Record loaded non-showcase links from the host document so the scratch copy preserves & exports them.
+        List<LoadedHostLinkDescriptor> loadedHostLinks = CollectLoadedNonShowcaseLinks(document);
+        HashSet<string> loadedHostLinkUniqueIds = new(
+            loadedHostLinks.Select(l => l.LinkInstanceUniqueId),
+            StringComparer.Ordinal);
 
-        // 4. Resolve optional maintainer waivers.json.
+        // 4. Collect Top-10 heaviest families 3D triangle samples (Medium LOD matching 3D Tiles probe).
+        RevitHeavyFamilyCollectionResult heavyCollection = RevitHeavyFamilyCollector.CollectDetailed(
+            document,
+            ViewDetailLevel.Medium);
+        localDiagnostics.AddRange(heavyCollection.FailureDiagnostics);
+
+        // 5. Resolve optional maintainer waivers.json.
         string? waiversPath = ResolveWaiversFilePath(effective.WaiversFilePath, savedPath, readinessSnapshot.HostStationFolder);
 
-        // 5. Open an isolated scratch copy of the saved .rvt (when available) so actual 2D/3D exporters
-        //    exercise a disposable copy without touching the authoring model or station folder.
-        string scratchContainerDir = Path.Combine(
-            Path.GetTempPath(),
-            "kanizu-handover-rvt-" + Guid.NewGuid().ToString("N"));
+        // 6. Create sibling scratch copy (preserving relative Revit link paths!) and re-verify its DocumentVersion.
+        string? scratchRvtPath = null;
+        string? fallbackScratchDir = null;
         Document? scratchDoc = null;
         bool openedScratchCopy = false;
 
         try
         {
-            if (!string.IsNullOrWhiteSpace(savedPath) && File.Exists(savedPath))
+            if (!hasUnsavedChanges
+                && preconditionFailures.Count == 0
+                && versionGuid != Guid.Empty
+                && !string.IsNullOrWhiteSpace(savedPath)
+                && File.Exists(savedPath))
             {
-                Directory.CreateDirectory(scratchContainerDir);
-                string scratchRvtPath = Path.Combine(scratchContainerDir, "scratch-copy.rvt");
-                File.Copy(savedPath, scratchRvtPath, overwrite: true);
+                (scratchRvtPath, fallbackScratchDir) = CreateScratchCopyPreservingLinks(savedPath);
 
-                OpenOptions openOptions = new()
+                // Re-verify the scratch copy's BasicFileInfo matches the exact (VersionGUID, NumberOfSaves)
+                // captured from the saved host .rvt (guards against concurrent save races during File.Copy).
+                if (!VerifyScratchCopyVersion(scratchRvtPath, versionGuid, numberOfSaves, preconditionFailures))
                 {
-                    Audit = false,
-                    DetachFromCentralOption = document.IsWorkshared
-                        ? DetachFromCentralOption.DetachAndPreserveWorksets
-                        : DetachFromCentralOption.DoNotDetach,
-                };
-                ModelPath modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(scratchRvtPath);
-                scratchDoc = application.OpenDocumentFile(modelPath, openOptions);
-                openedScratchCopy = scratchDoc != null;
+                    scratchRvtPath = null;
+                }
+                else
+                {
+                    OpenOptions openOptions = new()
+                    {
+                        Audit = false,
+                        DetachFromCentralOption = document.IsWorkshared
+                            ? DetachFromCentralOption.DetachAndPreserveWorksets
+                            : DetachFromCentralOption.DoNotDetach,
+                    };
+                    ModelPath modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(scratchRvtPath);
+                    scratchDoc = application.OpenDocumentFile(modelPath, openOptions);
+                    openedScratchCopy = scratchDoc != null;
+                    if (scratchDoc != null && loadedHostLinks.Count > 0)
+                    {
+                        EnsureScratchLinksLoaded(scratchDoc, loadedHostLinks, localDiagnostics);
+                    }
+                }
             }
-            else
+            else if (string.IsNullOrWhiteSpace(savedPath) || !File.Exists(savedPath))
             {
-                localWarnings.Add("Active document has no saved .rvt file on disk; scratch-copy verification could not open a saved copy.");
+                preconditionFailures.Add("Active document has no saved .rvt file on disk; save before running Contractor Handover Check.");
             }
 
             Document? probeDoc = scratchDoc;
@@ -113,13 +143,13 @@ public static class RevitContractorHandoverRunner
 
             Func<string, HandoverExportProbeResult>? export2DProbe = probeDoc is null
                 ? null
-                : scratch2DDir => RunReal2DExportProbe(probeDoc, scratch2DDir, usedScratch);
+                : scratch2DDir => RunReal2DExportProbe(probeDoc, scratch2DDir, loadedHostLinkUniqueIds, usedScratch);
 
             Func<string, HandoverExportProbeResult>? export3DProbe = probeDoc is null || tiles3DExportProbe is null
                 ? null
-                : scratch3DDir => tiles3DExportProbe(probeDoc, scratch3DDir);
+                : scratch3DDir => tiles3DExportProbe(probeDoc, scratch3DDir, loadedHostLinkUniqueIds);
 
-            // 6. Compute privacy-safe numeric metrics.
+            // 7. Compute privacy-safe numeric metrics.
             Dictionary<string, long> metrics = new(StringComparer.Ordinal)
             {
                 ["levelCount"] = readinessSnapshot.Levels.Count,
@@ -128,23 +158,29 @@ public static class RevitContractorHandoverRunner
                     .Cast<ViewPlan>()
                     .Count(v => !v.IsTemplate),
                 ["linkCount"] = readinessSnapshot.LinkedModels.Count,
-                ["elementCount"] = readinessSnapshot.Floors.Count + heavySamples.Sum(s => s.InstanceCount),
+                ["elementCount"] = readinessSnapshot.Floors.Count + heavyCollection.Samples.Sum(s => s.InstanceCount),
             };
 
             string kitVersion = ReadKitVersion();
             string addinVersion = typeof(RevitContractorHandoverRunner).Assembly.GetName().Version?.ToString(3) ?? "2.1.3";
 
+            // Tighten-only triangle budget clamping against policy ceilings.
+            HeavyFamilyBudgetOptions clampedBudgets = new HeavyFamilyBudgetOptions
+            {
+                ModelTriangleBudget = effective.ModelTriangleBudget,
+                PerInstanceTriangleBudget = effective.PerInstanceTriangleBudget,
+                FailOnBudgetExceeded = effective.FailOnBudgetExceeded,
+            }.ClampToPolicyCeilings();
+
             ContractorHandoverCheckRequest request = new()
             {
                 ReadinessSnapshot = readinessSnapshot,
                 ReadinessModeOverride = ReadinessMode.Project,
-                HeavyFamilySamples = heavySamples,
-                HeavyFamilyOptions = new HeavyFamilyBudgetOptions
-                {
-                    ModelTriangleBudget = effective.ModelTriangleBudget,
-                    PerInstanceTriangleBudget = effective.PerInstanceTriangleBudget,
-                    FailOnBudgetExceeded = effective.FailOnBudgetExceeded,
-                },
+                HeavyFamilySamples = heavyCollection.Samples,
+                HeavyFamilyMeasurementFailureCount = heavyCollection.MeasurementFailureCount,
+                HeavyFamilyOptions = clampedBudgets,
+                HasUnsavedChanges = hasUnsavedChanges,
+                PreconditionFailures = preconditionFailures,
                 Export2DProbe = export2DProbe,
                 Export3DProbe = export3DProbe,
                 RequireExport2D = effective.RequireExport2D,
@@ -163,13 +199,13 @@ public static class RevitContractorHandoverRunner
             };
 
             ContractorHandoverCheckResult result = ContractorHandoverCheckRunner.Run(request);
-            if (localWarnings.Count == 0)
+            if (localDiagnostics.Count == 0)
             {
                 return result;
             }
 
-            List<string> mergedDiagnostics = new(localWarnings);
-            mergedDiagnostics.AddRange(result.Diagnostics);
+            List<string> mergedDiagnostics = new(result.Diagnostics);
+            mergedDiagnostics.AddRange(localDiagnostics);
             return new ContractorHandoverCheckResult(
                 result.Receipt,
                 result.ReceiptJson,
@@ -196,13 +232,22 @@ public static class RevitContractorHandoverRunner
                 }
             }
 
-            TryDeleteDirectory(scratchContainerDir);
+            if (!string.IsNullOrWhiteSpace(scratchRvtPath))
+            {
+                TryDeleteFile(scratchRvtPath!);
+            }
+
+            if (!string.IsNullOrWhiteSpace(fallbackScratchDir))
+            {
+                TryDeleteDirectory(fallbackScratchDir!);
+            }
         }
     }
 
     private static HandoverExportProbeResult RunReal2DExportProbe(
         Document targetDocument,
         string scratchOutputDir,
+        IReadOnlyCollection<string> loadedHostLinkUniqueIds,
         bool usedScratchCopy)
     {
         try
@@ -229,31 +274,86 @@ public static class RevitContractorHandoverRunner
                     usedScratchCopy: usedScratchCopy);
             }
 
+            // Include all loaded non-showcase links matching the host's loaded link set.
+            List<long> selectedScratchLinkIds = new();
+            if (loadedHostLinkUniqueIds.Count > 0)
+            {
+                HashSet<string> expected = new(loadedHostLinkUniqueIds, StringComparer.Ordinal);
+                foreach (RevitLinkInstance link in new FilteredElementCollector(targetDocument)
+                    .OfClass(typeof(RevitLinkInstance))
+                    .WhereElementIsNotElementType()
+                    .Cast<RevitLinkInstance>())
+                {
+                    if (!expected.Contains(link.UniqueId))
+                    {
+                        continue;
+                    }
+
+                    Document? linkedDoc = link.GetLinkDocument();
+                    if (linkedDoc != null && !GisStandardStateReader.IsShowcaseDocument(linkedDoc))
+                    {
+                        selectedScratchLinkIds.Add(link.Id.Value);
+                    }
+                }
+
+                if (selectedScratchLinkIds.Count < loadedHostLinkUniqueIds.Count)
+                {
+                    return HandoverExportProbeResult.Fail(
+                        HandoverExportProbeKind.Export2DGeoPackage,
+                        $"Scratch copy loaded only {selectedScratchLinkIds.Count} of {loadedHostLinkUniqueIds.Count} federated Revit link(s); cannot verify complete federated 2D export.",
+                        errorCount: loadedHostLinkUniqueIds.Count - selectedScratchLinkIds.Count,
+                        usedScratchCopy: usedScratchCopy);
+                }
+            }
+
+            LinkExportOptions? linkOptions = selectedScratchLinkIds.Count > 0
+                ? new LinkExportOptions
+                {
+                    IncludeLinkedModels = true,
+                    SelectedLinkInstanceIds = selectedScratchLinkIds,
+                }
+                : null;
+
             FloorGeoPackageExporter exporter = new(targetDocument);
-            FloorGeoPackageExportResult exportResult = exporter.ExportSelectedViews(
+            PreparedExportSession session = exporter.PrepareExport(
                 outputDirectory: scratchOutputDir,
                 targetEpsg: targetEpsg,
-                selectedViews: selectedViews);
+                selectedViews: selectedViews,
+                linkExportOptions: linkOptions,
+                requireCompleteLinkCoverage: selectedScratchLinkIds.Count > 0);
+            FloorGeoPackageExportResult exportResult = exporter.WritePreparedExport(session);
 
-            int writtenArtifacts = exportResult.ArtifactResults.Count(a =>
-                !string.IsNullOrWhiteSpace(a.OutputFilePath)
-                && File.Exists(a.OutputFilePath)
-                && new FileInfo(a.OutputFilePath).Length > 0);
-            long featureCount = exportResult.ArtifactResults.Sum(a => (long)Math.Max(0, a.FeatureCount));
+            List<ExportArtifactResult> nonEmptyArtifacts = exportResult.ArtifactResults
+                .Where(a => !string.IsNullOrWhiteSpace(a.OutputFilePath)
+                    && File.Exists(a.OutputFilePath)
+                    && new FileInfo(a.OutputFilePath).Length > 0
+                    && a.FeatureCount > 0)
+                .ToList();
 
-            if (writtenArtifacts == 0 || featureCount == 0)
+            // Require non-empty feature output covering EVERY selected GIS_* export view.
+            HashSet<long> coveredViewIds = new(nonEmptyArtifacts.SelectMany(a => a.ContributingViewIds));
+            List<ViewPlan> emptyViews = selectedViews
+                .Where(v => !coveredViewIds.Contains(v.Id.Value))
+                .ToList();
+
+            long featureCount = nonEmptyArtifacts.Sum(a => (long)Math.Max(0, a.FeatureCount));
+            if (nonEmptyArtifacts.Count == 0 || featureCount == 0 || emptyViews.Count > 0)
             {
+                string detail = emptyViews.Count > 0
+                    ? $"2D GeoPackage scratch export produced zero features for {emptyViews.Count} of {selectedViews.Count} selected GIS_* export view(s)."
+                    : $"2D GeoPackage scratch export produced {nonEmptyArtifacts.Count} artifact(s) and {featureCount} feature(s).";
                 return HandoverExportProbeResult.Fail(
                     HandoverExportProbeKind.Export2DGeoPackage,
-                    $"2D GeoPackage scratch export produced {writtenArtifacts} artifact(s) and {featureCount} feature(s).",
-                    artifactCount: writtenArtifacts,
+                    detail,
+                    errorCount: Math.Max(1, emptyViews.Count),
+                    artifactCount: nonEmptyArtifacts.Count,
                     featureOrTriangleCount: featureCount,
                     usedScratchCopy: usedScratchCopy);
             }
 
             return HandoverExportProbeResult.Pass(
                 HandoverExportProbeKind.Export2DGeoPackage,
-                writtenArtifacts,
+                nonEmptyArtifacts.Count,
                 featureCount,
                 usedScratchCopy);
         }
@@ -266,14 +366,26 @@ public static class RevitContractorHandoverRunner
         }
     }
 
-    private static (Guid VersionGuid, int NumberOfSaves, string SavedPath) ResolveDocumentVersion(
+    private static (Guid VersionGuid, int NumberOfSaves, string SavedPath) ResolveDocumentVersionStrict(
         Document document,
-        List<string> warnings)
+        bool hasUnsavedChanges,
+        List<string> failures)
     {
         string pathName = (document.PathName ?? string.Empty).Trim();
-        Guid versionGuid = Guid.Empty;
-        int numberOfSaves = 0;
+        if (string.IsNullOrWhiteSpace(pathName) || !File.Exists(pathName))
+        {
+            failures.Add("Model must be saved to a local .rvt file before generating a verifiable handover receipt.");
+            return (Guid.Empty, 0, string.Empty);
+        }
 
+        if (hasUnsavedChanges)
+        {
+            failures.Add("Model has unsaved edits in memory; save the .rvt first so the receipt matches the file on disk.");
+            return (Guid.Empty, 0, pathName);
+        }
+
+        Guid liveVersionGuid = Guid.Empty;
+        int liveSaves = -1;
         try
         {
             DocumentVersion? docVer = Document.GetDocumentVersion(document);
@@ -281,52 +393,199 @@ public static class RevitContractorHandoverRunner
             {
                 using (docVer)
                 {
-                    versionGuid = docVer.VersionGUID;
-                    numberOfSaves = docVer.NumberOfSaves;
+                    liveVersionGuid = docVer.VersionGUID;
+                    liveSaves = docVer.NumberOfSaves;
                 }
             }
         }
         catch (Exception ex)
         {
-            warnings.Add($"Could not read Document.GetDocumentVersion(): {ex.Message}");
+            failures.Add($"Could not read Document.GetDocumentVersion(): {ex.Message}");
+            return (Guid.Empty, 0, pathName);
         }
 
-        if (string.IsNullOrWhiteSpace(pathName) || !File.Exists(pathName))
+        if (liveVersionGuid == Guid.Empty || liveSaves < 0)
         {
-            warnings.Add("Model must be saved to a local .rvt file before generating a verifiable handover receipt.");
-            return (Guid.Empty, 0, string.Empty);
+            failures.Add("Document.GetDocumentVersion() returned an uninitialized version GUID or save count.");
+            return (Guid.Empty, 0, pathName);
         }
 
-        if (document.IsModified)
-        {
-            warnings.Add("Model has unsaved edits in memory; save the .rvt before delivering so BasicFileInfo matches the receipt.");
-        }
-
+        // Strictly verify BasicFileInfo on disk matches live DocumentVersion (any failure stops handover).
         try
         {
             using BasicFileInfo? bfi = BasicFileInfo.Extract(pathName);
-            using DocumentVersion? diskVer = bfi?.GetDocumentVersion();
-            if (diskVer != null && diskVer.IsValidObject)
+            if (bfi == null || !bfi.IsValidObject)
             {
-                if (versionGuid != Guid.Empty && (diskVer.VersionGUID != versionGuid || diskVer.NumberOfSaves != numberOfSaves))
-                {
-                    warnings.Add("In-memory DocumentVersion differs from the saved .rvt on disk; save the project before handover.");
-                    return (Guid.Empty, 0, pathName);
-                }
-
-                if (versionGuid == Guid.Empty)
-                {
-                    versionGuid = diskVer.VersionGUID;
-                    numberOfSaves = diskVer.NumberOfSaves;
-                }
+                failures.Add("Could not read BasicFileInfo from the saved .rvt on disk.");
+                return (Guid.Empty, 0, pathName);
             }
+
+            using DocumentVersion? diskVer = bfi.GetDocumentVersion();
+            if (diskVer == null || !diskVer.IsValidObject || diskVer.VersionGUID == Guid.Empty || diskVer.NumberOfSaves < 0)
+            {
+                failures.Add("Saved .rvt BasicFileInfo did not expose a valid DocumentVersion.");
+                return (Guid.Empty, 0, pathName);
+            }
+
+            if (diskVer.VersionGUID != liveVersionGuid || diskVer.NumberOfSaves != liveSaves)
+            {
+                failures.Add("In-memory DocumentVersion differs from the saved .rvt on disk; save the project before handover.");
+                return (Guid.Empty, 0, pathName);
+            }
+
+            return (diskVer.VersionGUID, diskVer.NumberOfSaves, pathName);
         }
         catch (Exception ex)
         {
-            warnings.Add($"Could not verify saved BasicFileInfo on disk: {ex.Message}");
+            failures.Add($"Could not verify BasicFileInfo on the saved .rvt: {ex.Message}");
+            return (Guid.Empty, 0, pathName);
+        }
+    }
+
+    private static (string ScratchRvtPath, string? FallbackDir) CreateScratchCopyPreservingLinks(string savedRvtPath)
+    {
+        string uniqueName = ".kanizu-handover-scratch-" + Guid.NewGuid().ToString("N") + ".rvt";
+        string? hostDir = Path.GetDirectoryName(savedRvtPath);
+        if (!string.IsNullOrEmpty(hostDir) && Directory.Exists(hostDir))
+        {
+            string siblingPath = Path.Combine(hostDir, uniqueName);
+            try
+            {
+                File.Copy(savedRvtPath, siblingPath, overwrite: true);
+                return (siblingPath, null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Host directory is read-only; fall back to temp directory and explicitly reload link paths.
+            }
         }
 
-        return (versionGuid, numberOfSaves, pathName);
+        string tempDir = Path.Combine(Path.GetTempPath(), "kanizu-handover-rvt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string fallbackPath = Path.Combine(tempDir, "scratch-copy.rvt");
+        File.Copy(savedRvtPath, fallbackPath, overwrite: true);
+        return (fallbackPath, tempDir);
+    }
+
+    private static bool VerifyScratchCopyVersion(
+        string scratchRvtPath,
+        Guid expectedGuid,
+        int expectedSaves,
+        List<string> failures)
+    {
+        try
+        {
+            using BasicFileInfo? copyInfo = BasicFileInfo.Extract(scratchRvtPath);
+            using DocumentVersion? copyVer = copyInfo?.GetDocumentVersion();
+            if (copyVer == null || !copyVer.IsValidObject)
+            {
+                failures.Add("Scratch copy BasicFileInfo could not be verified after copying.");
+                return false;
+            }
+
+            if (copyVer.VersionGUID != expectedGuid || copyVer.NumberOfSaves != expectedSaves)
+            {
+                failures.Add("Saved .rvt changed while creating the scratch copy; re-run Contractor Handover Check after saving completes.");
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failures.Add($"Could not verify scratch copy BasicFileInfo: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static List<LoadedHostLinkDescriptor> CollectLoadedNonShowcaseLinks(Document hostDocument)
+    {
+        List<LoadedHostLinkDescriptor> links = new();
+        foreach (RevitLinkInstance link in new FilteredElementCollector(hostDocument)
+            .OfClass(typeof(RevitLinkInstance))
+            .WhereElementIsNotElementType()
+            .Cast<RevitLinkInstance>())
+        {
+            Document? linkedDoc = link.GetLinkDocument();
+            if (linkedDoc == null || GisStandardStateReader.IsShowcaseDocument(linkedDoc))
+            {
+                continue;
+            }
+
+            string targetPath = (linkedDoc.PathName ?? string.Empty).Trim();
+            if (targetPath.Length == 0 && hostDocument.GetElement(link.GetTypeId()) is RevitLinkType linkType)
+            {
+                try
+                {
+                    ExternalFileReference? extRef = linkType.GetExternalFileReference();
+                    ModelPath? absPath = extRef?.GetAbsolutePath();
+                    if (absPath != null)
+                    {
+                        targetPath = ModelPathUtils.ConvertModelPathToUserVisiblePath(absPath) ?? string.Empty;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Ignore cloud/workshared link path read errors.
+                }
+            }
+
+            links.Add(new LoadedHostLinkDescriptor(link.UniqueId, link.GetTypeId().Value, targetPath));
+        }
+
+        return links;
+    }
+
+    private static void EnsureScratchLinksLoaded(
+        Document scratchDocument,
+        IReadOnlyList<LoadedHostLinkDescriptor> hostLinks,
+        List<string> diagnostics)
+    {
+        Dictionary<string, LoadedHostLinkDescriptor> byUniqueId = hostLinks
+            .GroupBy(l => l.LinkInstanceUniqueId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+        HashSet<long> reloadedTypeIds = new();
+        foreach (RevitLinkInstance scratchLink in new FilteredElementCollector(scratchDocument)
+            .OfClass(typeof(RevitLinkInstance))
+            .WhereElementIsNotElementType()
+            .Cast<RevitLinkInstance>())
+        {
+            if (!byUniqueId.TryGetValue(scratchLink.UniqueId, out LoadedHostLinkDescriptor? hostDesc))
+            {
+                continue;
+            }
+
+            if (scratchLink.GetLinkDocument() != null)
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(hostDesc.SourcePath) || !File.Exists(hostDesc.SourcePath))
+            {
+                diagnostics.Add($"Scratch copy could not reload link '{scratchLink.Name}': source path unavailable.");
+                continue;
+            }
+
+            ElementId typeId = scratchLink.GetTypeId();
+            if (typeId == ElementId.InvalidElementId || !reloadedTypeIds.Add(typeId.Value))
+            {
+                continue;
+            }
+
+            if (scratchDocument.GetElement(typeId) is RevitLinkType linkType)
+            {
+                try
+                {
+                    ModelPath targetModelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(hostDesc.SourcePath);
+                    linkType.LoadFrom(targetModelPath, new WorksetConfiguration());
+                }
+                catch (Exception ex)
+                {
+                    diagnostics.Add($"Scratch copy failed to reload link '{scratchLink.Name}': {ex.Message}");
+                }
+            }
+        }
     }
 
     private static string? ResolveWaiversFilePath(string? explicitPath, string savedRvtPath, string stationFolder)
@@ -373,6 +632,21 @@ public static class RevitContractorHandoverRunner
         }
     }
 
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception)
+        {
+            // Best-effort cleanup of disposable sibling scratch copy.
+        }
+    }
+
     private static void TryDeleteDirectory(string path)
     {
         try
@@ -386,5 +660,21 @@ public static class RevitContractorHandoverRunner
         {
             // Best-effort cleanup of temp scratch folder.
         }
+    }
+
+    private sealed class LoadedHostLinkDescriptor
+    {
+        public LoadedHostLinkDescriptor(string linkInstanceUniqueId, long linkTypeId, string sourcePath)
+        {
+            LinkInstanceUniqueId = linkInstanceUniqueId;
+            LinkTypeId = linkTypeId;
+            SourcePath = sourcePath;
+        }
+
+        public string LinkInstanceUniqueId { get; }
+
+        public long LinkTypeId { get; }
+
+        public string SourcePath { get; }
     }
 }

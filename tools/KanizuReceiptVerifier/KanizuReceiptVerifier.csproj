@@ -3,15 +3,19 @@
   <!--
     Standalone cross-platform CLI tool for zero-open .rvt handover receipt verification (T11).
     Extracts Revit BasicFileInfo directly from the .rvt OLE2/CFBF container without opening Revit,
-    checks receipt SHA-256 tamper seal, schema, DocumentVersion GUID, NumberOfSaves, receipt
-    verdict (PASS / PASS_WITH_WAIVERS vs FAIL), and re-checks waiver expiration at verify time.
+    checks receipt SHA-256 tamper seal, schema, DocumentVersion GUID, NumberOfSaves, mandatory
+    handover completeness, policy triangle budgets, verdict consistency, and waiver expiration.
 
-    Run via:
-      dotnet run -project tools/KanizuReceiptVerifier -p:TargetFramework=net10.0 -p:RevitTargetFramework=net10.0 -p:RuntimeIdentifier= - - -rvt model.rvt - -receipt handover-receipt.json
+    Run directly on Linux or Windows with ZERO MSBuild property overrides:
+      dotnet run - -project tools/KanizuReceiptVerifier - - - -rvt model.rvt - -receipt model.handover-receipt.json
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>$(RevitTargetFramework)</TargetFramework>
+    <!-- Explicit cross-platform target (net8.0 on Revit 2024 CI / default; net10.0 on Revit 2027 CI) with Major roll-forward so Linux/macOS/Windows .NET 8+ SDKs run it out of the box with zero overrides. -->
+    <TargetFramework>$(BuildToolTargetFramework)</TargetFramework>
+    <RuntimeIdentifier></RuntimeIdentifier>
+    <RollForward>Major</RollForward>
+    <DefineConstants>$(DefineConstants);KANIZU_RECEIPT_VERIFIER_STANDALONE</DefineConstants>
     <RootNamespace>KanizuReceiptVerifier</RootNamespace>
     <AssemblyName>KanizuReceiptVerifier</AssemblyName>
     <Nullable>enable</Nullable>
@@ -23,7 +27,17 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\RevitGeoSuite.FloorPlanExport.Core.csproj" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Link the shared receipt/verifier/OLE2 source files directly so this CLI builds cross-platform without depending on net48/net10.0-windows add-in assemblies or native SQLite binaries. -->
+    <Compile Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\Standards\RuleCatalog.cs" Link="Standards\RuleCatalog.cs" />
+    <Compile Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\Standards\HandoverReceipt.cs" Link="Standards\HandoverReceipt.cs" />
+    <Compile Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\Standards\HandoverWaivers.cs" Link="Standards\HandoverWaivers.cs" />
+    <Compile Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\Standards\HeavyFamilyBudget.cs" Link="Standards\HeavyFamilyBudget.cs" />
+    <Compile Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\Standards\RvtBasicFileInfoReader.cs" Link="Standards\RvtBasicFileInfoReader.cs" />
+    <Compile Include="..\..\src\RevitGeoSuite.FloorPlanExport.Core\Standards\HandoverReceiptVerifier.cs" Link="Standards\HandoverReceiptVerifier.cs" />
   </ItemGroup>
 
 </Project>
