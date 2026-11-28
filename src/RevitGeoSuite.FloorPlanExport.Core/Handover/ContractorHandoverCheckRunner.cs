@@ -179,16 +179,24 @@ public static class ContractorHandoverCheckRunner
             TryDeleteDirectory(scratchWorkDir);
         }
 
-        // 4. Compute deterministic Top-10 heaviest families 3D triangle breakdown.
+        // 4. Compute deterministic Top-10 heaviest host families 3D triangle breakdown.
         //    - Tighten-only budget enforcement via ClampToPolicyCeilings().
-        //    - Use the 3D export probe's total exported triangle count so walls, floors, stairs,
-        //      and imports count toward the 500,000 model triangle budget!
+        //    - Use the 3D export probe's un-decimated HOST-ONLY triangle count (excluding linked
+        //      meshes owned by other contractors) when reported, falling back to FeatureOrTriangleCount
+        //      only for single-model stubs that do not report HostModelTriangleCount separately.
         long? effectiveTotalModelTriangles = request.TotalModelTrianglesOverride;
-        if (export3DResult != null && export3DResult.Executed && export3DResult.FeatureOrTriangleCount > 0)
+        if (export3DResult != null && export3DResult.Executed)
         {
-            effectiveTotalModelTriangles = effectiveTotalModelTriangles.HasValue
-                ? Math.Max(effectiveTotalModelTriangles.Value, export3DResult.FeatureOrTriangleCount)
-                : export3DResult.FeatureOrTriangleCount;
+            long? probeHostTriangles = export3DResult.HostModelTriangleCount.HasValue
+                ? export3DResult.HostModelTriangleCount.Value
+                : (export3DResult.FeatureOrTriangleCount > 0 ? export3DResult.FeatureOrTriangleCount : (long?)null);
+
+            if (probeHostTriangles.HasValue)
+            {
+                effectiveTotalModelTriangles = effectiveTotalModelTriangles.HasValue
+                    ? Math.Max(effectiveTotalModelTriangles.Value, probeHostTriangles.Value)
+                    : probeHostTriangles.Value;
+            }
         }
 
         HeavyFamilyBreakdown? heavyFamilies = null;
@@ -241,6 +249,19 @@ public static class ContractorHandoverCheckRunner
                 budgetStatus == HandoverRuleStatus.Fail ? HandoverRuleSeverity.Error : HandoverRuleSeverity.Warning,
                 budgetStatus,
                 violationCount,
+                RuleCatalog.Lookup(RuleHeavyFamilies).Title));
+        }
+        else if (string.Equals(modeText, "project", StringComparison.Ordinal))
+        {
+            hasRunMandatoryChecks = false;
+            mandatoryUnrunRuleIds.Add(RuleHeavyFamilies);
+            diagnostics.Add("Mandatory 3D triangle budget check (KZ-HO-003) did not run.");
+            rawRows.Add(new HandoverRuleRow(
+                RuleHeavyFamilies,
+                "handover-heavy-families",
+                HandoverRuleSeverity.Error,
+                HandoverRuleStatus.Fail,
+                1,
                 RuleCatalog.Lookup(RuleHeavyFamilies).Title));
         }
 

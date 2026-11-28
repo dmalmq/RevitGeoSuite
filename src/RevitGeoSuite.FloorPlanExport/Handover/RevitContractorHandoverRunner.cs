@@ -84,10 +84,11 @@ public static class RevitContractorHandoverRunner
             loadedHostLinks.Select(l => l.LinkInstanceUniqueId),
             StringComparer.Ordinal);
 
-        // 4. Collect Top-10 heaviest families 3D triangle samples (Medium LOD matching 3D Tiles probe).
+        // 4. Collect Top-10 heaviest host families 3D triangle samples at Fine LOD
+        //    (matching Tiles3DGeometryExtractor's WholeModel ViewDetailLevel.Fine extraction).
         RevitHeavyFamilyCollectionResult heavyCollection = RevitHeavyFamilyCollector.CollectDetailed(
             document,
-            ViewDetailLevel.Medium);
+            ViewDetailLevel.Fine);
         localDiagnostics.AddRange(heavyCollection.FailureDiagnostics);
 
         // 5. Resolve optional maintainer waivers.json.
@@ -98,6 +99,7 @@ public static class RevitContractorHandoverRunner
         string? fallbackScratchDir = null;
         Document? scratchDoc = null;
         bool openedScratchCopy = false;
+        ContractorHandoverCheckResult result;
 
         try
         {
@@ -107,15 +109,13 @@ public static class RevitContractorHandoverRunner
                 && !string.IsNullOrWhiteSpace(savedPath)
                 && File.Exists(savedPath))
             {
-                (scratchRvtPath, fallbackScratchDir) = CreateScratchCopyPreservingLinks(savedPath);
+                (scratchRvtPath, fallbackScratchDir) = CreateScratchCopyPreservingLinks(savedPath, localDiagnostics);
 
                 // Re-verify the scratch copy's BasicFileInfo matches the exact (VersionGUID, NumberOfSaves)
                 // captured from the saved host .rvt (guards against concurrent save races during File.Copy).
-                if (!VerifyScratchCopyVersion(scratchRvtPath, versionGuid, numberOfSaves, preconditionFailures))
-                {
-                    scratchRvtPath = null;
-                }
-                else
+                // Keep scratchRvtPath non-null so finally ALWAYS deletes the copy even when verification fails!
+                bool scratchVerified = VerifyScratchCopyVersion(scratchRvtPath, versionGuid, numberOfSaves, preconditionFailures);
+                if (scratchVerified)
                 {
                     OpenOptions openOptions = new()
                     {
@@ -129,7 +129,7 @@ public static class RevitContractorHandoverRunner
                     openedScratchCopy = scratchDoc != null;
                     if (scratchDoc != null && loadedHostLinks.Count > 0)
                     {
-                        EnsureScratchLinksLoaded(scratchDoc, loadedHostLinks, localDiagnostics);
+                        EnsureScratchLinksLoaded(scratchDoc, loadedHostLinks, preconditionFailures, localDiagnostics);
                     }
                 }
             }
@@ -198,25 +198,7 @@ public static class RevitContractorHandoverRunner
                 Metrics = metrics,
             };
 
-            ContractorHandoverCheckResult result = ContractorHandoverCheckRunner.Run(request);
-            if (localDiagnostics.Count == 0)
-            {
-                return result;
-            }
-
-            List<string> mergedDiagnostics = new(result.Diagnostics);
-            mergedDiagnostics.AddRange(localDiagnostics);
-            return new ContractorHandoverCheckResult(
-                result.Receipt,
-                result.ReceiptJson,
-                result.ReceiptHtml,
-                result.ReadinessReport,
-                result.Export2DResult,
-                result.Export3DResult,
-                result.HeavyFamilies,
-                result.WaiverEvaluation,
-                mergedDiagnostics,
-                result.HasRunMandatoryChecks);
+            result = ContractorHandoverCheckRunner.Run(request);
         }
         finally
         {
@@ -226,22 +208,41 @@ public static class RevitContractorHandoverRunner
                 {
                     scratchDoc.Close(false);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    // Best-effort close of disposable scratch copy.
+                    localDiagnostics.Add($"Warning: failed to close disposable scratch document: {ex.Message}");
                 }
             }
 
             if (!string.IsNullOrWhiteSpace(scratchRvtPath))
             {
-                TryDeleteFile(scratchRvtPath!);
+                TryDeleteFile(scratchRvtPath!, localDiagnostics);
             }
 
             if (!string.IsNullOrWhiteSpace(fallbackScratchDir))
             {
-                TryDeleteDirectory(fallbackScratchDir!);
+                TryDeleteDirectory(fallbackScratchDir!, localDiagnostics);
             }
         }
+
+        if (localDiagnostics.Count == 0)
+        {
+            return result;
+        }
+
+        List<string> mergedDiagnostics = new(result.Diagnostics);
+        mergedDiagnostics.AddRange(localDiagnostics);
+        return new ContractorHandoverCheckResult(
+            result.Receipt,
+            result.ReceiptJson,
+            result.ReceiptHtml,
+            result.ReadinessReport,
+            result.Export2DResult,
+            result.Export3DResult,
+            result.HeavyFamilies,
+            result.WaiverEvaluation,
+            mergedDiagnostics,
+            result.HasRunMandatoryChecks);
     }
 
     private static HandoverExportProbeResult RunReal2DExportProbe(
@@ -442,7 +443,9 @@ public static class RevitContractorHandoverRunner
         }
     }
 
-    private static (string ScratchRvtPath, string? FallbackDir) CreateScratchCopyPreservingLinks(string savedRvtPath)
+    private static (string ScratchRvtPath, string? FallbackDir) CreateScratchCopyPreservingLinks(
+        string savedRvtPath,
+        List<string> diagnostics)
     {
         string uniqueName = ".kanizu-handover-scratch-" + Guid.NewGuid().ToString("N") + ".rvt";
         string? hostDir = Path.GetDirectoryName(savedRvtPath);
@@ -452,11 +455,13 @@ public static class RevitContractorHandoverRunner
             try
             {
                 File.Copy(savedRvtPath, siblingPath, overwrite: true);
+                ClearReadOnlyAttribute(siblingPath);
                 return (siblingPath, null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Host directory is read-only; fall back to temp directory and explicitly reload link paths.
+                // Clean up any partially written sibling copy before falling back to temp.
+                TryDeleteFile(siblingPath, diagnostics);
             }
         }
 
@@ -464,6 +469,7 @@ public static class RevitContractorHandoverRunner
         Directory.CreateDirectory(tempDir);
         string fallbackPath = Path.Combine(tempDir, "scratch-copy.rvt");
         File.Copy(savedRvtPath, fallbackPath, overwrite: true);
+        ClearReadOnlyAttribute(fallbackPath);
         return (fallbackPath, tempDir);
     }
 
@@ -539,52 +545,78 @@ public static class RevitContractorHandoverRunner
     private static void EnsureScratchLinksLoaded(
         Document scratchDocument,
         IReadOnlyList<LoadedHostLinkDescriptor> hostLinks,
+        List<string> preconditionFailures,
         List<string> diagnostics)
     {
-        Dictionary<string, LoadedHostLinkDescriptor> byUniqueId = hostLinks
-            .GroupBy(l => l.LinkInstanceUniqueId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
-        HashSet<long> reloadedTypeIds = new();
-        foreach (RevitLinkInstance scratchLink in new FilteredElementCollector(scratchDocument)
-            .OfClass(typeof(RevitLinkInstance))
-            .WhereElementIsNotElementType()
-            .Cast<RevitLinkInstance>())
+        try
         {
-            if (!byUniqueId.TryGetValue(scratchLink.UniqueId, out LoadedHostLinkDescriptor? hostDesc))
-            {
-                continue;
-            }
+            Dictionary<string, LoadedHostLinkDescriptor> byUniqueId = hostLinks
+                .GroupBy(l => l.LinkInstanceUniqueId, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-            if (scratchLink.GetLinkDocument() != null)
-            {
-                continue;
-            }
+            // Materialize all unloaded link type IDs BEFORE calling LoadFrom so Revit's live
+            // FilteredElementCollector iterator is never mutated during enumeration.
+            List<(ElementId TypeId, string LinkName, string SourcePath)> toReload = new();
+            HashSet<long> seenTypeIds = new();
 
-            if (string.IsNullOrWhiteSpace(hostDesc.SourcePath) || !File.Exists(hostDesc.SourcePath))
-            {
-                diagnostics.Add($"Scratch copy could not reload link '{scratchLink.Name}': source path unavailable.");
-                continue;
-            }
+            List<RevitLinkInstance> scratchLinks = new FilteredElementCollector(scratchDocument)
+                .OfClass(typeof(RevitLinkInstance))
+                .WhereElementIsNotElementType()
+                .Cast<RevitLinkInstance>()
+                .ToList();
 
-            ElementId typeId = scratchLink.GetTypeId();
-            if (typeId == ElementId.InvalidElementId || !reloadedTypeIds.Add(typeId.Value))
+            foreach (RevitLinkInstance scratchLink in scratchLinks)
             {
-                continue;
-            }
-
-            if (scratchDocument.GetElement(typeId) is RevitLinkType linkType)
-            {
-                try
+                if (!byUniqueId.TryGetValue(scratchLink.UniqueId, out LoadedHostLinkDescriptor? hostDesc))
                 {
-                    ModelPath targetModelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(hostDesc.SourcePath);
-                    linkType.LoadFrom(targetModelPath, new WorksetConfiguration());
+                    continue;
                 }
-                catch (Exception ex)
+
+                if (scratchLink.GetLinkDocument() != null)
                 {
-                    diagnostics.Add($"Scratch copy failed to reload link '{scratchLink.Name}': {ex.Message}");
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(hostDesc.SourcePath) || !File.Exists(hostDesc.SourcePath))
+                {
+                    string missingMsg = $"Scratch copy could not reload link '{scratchLink.Name}': source path unavailable.";
+                    diagnostics.Add(missingMsg);
+                    preconditionFailures.Add(missingMsg);
+                    continue;
+                }
+
+                ElementId typeId = scratchLink.GetTypeId();
+                if (typeId == ElementId.InvalidElementId || !seenTypeIds.Add(typeId.Value))
+                {
+                    continue;
+                }
+
+                toReload.Add((typeId, scratchLink.Name ?? $"Link_{typeId.Value}", hostDesc.SourcePath));
+            }
+
+            foreach ((ElementId typeId, string linkName, string sourcePath) in toReload)
+            {
+                if (scratchDocument.GetElement(typeId) is RevitLinkType linkType)
+                {
+                    try
+                    {
+                        ModelPath targetModelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(sourcePath);
+                        linkType.LoadFrom(targetModelPath, new WorksetConfiguration());
+                    }
+                    catch (Exception ex)
+                    {
+                        string reloadMsg = $"Scratch copy failed to reload link '{linkName}': {ex.Message}";
+                        diagnostics.Add(reloadMsg);
+                        preconditionFailures.Add(reloadMsg);
+                    }
                 }
             }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            string outerMsg = $"Scratch copy link reload aborted unexpectedly: {ex.GetType().Name}: {ex.Message}";
+            diagnostics.Add(outerMsg);
+            preconditionFailures.Add(outerMsg);
         }
     }
 
@@ -632,33 +664,58 @@ public static class RevitContractorHandoverRunner
         }
     }
 
-    private static void TryDeleteFile(string path)
+    private static void ClearReadOnlyAttribute(string path)
     {
         try
         {
             if (File.Exists(path))
             {
-                File.Delete(path);
+                FileAttributes attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+                }
             }
         }
         catch (Exception)
         {
-            // Best-effort cleanup of disposable sibling scratch copy.
+            // Ignore attribute clear failures here; TryDeleteFile reports any delete failure.
         }
     }
 
-    private static void TryDeleteDirectory(string path)
+    private static void TryDeleteFile(string path, List<string> diagnostics)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                ClearReadOnlyAttribute(path);
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            diagnostics.Add($"Warning: could not delete temporary handover scratch file '{Path.GetFileName(path)}': {ex.Message}");
+        }
+    }
+
+    private static void TryDeleteDirectory(string path, List<string> diagnostics)
     {
         try
         {
             if (Directory.Exists(path))
             {
+                foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    ClearReadOnlyAttribute(file);
+                }
+
                 Directory.Delete(path, recursive: true);
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // Best-effort cleanup of temp scratch folder.
+            diagnostics.Add($"Warning: could not delete temporary handover scratch folder: {ex.Message}");
         }
     }
 

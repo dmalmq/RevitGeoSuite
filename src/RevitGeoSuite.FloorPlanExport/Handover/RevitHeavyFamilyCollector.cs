@@ -46,13 +46,13 @@ public static class RevitHeavyFamilyCollector
 
     public static IReadOnlyList<FamilyTriangleSample> Collect(
         Document document,
-        ViewDetailLevel detailLevel = ViewDetailLevel.Medium,
+        ViewDetailLevel detailLevel = ViewDetailLevel.Fine,
         StarterKitSpec? kitSpec = null) =>
         CollectDetailed(document, detailLevel, kitSpec).Samples;
 
     public static RevitHeavyFamilyCollectionResult CollectDetailed(
         Document document,
-        ViewDetailLevel detailLevel = ViewDetailLevel.Medium,
+        ViewDetailLevel detailLevel = ViewDetailLevel.Fine,
         StarterKitSpec? kitSpec = null)
     {
         if (document is null)

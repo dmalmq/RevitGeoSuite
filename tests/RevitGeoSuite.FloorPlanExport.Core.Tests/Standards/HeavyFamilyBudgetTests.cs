@@ -191,4 +191,52 @@ public sealed class HeavyFamilyBudgetTests
         Assert.Contains("&lt;b&gt;Furniture &amp; Chairs", html, StringComparison.Ordinal);
         Assert.Contains("family-1", html, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void CustomKnzPrefixedFamilyNotInStarterKitAllowlistIsAnonymized()
+    {
+        FamilyTriangleSample[] samples =
+        {
+            new("KNZ_TokyoStation_Gate", "KNZ_TokyoStation_Gate", "OST_SpecialityEquipment", 5, 800),
+            new("KNZ_TOKYO_GATE", "KNZ_TOKYO_GATE", "OST_SpecialityEquipment", 3, 700),
+            new("KNZ_CIRC_Escalator", "KNZ_CIRC_Escalator", "OST_SpecialityEquipment", 2, 420),
+        };
+
+        HeavyFamilyBreakdown breakdown = HeavyFamilyBudgetAnalyzer.Analyze(samples);
+        HandoverReceipt receipt = new(
+            kitVersion: "1.0.0",
+            standardVersion: 3,
+            kanizuRevitVersion: "2.1.3",
+            generatedUtc: FixedUtc,
+            mode: "project",
+            profile: "contractor",
+            verdict: HandoverReceiptVerdict.Pass,
+            scorePercent: 100,
+            model: new HandoverReceiptModel("model-1", DocVersion, 7, "host"),
+            rules: new[]
+            {
+                new HandoverRuleRow("KZ-HO-003", "handover-heavy-families", HandoverRuleSeverity.Warning, HandoverRuleStatus.Pass, 0, "OK"),
+            },
+            heavyFamilies: breakdown);
+
+        string json = receipt.ToJson();
+        string html = HandoverReceiptHtmlRenderer.Render(receipt);
+
+        // Allowlisted Starter Kit ID is preserved verbatim.
+        Assert.True(HandoverPrivacySanitizer.IsKnownStarterKitFamily("KNZ_CIRC_Escalator"));
+        Assert.Contains("KNZ_CIRC_Escalator", json, StringComparison.Ordinal);
+        Assert.Contains("KNZ_CIRC_Escalator", html, StringComparison.Ordinal);
+
+        // Contractor-created KNZ_* names NOT in the allowlist MUST be anonymized to family-N!
+        Assert.False(HandoverPrivacySanitizer.IsKnownStarterKitFamily("KNZ_TokyoStation_Gate"));
+        Assert.False(HandoverPrivacySanitizer.IsKnownStarterKitFamily("KNZ_TOKYO_GATE"));
+        Assert.DoesNotContain("KNZ_TokyoStation_Gate", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("KNZ_TOKYO_GATE", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("KNZ_TokyoStation_Gate", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("KNZ_TOKYO_GATE", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("family-1", json, StringComparison.Ordinal);
+        Assert.Contains("family-2", json, StringComparison.Ordinal);
+        Assert.Equal("KNZ_TokyoStation_Gate", breakdown.TopFamilies[0].LocalDisplayName);
+        Assert.Equal("KNZ_TOKYO_GATE", breakdown.TopFamilies[1].LocalDisplayName);
+    }
 }

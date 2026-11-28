@@ -614,4 +614,83 @@ public sealed class ContractorHandoverCheckRunnerTests
         Assert.Contains("判定: 合格 (PASS)", ja, StringComparison.Ordinal);
         Assert.Contains("[family-1] Custom_Bench", ja, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void HostUnder500kPassesKzHo003EvenWhenCombinedExportWithLinksExceeds500k()
+    {
+        // Combined 3D export (host + linked buildings) = 950,000 tris, but host-only = 320,000 tris (< 500,000).
+        ContractorHandoverCheckResult hostCompliant = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 10, 12),
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 2, 120),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(
+                HandoverExportProbeKind.Export3DTiles,
+                artifactCount: 4,
+                featureOrTriangleCount: 950_000,
+                usedScratchCopy: true,
+                hostModelTriangleCount: 320_000),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 8, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Pass, hostCompliant.Verdict);
+        Assert.NotNull(hostCompliant.HeavyFamilies);
+        Assert.Equal(320_000, hostCompliant.HeavyFamilies!.TotalModelTriangles);
+        Assert.Equal(320_000, hostCompliant.Receipt.Metrics["totalTriangles3D"]);
+        Assert.False(hostCompliant.HeavyFamilies.ExceedsModelBudget);
+        Assert.Equal(HandoverRuleStatus.Pass, hostCompliant.Receipt.Rules.Single(r => r.RuleId == "KZ-HO-003").Status);
+
+        // Conversely, when host-only triangles exceed 500,000 (e.g. 620,000 un-decimated Fine triangles), KZ-HO-003 MUST fail!
+        ContractorHandoverCheckResult hostOver = ContractorHandoverCheckRunner.Run(new ContractorHandoverCheckRequest
+        {
+            ReadinessSnapshot = BuildPassingProjectSnapshot(),
+            HeavyFamilySamples = new[]
+            {
+                new FamilyTriangleSample("KNZ_COL_Rect", "KNZ_COL_Rect", "OST_Columns", 10, 12),
+            },
+            Export2DProbe = _ => HandoverExportProbeResult.Pass(HandoverExportProbeKind.Export2DGeoPackage, 2, 120),
+            Export3DProbe = _ => HandoverExportProbeResult.Pass(
+                HandoverExportProbeKind.Export3DTiles,
+                artifactCount: 4,
+                featureOrTriangleCount: 950_000,
+                usedScratchCopy: true,
+                hostModelTriangleCount: 620_000),
+            Model = new HandoverReceiptModel("model-1", DocVersion, 8, "host"),
+            GeneratedUtc = FixedUtc,
+        });
+
+        Assert.Equal(HandoverReceiptVerdict.Fail, hostOver.Verdict);
+        Assert.Equal(620_000, hostOver.HeavyFamilies!.TotalModelTriangles);
+        Assert.True(hostOver.HeavyFamilies.ExceedsModelBudget);
+        Assert.Equal(HandoverRuleStatus.Fail, hostOver.Receipt.Rules.Single(r => r.RuleId == "KZ-HO-003").Status);
+    }
+
+    [Fact]
+    public void Probe3DValidatorCatchesSkippedModelElementWarningsAndMissingLinkMeshes()
+    {
+        IReadOnlyList<string> warnings = Handover3DProbeValidator.FindBlockingWarnings(new[]
+        {
+            "Info: exported 3 levels cleanly.",
+            "Skipped linked model 'SouthWing.rvt': failed to open.",
+            "Skipped host element #42: solid failed.",
+            "Skipped linked element #99 from 'NorthWing.rvt': empty mesh.",
+            "Skipped room #12: invalid boundary.",
+        });
+        Assert.Equal(4, warnings.Count);
+        Assert.Empty(Handover3DProbeValidator.FindBlockingWarnings(new[] { "Exported 120 meshes." }));
+
+        IReadOnlyList<string> missing = Handover3DProbeValidator.FindMissingLinkCoverage(
+            expectedLinkUniqueIdsWithGeometry: new[] { "link-uid-1", "link-uid-2", "link-uid-3" },
+            exportedLinkUniqueIds: new[] { "link-uid-1", "link-uid-3" });
+        Assert.Single(missing);
+        Assert.Equal("link-uid-2", missing[0]);
+
+        Assert.Empty(Handover3DProbeValidator.FindMissingLinkCoverage(
+            expectedLinkUniqueIdsWithGeometry: new[] { "link-uid-1" },
+            exportedLinkUniqueIds: new[] { "link-uid-1" }));
+    }
 }

@@ -47,15 +47,12 @@ public static class HandoverPrivacySanitizer
         @"\Afamily-[1-9][0-9]{0,3}\z",
         RegexOptions.CultureInvariant);
 
-    private static readonly Regex KnownStarterKitPattern = new(
-        @"\AKNZ_[A-Z0-9_]{2,60}\z",
-        RegexOptions.CultureInvariant);
-
     /// <summary>
     /// Resolves the privacy-safe shareable receipt label for a family.
-    /// Returns the canonical <c>KNZ_*</c> Starter Kit family ID when recognized, or the opaque
-    /// fallback token (<c>family-N</c>) for any custom/vendor/station-specific family name so
-    /// station names and usernames can never leak into shareable JSON or HTML receipts.
+    /// Returns the canonical Starter Kit family ID ONLY when it matches an actual allowlisted
+    /// shipped Starter Kit ID; all other family names (including custom <c>KNZ_*</c>-prefixed
+    /// contractor names) are anonymized to opaque <c>family-N</c> tokens so station names and
+    /// vendor identifiers can never leak into shareable JSON or HTML receipts.
     /// </summary>
     public static string ToShareableFamilyLabel(string? rawName, string? rawId, string opaqueFallback)
     {
@@ -104,12 +101,6 @@ public static class HandoverPrivacySanitizer
                 canonical = id;
                 return true;
             }
-        }
-
-        if (KnownStarterKitPattern.IsMatch(trimmed))
-        {
-            canonical = trimmed;
-            return true;
         }
 
         return false;

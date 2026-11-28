@@ -168,14 +168,55 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
                 }
             }
 
+            // Run at Fine LOD (the export default — stride 1, zero decimation) so the host model's
+            // real triangle count is measured accurately without stride-2 halving.
             Tiles3DExportPreparationResult prep = coordinator.Prepare(
                 handle,
                 reference,
                 scopeSelection,
-                Tiles3DLevelOfDetail.Medium,
+                Tiles3DLevelOfDetail.Fine,
                 usePreciseCrsProjection: true,
                 geoidHeightOffsetMeters: null,
                 materialPalette: Tiles3DMaterialPalette.Source);
+
+            // Fail KZ-HO-002 if the 3D extractor skipped any linked model, linked element, host element, or room.
+            IReadOnlyList<string> blockingWarnings = Handover3DProbeValidator.FindBlockingWarnings(prep.Warnings);
+            if (blockingWarnings.Count > 0)
+            {
+                return HandoverExportProbeResult.Fail(
+                    HandoverExportProbeKind.Export3DTiles,
+                    $"3D Tiles scratch export reported {blockingWarnings.Count} skipped model/element warning(s); first: {blockingWarnings[0]}",
+                    errorCount: blockingWarnings.Count,
+                    usedScratchCopy: true);
+            }
+
+            // Verify every selected loaded link that has exportable 3D model geometry produced meshes.
+            if (scopeSelection.SelectedLinkedModels.Count > 0)
+            {
+                List<string> expectedLinkIdsWithGeometry = scopeSelection.SelectedLinkedModels
+                    .Where(linkOpt => LinkedInstanceExpects3DGeometry(scratchDocument, linkOpt))
+                    .Select(linkOpt => linkOpt.UniqueId)
+                    .Where(id => !string.IsNullOrWhiteSpace(id))
+                    .ToList();
+
+                List<string> exportedLinkIds = prep.Package.Meshes
+                    .Select(m => m.Metadata?.SourceLinkInstanceUniqueId ?? string.Empty)
+                    .Where(id => !string.IsNullOrWhiteSpace(id))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                IReadOnlyList<string> missingLinkIds = Handover3DProbeValidator.FindMissingLinkCoverage(
+                    expectedLinkIdsWithGeometry,
+                    exportedLinkIds);
+                if (missingLinkIds.Count > 0)
+                {
+                    return HandoverExportProbeResult.Fail(
+                        HandoverExportProbeKind.Export3DTiles,
+                        $"3D Tiles scratch export produced zero meshes for {missingLinkIds.Count} of {expectedLinkIdsWithGeometry.Count} selected federated link(s) with model geometry.",
+                        errorCount: missingLinkIds.Count,
+                        usedScratchCopy: true);
+                }
+            }
 
             Tiles3DExportResult exportResult = coordinator.Export(
                 handle,
@@ -198,22 +239,29 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
                     .Count(p => new FileInfo(p).Length > 0)
                 : 0;
 
-            long triangleCount = prep.Package.TriangleCount;
-            if (artifactCount == 0 || triangleCount <= 0)
+            long totalExportedTriangles = prep.Package.TriangleCount;
+            // Count HOST-ONLY un-decimated triangles for KZ-HO-003 (exclude linked meshes owned by other contractors).
+            long hostModelTriangles = prep.Package.Meshes
+                .Where(m => string.IsNullOrEmpty(m.Metadata?.SourceLinkInstanceUniqueId))
+                .Sum(m => (long)(m.Triangles?.Count ?? 0));
+
+            if (artifactCount == 0 || totalExportedTriangles <= 0)
             {
                 return HandoverExportProbeResult.Fail(
                     HandoverExportProbeKind.Export3DTiles,
-                    $"3D Tiles scratch export produced {artifactCount} artifact(s) and {triangleCount} triangle(s).",
+                    $"3D Tiles scratch export produced {artifactCount} artifact(s) and {totalExportedTriangles} triangle(s).",
                     artifactCount: artifactCount,
-                    featureOrTriangleCount: triangleCount,
-                    usedScratchCopy: true);
+                    featureOrTriangleCount: totalExportedTriangles,
+                    usedScratchCopy: true,
+                    hostModelTriangleCount: hostModelTriangles);
             }
 
             return HandoverExportProbeResult.Pass(
                 HandoverExportProbeKind.Export3DTiles,
                 artifactCount,
-                triangleCount,
-                usedScratchCopy: true);
+                totalExportedTriangles,
+                usedScratchCopy: true,
+                hostModelTriangleCount: hostModelTriangles);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -222,6 +270,56 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
                 $"3D Tiles scratch export failed: {ex.GetType().Name}: {ex.Message}",
                 usedScratchCopy: true);
         }
+    }
+
+    private static bool LinkedInstanceExpects3DGeometry(Document scratchDocument, Tiles3DExportLinkOption linkOption)
+    {
+        RevitLinkInstance? linkInstance = null;
+        if (linkOption.LinkInstanceId > 0)
+        {
+            linkInstance = scratchDocument.GetElement(new ElementId(linkOption.LinkInstanceId)) as RevitLinkInstance;
+        }
+
+        if (linkInstance == null && !string.IsNullOrWhiteSpace(linkOption.UniqueId))
+        {
+            linkInstance = scratchDocument.GetElement(linkOption.UniqueId) as RevitLinkInstance;
+        }
+
+        Document? linkedDoc = linkInstance?.GetLinkDocument();
+        if (linkedDoc == null)
+        {
+            // Link failed to load/resolve -> definitely require coverage so KZ-HO-002 fails.
+            return true;
+        }
+
+        foreach (Element element in new FilteredElementCollector(linkedDoc).WhereElementIsNotElementType())
+        {
+            Category? cat = element.Category;
+            if (cat == null || cat.CategoryType != CategoryType.Model)
+            {
+                continue;
+            }
+
+            if (element is Level or Grid or View or RevitLinkInstance or SpatialElement)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (element.get_BoundingBox(null) != null)
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore elements whose bounding box cannot be queried; continue scanning.
+            }
+        }
+
+        // Linked document genuinely contains zero exportable physical 3D elements.
+        return false;
     }
 
     private static string ResolveOutputDirectory(string configuredDir, string? docPath)

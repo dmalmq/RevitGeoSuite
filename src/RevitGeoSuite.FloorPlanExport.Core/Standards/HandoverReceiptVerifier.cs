@@ -178,6 +178,7 @@ public static class HandoverReceiptVerifier
         "KZ-FED-009",
         "KZ-HO-001",
         "KZ-HO-002",
+        "KZ-HO-003",
     };
 
     // KZ-FED-006 (station-folder federation) must be present in the receipt, and may legitimately be
@@ -619,38 +620,66 @@ public static class HandoverReceiptVerifier
                 activeWaiverRuleIds: activeWaiverRuleIds);
         }
 
-        // Validate heavyFamilies policy budget ceilings when present (contractors may tighten, never loosen).
-        if (root["heavyFamilies"] is JObject heavyObj)
+        // Require heavyFamilies 3D triangle budget payload and validate against Kanizu policy ceilings
+        // (contractors may tighten budgets, never omit or loosen them above 500,000 / 600).
+        if (root["heavyFamilies"] is not JObject heavyObj)
         {
-            if (TryReadNonNegativeLong(heavyObj["modelTriangleBudget"], out long reportedModelBudget)
-                && reportedModelBudget > HeavyFamilyBudgetOptions.DefaultModelTriangleBudget)
-            {
-                return new HandoverVerificationResult(
-                    HandoverVerificationStatus.VerdictFail,
-                    $"Receipt modelTriangleBudget ({reportedModelBudget}) exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultModelTriangleBudget}).",
-                    receiptVerdict: parsedVerdict,
-                    receiptGeneratedUtc: generatedUtc,
-                    verifiedUtc: effectiveCheckUtc,
-                    documentVersionGuid: documentVersionGuid,
-                    numberOfSaves: numberOfSaves,
-                    activeWaiverRuleIds: activeWaiverRuleIds,
-                    failedRuleIds: new[] { "KZ-HO-003" });
-            }
+            return new HandoverVerificationResult(
+                HandoverVerificationStatus.VerdictFail,
+                "Receipt is missing required heavyFamilies 3D triangle budget payload (KZ-HO-003).",
+                receiptVerdict: parsedVerdict,
+                receiptGeneratedUtc: generatedUtc,
+                verifiedUtc: effectiveCheckUtc,
+                documentVersionGuid: documentVersionGuid,
+                numberOfSaves: numberOfSaves,
+                activeWaiverRuleIds: activeWaiverRuleIds,
+                failedRuleIds: new[] { "KZ-HO-003" });
+        }
 
-            if (TryReadNonNegativeInteger(heavyObj["perInstanceTriangleBudget"], out int reportedPerInstanceBudget)
-                && reportedPerInstanceBudget > HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget)
-            {
-                return new HandoverVerificationResult(
-                    HandoverVerificationStatus.VerdictFail,
-                    $"Receipt perInstanceTriangleBudget ({reportedPerInstanceBudget}) exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget}).",
-                    receiptVerdict: parsedVerdict,
-                    receiptGeneratedUtc: generatedUtc,
-                    verifiedUtc: effectiveCheckUtc,
-                    documentVersionGuid: documentVersionGuid,
-                    numberOfSaves: numberOfSaves,
-                    activeWaiverRuleIds: activeWaiverRuleIds,
-                    failedRuleIds: new[] { "KZ-HO-003" });
-            }
+        if (!TryReadNonNegativeLong(heavyObj["modelTriangleBudget"], out long reportedModelBudget)
+            || reportedModelBudget <= 0
+            || reportedModelBudget > HeavyFamilyBudgetOptions.DefaultModelTriangleBudget)
+        {
+            return new HandoverVerificationResult(
+                HandoverVerificationStatus.VerdictFail,
+                $"Receipt modelTriangleBudget ({heavyObj["modelTriangleBudget"]?.ToString(Formatting.None) ?? "missing"}) is missing, non-positive, or exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultModelTriangleBudget}).",
+                receiptVerdict: parsedVerdict,
+                receiptGeneratedUtc: generatedUtc,
+                verifiedUtc: effectiveCheckUtc,
+                documentVersionGuid: documentVersionGuid,
+                numberOfSaves: numberOfSaves,
+                activeWaiverRuleIds: activeWaiverRuleIds,
+                failedRuleIds: new[] { "KZ-HO-003" });
+        }
+
+        if (!TryReadNonNegativeInteger(heavyObj["perInstanceTriangleBudget"], out int reportedPerInstanceBudget)
+            || reportedPerInstanceBudget <= 0
+            || reportedPerInstanceBudget > HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget)
+        {
+            return new HandoverVerificationResult(
+                HandoverVerificationStatus.VerdictFail,
+                $"Receipt perInstanceTriangleBudget ({heavyObj["perInstanceTriangleBudget"]?.ToString(Formatting.None) ?? "missing"}) is missing, non-positive, or exceeds Kanizu policy ceiling ({HeavyFamilyBudgetOptions.DefaultPerInstanceTriangleBudget}).",
+                receiptVerdict: parsedVerdict,
+                receiptGeneratedUtc: generatedUtc,
+                verifiedUtc: effectiveCheckUtc,
+                documentVersionGuid: documentVersionGuid,
+                numberOfSaves: numberOfSaves,
+                activeWaiverRuleIds: activeWaiverRuleIds,
+                failedRuleIds: new[] { "KZ-HO-003" });
+        }
+
+        if (!TryReadNonNegativeLong(heavyObj["totalModelTriangles"], out long reportedTotalTriangles))
+        {
+            return Malformed("Receipt heavyFamilies.totalModelTriangles is missing or invalid.", effectiveCheckUtc);
+        }
+
+        if (reportedTotalTriangles > reportedModelBudget
+            && ruleStatuses.TryGetValue("KZ-HO-003", out string? ho3Status)
+            && string.Equals(ho3Status, "pass", StringComparison.Ordinal))
+        {
+            return Malformed(
+                $"Receipt KZ-HO-003 reports 'pass' while heavyFamilies.totalModelTriangles ({reportedTotalTriangles}) exceeds modelTriangleBudget ({reportedModelBudget}).",
+                effectiveCheckUtc);
         }
 
         string okMessage = recomputedVerdict == HandoverReceiptVerdict.PassWithWaivers

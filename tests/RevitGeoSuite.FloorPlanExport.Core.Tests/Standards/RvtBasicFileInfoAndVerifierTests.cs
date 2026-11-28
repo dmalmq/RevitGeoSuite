@@ -239,6 +239,37 @@ public sealed class RvtBasicFileInfoAndVerifierTests
         HandoverVerificationResult budgetRes = HandoverReceiptVerifier.VerifyForAcceptance(loosenedBudget, DocGuid, 10, GeneratedUtc.AddHours(1));
         Assert.False(budgetRes.IsValid);
         Assert.Equal(HandoverVerificationStatus.VerdictFail, budgetRes.Status);
+
+        // 7. Forged receipt stripping KZ-HO-003 row -> rejected!
+        string strippedKzHo003 = ResealJson(passJson, root =>
+        {
+            JArray rules = (JArray)root["rules"]!;
+            JToken? ho3 = rules.FirstOrDefault(r => string.Equals((string?)r["ruleId"], "KZ-HO-003", StringComparison.Ordinal));
+            ho3?.Remove();
+        });
+        HandoverVerificationResult missingHo3Res = HandoverReceiptVerifier.VerifyForAcceptance(strippedKzHo003, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(missingHo3Res.IsValid);
+        Assert.Equal(HandoverVerificationStatus.VerdictFail, missingHo3Res.Status);
+        Assert.Contains("KZ-HO-003", missingHo3Res.FailedRuleIds);
+
+        // 8. Forged receipt stripping heavyFamilies payload while keeping KZ-HO-003 row -> rejected!
+        string strippedHeavyPayload = ResealJson(passJson, root => root.Remove("heavyFamilies"));
+        HandoverVerificationResult missingPayloadRes = HandoverReceiptVerifier.VerifyForAcceptance(strippedHeavyPayload, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(missingPayloadRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.VerdictFail, missingPayloadRes.Status);
+        Assert.Contains("KZ-HO-003", missingPayloadRes.FailedRuleIds);
+
+        // 9. Forged receipt where KZ-HO-003 claims "pass" despite totalModelTriangles > modelTriangleBudget -> rejected as MalformedJson!
+        string forgedOverBudgetPass = ResealJson(passJson, root =>
+        {
+            if (root["heavyFamilies"] is JObject hf)
+            {
+                hf["totalModelTriangles"] = 750_000;
+            }
+        });
+        HandoverVerificationResult forgedBudgetRes = HandoverReceiptVerifier.VerifyForAcceptance(forgedOverBudgetPass, DocGuid, 10, GeneratedUtc.AddHours(1));
+        Assert.False(forgedBudgetRes.IsValid);
+        Assert.Equal(HandoverVerificationStatus.MalformedJson, forgedBudgetRes.Status);
     }
 
     [Fact]

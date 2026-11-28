@@ -30,7 +30,8 @@ public sealed class HandoverExportProbeResult
         int artifactCount,
         long featureOrTriangleCount,
         int errorCount = 0,
-        string? failureReason = null)
+        string? failureReason = null,
+        long? hostModelTriangleCount = null)
     {
         Kind = kind;
         Executed = executed;
@@ -38,6 +39,9 @@ public sealed class HandoverExportProbeResult
         UsedScratchCopy = usedScratchCopy;
         ArtifactCount = Math.Max(0, artifactCount);
         FeatureOrTriangleCount = Math.Max(0L, featureOrTriangleCount);
+        HostModelTriangleCount = hostModelTriangleCount.HasValue
+            ? Math.Max(0L, hostModelTriangleCount.Value)
+            : (long?)null;
         ErrorCount = Math.Max(0, errorCount);
         FailureReason = failureReason ?? string.Empty;
     }
@@ -57,6 +61,13 @@ public sealed class HandoverExportProbeResult
 
     public long FeatureOrTriangleCount { get; }
 
+    /// <summary>
+    /// Optional host-only un-decimated 3D triangle count (excluding linked model meshes where
+    /// <c>SourceLinkInstanceUniqueId</c> is set). Used by <c>KZ-HO-003</c> so linked buildings
+    /// owned by other contractors do not count against the host model's 500,000-triangle budget.
+    /// </summary>
+    public long? HostModelTriangleCount { get; }
+
     public int ErrorCount { get; }
 
     /// <summary>Local diagnostic message (surfaced in Revit UI/logs only, never written raw to shareable receipts).</summary>
@@ -68,8 +79,9 @@ public sealed class HandoverExportProbeResult
         HandoverExportProbeKind kind,
         int artifactCount,
         long featureOrTriangleCount,
-        bool usedScratchCopy = true) =>
-        new(kind, executed: true, succeeded: true, usedScratchCopy: usedScratchCopy, artifactCount: artifactCount, featureOrTriangleCount: featureOrTriangleCount);
+        bool usedScratchCopy = true,
+        long? hostModelTriangleCount = null) =>
+        new(kind, executed: true, succeeded: true, usedScratchCopy: usedScratchCopy, artifactCount: artifactCount, featureOrTriangleCount: featureOrTriangleCount, hostModelTriangleCount: hostModelTriangleCount);
 
     public static HandoverExportProbeResult NotRun(HandoverExportProbeKind kind, string reason, bool usedScratchCopy = true) =>
         new(kind, executed: false, succeeded: false, usedScratchCopy: usedScratchCopy, artifactCount: 0, featureOrTriangleCount: 0, errorCount: 1, failureReason: reason);
@@ -80,8 +92,65 @@ public sealed class HandoverExportProbeResult
         int errorCount = 1,
         int artifactCount = 0,
         long featureOrTriangleCount = 0,
-        bool usedScratchCopy = true) =>
-        new(kind, executed: true, succeeded: false, usedScratchCopy: usedScratchCopy, artifactCount: artifactCount, featureOrTriangleCount: featureOrTriangleCount, errorCount: Math.Max(1, errorCount), failureReason: reason);
+        bool usedScratchCopy = true,
+        long? hostModelTriangleCount = null) =>
+        new(kind, executed: true, succeeded: false, usedScratchCopy: usedScratchCopy, artifactCount: artifactCount, featureOrTriangleCount: featureOrTriangleCount, errorCount: Math.Max(1, errorCount), failureReason: reason, hostModelTriangleCount: hostModelTriangleCount);
+}
+
+/// <summary>
+/// Pure-C# validation helpers for the 3D Tiles handover export probe (<c>KZ-HO-002</c>), ensuring
+/// skipped linked models, skipped host/linked elements, or missing link mesh coverage always fail
+/// <c>KZ-HO-002</c>.
+/// </summary>
+public static class Handover3DProbeValidator
+{
+    public static IReadOnlyList<string> FindBlockingWarnings(IReadOnlyCollection<string>? warnings)
+    {
+        if (warnings == null || warnings.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        List<string> blocking = new();
+        foreach (string warning in warnings)
+        {
+            if (string.IsNullOrWhiteSpace(warning))
+            {
+                continue;
+            }
+
+            string trimmed = warning.Trim();
+            if (trimmed.StartsWith("Skipped ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.IndexOf("skipped linked model", StringComparison.OrdinalIgnoreCase) >= 0
+                || trimmed.IndexOf("skipped linked element", StringComparison.OrdinalIgnoreCase) >= 0
+                || trimmed.IndexOf("skipped host element", StringComparison.OrdinalIgnoreCase) >= 0
+                || trimmed.IndexOf("skipped room", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                blocking.Add(trimmed);
+            }
+        }
+
+        return blocking;
+    }
+
+    public static IReadOnlyList<string> FindMissingLinkCoverage(
+        IReadOnlyCollection<string>? expectedLinkUniqueIdsWithGeometry,
+        IReadOnlyCollection<string>? exportedLinkUniqueIds)
+    {
+        if (expectedLinkUniqueIdsWithGeometry == null || expectedLinkUniqueIdsWithGeometry.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        HashSet<string> exported = new(
+            (exportedLinkUniqueIds ?? Array.Empty<string>()).Where(id => !string.IsNullOrWhiteSpace(id)),
+            StringComparer.Ordinal);
+
+        return expectedLinkUniqueIdsWithGeometry
+            .Where(id => !string.IsNullOrWhiteSpace(id) && !exported.Contains(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+    }
 }
 
 /// <summary>
