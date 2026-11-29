@@ -95,6 +95,7 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
         new("audit-counts", "the audit's findings on a copy before and after Set up model, counted by topic, with every family and floor type finding (audit-counts.md); for G2 and G7.", run => run.AuditCountsSteps()),
         new("g7-reset", "a standard floor type with a changed gis_category is an audit error, Reset to standard puts it back in one transaction, and Undo takes the reset back (G7).", run => run.StandardTypeResetSteps()),
         new("f1-send", "Send to Kanizu writes the GIS package with levels.json and rooms.json and no tiles into a station folder in the run folder, places levels as the Cesium export does, counts changes since the last send, and stops on audit errors until Send anyway (F1).", run => run.SendToKanizuSteps()),
+        new("ra-japanese", "the readiness checklist turns Japanese when 日本語 is picked in Settings, without reopening the page, and the Import page is called Import data (RA); changes nothing in the model.", run => run.JapaneseTextSteps()),
         new("h4-shared-rules", "every PC exports the same GIS package from the station's gis-rules.json (H4); needs Run-UiTests.ps1 -FloorPlanDataSandbox.", run => run.SharedRulesSteps()),
     };
 

@@ -88,7 +88,7 @@ The report is at `C:\dev\revit-test\auto\<date-time>\report.md`. The run folder 
 
 | Option | Meaning |
 |---|---|
-| `--scenario <names>` | One scenario, several comma-separated, or `all`: `gis-standard` (the default), `floor-types`, `b1`, `b2a`, `c3a-reshape`, `c3b-split`, `c3c-merge`, `c3d-hand-drawn`, `a3-fields`, `c4-waiting`, `c8-network`, `b9-groups`, `georef-read`, `h4-shared-rules`, `model-facts`, `audit-counts`, `g7-reset`, `f1-send` or `undo-probe`. `--script` is the same option. |
+| `--scenario <names>` | One scenario, several comma-separated, or `all`: `gis-standard` (the default), `floor-types`, `b1`, `b2a`, `c3a-reshape`, `c3b-split`, `c3c-merge`, `c3d-hand-drawn`, `a3-fields`, `c4-waiting`, `c8-network`, `b9-groups`, `georef-read`, `h4-shared-rules`, `model-facts`, `audit-counts`, `g7-reset`, `f1-send`, `ra-japanese` or `undo-probe`. `--script` is the same option. |
 | `--export-settings <file>` | The export page's `settings.json` that `Run-UiTests.ps1` emptied for the run; the runner empties it again before each scenario after the first. `Run-UiTests.ps1 -StartRevit` passes it. |
 | `--drift <file>` | `c3a-reshape` only: the drift file to reshape from. It must be under the test folder. Without it, the scenario writes one from its own export. |
 | `--model <path>` | The pristine copy. Required. It must be under the test folder. |
@@ -376,6 +376,14 @@ It writes `model-facts.md` and `model-facts.json` into the run folder as well as
 - F1.4 sets `j ホーム_床` to `walkway`. It expects that to be an audit error, and the page to stop with no new version. After Send anyway, it expects only edited elements and a single changed layer, Units.
 - F1.5 sends with another model's document key and expects "Another model is active now" and no version. It then starts a send, waits for its staging folder (`revit/.tmp-*`) to show, and asks for a second send, which must be refused as busy; exactly one new version results.
 - F1.6 puts a file where this model's folder goes in a new folder `station-broken/`, and sends there with the new folder confirmed. The send records the new folder, exports, and cannot publish. It expects the send to fail without a restore error, the model to point at `station/` again, and nothing left in `station-broken/revit/` but the file.
+
+## The ra-japanese scenario
+
+`--scenario ra-japanese --model <file>` checks that the readiness checklist reads in Japanese (RA). It changes nothing in the model and switches the page back to English at the end.
+
+- RA.1 expects the GIS standard checklist in English, with no Japanese in any group title, check title, detail or Prepare Template line that `gisStandard.inspect` returns, and the Import page heading "Import data".
+- RA.2 opens Settings on the GIS standard page and picks 日本語, as a person would. It expects the group 共有パラメータと標準 without a reload, and every text `gisStandard.inspect` returns to be Japanese. The QA schedules and the GIS Export view template keep their Revit names as titles, so only their details are checked.
+- RA.3 expects the Import page heading データのインポート.
 
 ## The georef-read scenario
 
