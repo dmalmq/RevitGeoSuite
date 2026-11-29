@@ -187,7 +187,9 @@ public sealed class ShowcaseRuleEvaluationResult
             Status,
             MessageEn,
             ReadinessActionKind.None,
-            ElementIds);
+            ElementIds,
+            TitleJa,
+            MessageJa);
 }
 
 /// <summary>

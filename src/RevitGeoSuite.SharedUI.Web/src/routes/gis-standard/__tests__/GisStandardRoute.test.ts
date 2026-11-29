@@ -478,6 +478,29 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     expect(sent('gisStandard.inspect')[3].payload).toEqual({ stationFolder: '' })
   })
 
+  it('checks again in the new language after a language switch, but not when the strings first arrive', async () => {
+    const { target, flush } = await mountRoute('template', true)
+
+    emitEvent('localization.changed', { language: 'english', strings: { 'GisStandard.Title': 'GIS standard' } })
+    await flush()
+    expect(sent('gisStandard.inspect')).toHaveLength(1)
+
+    emitEvent('localization.changed', { language: 'japanese', strings: { 'GisStandard.Title': 'GIS標準' } })
+    await flush()
+    expect(sent('gisStandard.inspect')).toHaveLength(2)
+    expect(sent('gisStandard.inspect')[1].payload).toEqual({ stationFolder: '' })
+
+    const japanese = sampleInspect('template', true)
+    japanese.readiness.groups[0].title = '共有パラメータと標準'
+    reply(sent('gisStandard.inspect')[1], japanese)
+    await flush()
+    expect(target.textContent).toContain('共有パラメータと標準')
+
+    emitEvent('localization.changed', { language: 'japanese', strings: { 'GisStandard.Title': 'GIS標準' } })
+    await flush()
+    expect(sent('gisStandard.inspect')).toHaveLength(2)
+  })
+
   it('discards stale inspection response from an earlier document after document.changed', async () => {
     const { flushSync, mount, unmount } = await import('svelte')
     const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')

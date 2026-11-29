@@ -193,7 +193,7 @@
         <p class="mt-2 text-small text-warning-text">{$t('Send.OtherFile', 'The last send of this model came from another file, as after Save As. Check that this file should become the newest version, then Send.')}</p>
       {/if}
       {#if sendState && !sendState.profileName}
-        <p class="mt-2 text-small text-warning-text">{$t('Send.NoProfile', 'This model has no floor plan export profile yet. Save one on GeoPackage Export first.')}</p>
+        <p class="mt-2 text-small text-warning-text">{$t('Send.NoProfile', 'This model has no floor plan export profile yet. Save one on GeoPackage export first.')}</p>
       {/if}
     </Card>
 

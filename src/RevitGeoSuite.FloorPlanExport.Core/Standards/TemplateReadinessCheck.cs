@@ -322,12 +322,16 @@ public sealed class ReadinessCheckItem
         ReadinessCheckStatus status,
         string detail,
         ReadinessActionKind action = ReadinessActionKind.None,
-        IEnumerable<long>? elementIds = null)
+        IEnumerable<long>? elementIds = null,
+        string? titleJa = null,
+        string? detailJa = null)
     {
         Id = id ?? throw new ArgumentNullException(nameof(id));
         Title = title ?? throw new ArgumentNullException(nameof(title));
         Status = status;
         Detail = detail ?? string.Empty;
+        TitleJa = string.IsNullOrEmpty(titleJa) ? Title : titleJa!;
+        DetailJa = string.IsNullOrEmpty(detailJa) ? Detail : detailJa!;
         Action = action;
         ElementIds = (elementIds ?? Array.Empty<long>()).ToList();
         RuleId = RuleCatalog.TryLookupByLegacyItemId(id, out RuleCatalogEntry rule)
@@ -350,6 +354,12 @@ public sealed class ReadinessCheckItem
 
     public string Detail { get; }
 
+    /// <summary>Japanese title, or <see cref="Title"/> when the check has no Japanese text.</summary>
+    public string TitleJa { get; }
+
+    /// <summary>Japanese detail, or <see cref="Detail"/> when the check has no Japanese text.</summary>
+    public string DetailJa { get; }
+
     public ReadinessActionKind Action { get; }
 
     public IReadOnlyList<long> ElementIds { get; }
@@ -357,10 +367,11 @@ public sealed class ReadinessCheckItem
 
 public sealed class ReadinessCheckGroup
 {
-    public ReadinessCheckGroup(string id, string title, IReadOnlyList<ReadinessCheckItem> items)
+    public ReadinessCheckGroup(string id, string title, IReadOnlyList<ReadinessCheckItem> items, string? titleJa = null)
     {
         Id = id ?? throw new ArgumentNullException(nameof(id));
         Title = title ?? throw new ArgumentNullException(nameof(title));
+        TitleJa = string.IsNullOrEmpty(titleJa) ? Title : titleJa!;
         Items = items ?? throw new ArgumentNullException(nameof(items));
         PassCount = items.Count(item => item.Status == ReadinessCheckStatus.Pass);
         WarnCount = items.Count(item => item.Status == ReadinessCheckStatus.Warn);
@@ -378,6 +389,9 @@ public sealed class ReadinessCheckGroup
     public string Id { get; }
 
     public string Title { get; }
+
+    /// <summary>Japanese title, or <see cref="Title"/> when the group has no Japanese text.</summary>
+    public string TitleJa { get; }
 
     public IReadOnlyList<ReadinessCheckItem> Items { get; }
 
@@ -948,8 +962,10 @@ public static class ProjectReadinessEvaluator
                         FederationChecker.ItemLinkAndRoleHygiene,
                         "Federation checks could not run",
                         ReadinessCheckStatus.Warn,
-                        $"The federation checks (KZ-FED-001..009) could not read this model and its links ({snapshot.FederationUnavailableReason}). Only the basic CRS, ModelId and level checks ran."),
-                }));
+                        $"The federation checks (KZ-FED-001..009) could not read this model and its links ({snapshot.FederationUnavailableReason}). Only the basic CRS, ModelId and level checks ran.",
+                        titleJa: "フェデレーションチェックを実行できません",
+                        detailJa: $"フェデレーションチェック（KZ-FED-001..009）でこのモデルとリンクを読み取れませんでした（{snapshot.FederationUnavailableReason}）。CRS、ModelId、レベルの基本チェックだけを実行しました。"),
+                }, FederationTitleJa));
         }
 
         return new ProjectReadinessReport(
@@ -961,6 +977,10 @@ public static class ProjectReadinessEvaluator
             canFixFloorTypes: canFixFloorTypes,
             federationReport: federationReport);
     }
+
+    private const string FederationTitleJa = "複数建物のフェデレーションチェック";
+    private const string TemplateHygieneTitleJa = "テンプレートに識別情報がないこと";
+    private const string ProjectSetupTitleJa = "プロジェクトのジオリファレンス、Model ID、レベル";
 
     public static bool IsJapanPlaneRectangularEpsg(int? epsgCode) =>
         epsgCode.HasValue
@@ -979,7 +999,9 @@ public static class ProjectReadinessEvaluator
                 "Kanizu GIS standard version",
                 ReadinessCheckStatus.Fail,
                 $"gis_standard_version is not stamped. Run Prepare Template or Set up model to apply v{standard.Version}.",
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                titleJa: "Kanizu GIS 標準バージョン",
+                detailJa: $"gis_standard_version が記録されていません。「テンプレートを準備」か「モデルの設定」を実行して v{standard.Version} を適用してください。"));
         }
         else if (!int.TryParse(versionText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
         {
@@ -988,7 +1010,9 @@ public static class ProjectReadinessEvaluator
                 "Kanizu GIS standard version",
                 ReadinessCheckStatus.Fail,
                 $"gis_standard_version '{versionText}' is not a valid version number.",
-                ReadinessActionKind.SetupModel));
+                ReadinessActionKind.SetupModel,
+                titleJa: "Kanizu GIS 標準バージョン",
+                detailJa: $"gis_standard_version '{versionText}' は有効なバージョン番号ではありません。"));
         }
         else if (parsed < GisStandard.OldestSupportedVersion)
         {
@@ -997,7 +1021,9 @@ public static class ProjectReadinessEvaluator
                 "Kanizu GIS standard version",
                 ReadinessCheckStatus.Fail,
                 $"Model is on standard v{parsed}, below oldest supported v{GisStandard.OldestSupportedVersion}. Run Set up model.",
-                ReadinessActionKind.SetupModel));
+                ReadinessActionKind.SetupModel,
+                titleJa: "Kanizu GIS 標準バージョン",
+                detailJa: $"モデルは標準 v{parsed} で、対応する最も古い v{GisStandard.OldestSupportedVersion} より前です。「モデルの設定」を実行してください。"));
         }
         else if (parsed < standard.Version)
         {
@@ -1006,7 +1032,9 @@ public static class ProjectReadinessEvaluator
                 "Kanizu GIS standard version",
                 ReadinessCheckStatus.Warn,
                 $"Model is on standard v{parsed}; v{standard.Version} is available. Run Set up model.",
-                ReadinessActionKind.SetupModel));
+                ReadinessActionKind.SetupModel,
+                titleJa: "Kanizu GIS 標準バージョン",
+                detailJa: $"モデルは標準 v{parsed} です。v{standard.Version} を適用できます。「モデルの設定」を実行してください。"));
         }
         else if (parsed > standard.Version)
         {
@@ -1014,7 +1042,9 @@ public static class ProjectReadinessEvaluator
                 "standard-version",
                 "Kanizu GIS standard version",
                 ReadinessCheckStatus.Warn,
-                $"Model is on standard v{parsed}, newer than this Kanizu Revit (v{standard.Version})."));
+                $"Model is on standard v{parsed}, newer than this Kanizu Revit (v{standard.Version}).",
+                titleJa: "Kanizu GIS 標準バージョン",
+                detailJa: $"モデルは標準 v{parsed} で、この Kanizu Revit（v{standard.Version}）より新しいバージョンです。"));
         }
         else
         {
@@ -1022,7 +1052,9 @@ public static class ProjectReadinessEvaluator
                 "standard-version",
                 "Kanizu GIS standard version",
                 ReadinessCheckStatus.Pass,
-                $"Stamped at current Kanizu GIS standard v{standard.Version}."));
+                $"Stamped at current Kanizu GIS standard v{standard.Version}.",
+                titleJa: "Kanizu GIS 標準バージョン",
+                detailJa: $"現在の Kanizu GIS 標準 v{standard.Version} が記録されています。"));
         }
 
         List<string> missingParams = new();
@@ -1065,33 +1097,41 @@ public static class ProjectReadinessEvaluator
         if (wrongGuidGisParams.Count > 0 || wrongBindingParams.Count > 0)
         {
             List<string> parts = new();
+            List<string> partsJa = new();
             if (wrongGuidGisParams.Count > 0)
             {
                 parts.Add($"non-standard GUID on {string.Join(", ", wrongGuidGisParams)}");
+                partsJa.Add($"{string.Join("、", wrongGuidGisParams)} の GUID が標準と異なります");
             }
 
             if (wrongBindingParams.Count > 0)
             {
                 parts.Add($"wrong type/instance binding on {string.Join(", ", wrongBindingParams)}");
+                partsJa.Add($"{string.Join("、", wrongBindingParams)} のタイプ／インスタンスのバインドが違います");
             }
 
             items.Add(new ReadinessCheckItem(
                 "shared-parameters",
                 $"Shared parameters ({standard.Parameters.Count} frozen GUIDs)",
                 ReadinessCheckStatus.Fail,
-                $"Parameter conflict: {string.Join("; ", parts)}. Remove conflicting definitions and run Set up model."));
+                $"Parameter conflict: {string.Join("; ", parts)}. Remove conflicting definitions and run Set up model.",
+                titleJa: $"共有パラメータ（固定 GUID {standard.Parameters.Count} 個）",
+                detailJa: $"パラメータが競合しています。{string.Join("。", partsJa)}。競合する定義を削除して「モデルの設定」を実行してください。"));
         }
         else if (missingParams.Count > 0 || missingCategoryParams.Count > 0)
         {
             List<string> parts = new();
+            List<string> partsJa = new();
             if (missingParams.Count > 0)
             {
                 parts.Add($"{missingParams.Count} missing ({DescribeList(missingParams)})");
+                partsJa.Add($"共有パラメータが {missingParams.Count} 個ありません（{DescribeListJa(missingParams)}）");
             }
 
             if (missingCategoryParams.Count > 0)
             {
                 parts.Add($"{missingCategoryParams.Count} missing categories ({DescribeList(missingCategoryParams)})");
+                partsJa.Add($"{missingCategoryParams.Count} 個のパラメータでカテゴリが足りません（{DescribeListJa(missingCategoryParams)}）");
             }
 
             items.Add(new ReadinessCheckItem(
@@ -1099,7 +1139,9 @@ public static class ProjectReadinessEvaluator
                 $"Shared parameters ({standard.Parameters.Count} frozen GUIDs)",
                 ReadinessCheckStatus.Fail,
                 $"{string.Join("; ", parts)}. Run Prepare Template or Set up model.",
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                titleJa: $"共有パラメータ（固定 GUID {standard.Parameters.Count} 個）",
+                detailJa: $"{string.Join("。", partsJa)}。「テンプレートを準備」か「モデルの設定」を実行してください。"));
         }
         else if (legacyGuidParams.Count > 0)
         {
@@ -1107,7 +1149,9 @@ public static class ProjectReadinessEvaluator
                 "shared-parameters",
                 $"Shared parameters ({standard.Parameters.Count} frozen GUIDs)",
                 ReadinessCheckStatus.Warn,
-                $"All {standard.Parameters.Count} parameters are bound, but {string.Join(", ", legacyGuidParams)} keep legacy GUIDs from an older setup."));
+                $"All {standard.Parameters.Count} parameters are bound, but {string.Join(", ", legacyGuidParams)} keep legacy GUIDs from an older setup.",
+                titleJa: $"共有パラメータ（固定 GUID {standard.Parameters.Count} 個）",
+                detailJa: $"{standard.Parameters.Count} 個のパラメータはすべてバインドされていますが、{string.Join("、", legacyGuidParams)} は以前の設定の古い GUID のままです。"));
         }
         else
         {
@@ -1115,10 +1159,12 @@ public static class ProjectReadinessEvaluator
                 "shared-parameters",
                 $"Shared parameters ({standard.Parameters.Count} frozen GUIDs)",
                 ReadinessCheckStatus.Pass,
-                $"All {standard.Parameters.Count} shared parameters match the shipped GUIDs, bindings, and categories."));
+                $"All {standard.Parameters.Count} shared parameters match the shipped GUIDs, bindings, and categories.",
+                titleJa: $"共有パラメータ（固定 GUID {standard.Parameters.Count} 個）",
+                detailJa: $"{standard.Parameters.Count} 個の共有パラメータがすべて標準の GUID、バインド、カテゴリと一致しています。"));
         }
 
-        return new ReadinessCheckGroup("parameters", "Shared parameters & standard", items);
+        return new ReadinessCheckGroup("parameters", "Shared parameters & standard", items, "共有パラメータと標準");
     }
 
     private static ReadinessCheckGroup EvaluateFloorsAndMaterialsGroup(
@@ -1150,7 +1196,9 @@ public static class ProjectReadinessEvaluator
                 $"GIS materials ({standard.Materials.Count} theme colors)",
                 ReadinessCheckStatus.Fail,
                 $"{missingMaterials} GIS_* material(s) missing" + (driftedMaterials > 0 ? $" and {driftedMaterials} with drifted color." : "."),
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                titleJa: $"GIS マテリアル（テーマ色 {standard.Materials.Count} 色）",
+                detailJa: $"GIS_* マテリアルが {missingMaterials} 個ありません" + (driftedMaterials > 0 ? $"。{driftedMaterials} 個は色がテーマ色と異なります。" : "。")));
         }
         else if (driftedMaterials > 0)
         {
@@ -1159,7 +1207,9 @@ public static class ProjectReadinessEvaluator
                 $"GIS materials ({standard.Materials.Count} theme colors)",
                 ReadinessCheckStatus.Warn,
                 $"{driftedMaterials} GIS_* material(s) differ from the Kanizu theme color.",
-                ReadinessActionKind.SetupModel));
+                ReadinessActionKind.SetupModel,
+                titleJa: $"GIS マテリアル（テーマ色 {standard.Materials.Count} 色）",
+                detailJa: $"{driftedMaterials} 個の GIS_* マテリアルの色が Kanizu のテーマ色と異なります。"));
         }
         else
         {
@@ -1167,7 +1217,9 @@ public static class ProjectReadinessEvaluator
                 "gis-materials",
                 $"GIS materials ({standard.Materials.Count} theme colors)",
                 ReadinessCheckStatus.Pass,
-                $"All {standard.Materials.Count} GIS_* materials match the Kanizu theme colors."));
+                $"All {standard.Materials.Count} GIS_* materials match the Kanizu theme colors.",
+                titleJa: $"GIS マテリアル（テーマ色 {standard.Materials.Count} 色）",
+                detailJa: $"{standard.Materials.Count} 個の GIS_* マテリアルがすべて Kanizu のテーマ色と一致しています。"));
         }
 
         List<string> missingFloorTypes = new();
@@ -1193,7 +1245,9 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Fail,
                 $"{missingFloorTypes.Count} standard floor type(s) missing ({DescribeList(missingFloorTypes)})" +
                 (driftedFloorTypes.Count > 0 ? $"; {driftedFloorTypes.Count} differ from standard." : "."),
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count}）",
+                detailJa: $"標準の床タイプが {missingFloorTypes.Count} 個ありません（{DescribeListJa(missingFloorTypes)}）" + (driftedFloorTypes.Count > 0 ? $"。{driftedFloorTypes.Count} 個は標準と異なります。" : "。")));
         }
         else if (driftedFloorTypes.Count > 0)
         {
@@ -1202,7 +1256,9 @@ public static class ProjectReadinessEvaluator
                 $"Standard floor types ({standard.FloorTypes.Count})",
                 ReadinessCheckStatus.Fail,
                 $"{driftedFloorTypes.Count} standard floor type(s) differ from standard gis_category/gis_restriction/material ({DescribeList(driftedFloorTypes)}).",
-                ReadinessActionKind.SetupModel));
+                ReadinessActionKind.SetupModel,
+                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count}）",
+                detailJa: $"{driftedFloorTypes.Count} 個の標準の床タイプが gis_category、gis_restriction、マテリアルの標準と異なります（{DescribeListJa(driftedFloorTypes)}）。"));
         }
         else
         {
@@ -1210,7 +1266,9 @@ public static class ProjectReadinessEvaluator
                 "standard-floor-types",
                 $"Standard floor types ({standard.FloorTypes.Count})",
                 ReadinessCheckStatus.Pass,
-                $"All {standard.FloorTypes.Count} standard floor types are present and match their category, restriction, and material."));
+                $"All {standard.FloorTypes.Count} standard floor types are present and match their category, restriction, and material.",
+                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count}）",
+                detailJa: $"{standard.FloorTypes.Count} 個の標準の床タイプがすべてあり、カテゴリ、制限、マテリアルが一致しています。"));
         }
 
         List<FloorTypeInfo> untypedInUse = snapshot.FloorTypes
@@ -1224,7 +1282,9 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Warn,
                 $"{untypedInUse.Count} in-use floor type(s) need gis_category ({DescribeList(untypedInUse.Select(t => t.Name).ToList())}).",
                 proposals.Count > 0 ? ReadinessActionKind.FixFloorTypes : ReadinessActionKind.None,
-                untypedInUse.SelectMany(type => type.FloorIds)));
+                untypedInUse.SelectMany(type => type.FloorIds),
+                titleJa: "使用中の床タイプのカテゴリ",
+                detailJa: $"使用中の床タイプ {untypedInUse.Count} 個に gis_category が必要です（{DescribeListJa(untypedInUse.Select(t => t.Name).ToList())}）。"));
         }
         else
         {
@@ -1232,10 +1292,12 @@ public static class ProjectReadinessEvaluator
                 "untyped-floor-types",
                 "In-use floor type categories",
                 ReadinessCheckStatus.Pass,
-                "All in-use floor types have a valid gis_category (or no floors placed yet)."));
+                "All in-use floor types have a valid gis_category (or no floors placed yet).",
+                titleJa: "使用中の床タイプのカテゴリ",
+                detailJa: "使用中の床タイプはすべて有効な gis_category を持っています（または床がまだ配置されていません）。"));
         }
 
-        return new ReadinessCheckGroup("floors-materials", "Floor types & GIS materials", items);
+        return new ReadinessCheckGroup("floors-materials", "Floor types & GIS materials", items, "床タイプと GIS マテリアル");
     }
 
     private static ReadinessCheckGroup EvaluateFamiliesGroup(
@@ -1262,7 +1324,9 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Fail,
                 $"{circulationFails.Count} family type(s) have invalid or mismatched gis_kind / gis_fixture_type: {DescribeList(circulationFails.Select(f => f.FamilyName).ToList())}.",
                 ReadinessActionKind.None,
-                circulationFails.SelectMany(f => f.ElementIds)));
+                circulationFails.SelectMany(f => f.ElementIds),
+                titleJa: "縦動線ファミリ（families.json）",
+                detailJa: $"{circulationFails.Count} 個のファミリタイプの gis_kind / gis_fixture_type が無効か一致しません：{DescribeListJa(circulationFails.Select(f => f.FamilyName).ToList())}。"));
         }
         else if (circulationWarns.Count > 0)
         {
@@ -1272,18 +1336,25 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Warn,
                 $"{circulationWarns.Count} family type(s) need gis_kind or families.json review: {DescribeList(circulationWarns.Select(f => f.FamilyName).ToList())}.",
                 ReadinessActionKind.None,
-                circulationWarns.SelectMany(f => f.ElementIds)));
+                circulationWarns.SelectMany(f => f.ElementIds),
+                titleJa: "縦動線ファミリ（families.json）",
+                detailJa: $"{circulationWarns.Count} 個のファミリタイプで gis_kind または families.json の確認が必要です：{DescribeListJa(circulationWarns.Select(f => f.FamilyName).ToList())}。"));
         }
         else
         {
             string detail = circulation.Count == 0
                 ? "No non-conforming circulation families loaded (checked against elevator, escalator, moving_walkway, ticket_gate)."
                 : $"{circulation.Count} loaded circulation family type(s) conform to standards/families.json.";
+            string detailJa = circulation.Count == 0
+                ? "標準に合わない縦動線ファミリは読み込まれていません（elevator、escalator、moving_walkway、ticket_gate と照合）。"
+                : $"読み込まれた縦動線ファミリタイプ {circulation.Count} 個が standards/families.json に合っています。";
             items.Add(new ReadinessCheckItem(
                 "circulation-families",
                 "Circulation families (families.json)",
                 ReadinessCheckStatus.Pass,
-                detail));
+                detail,
+                titleJa: "縦動線ファミリ（families.json）",
+                detailJa: detailJa));
         }
 
         List<FamilyValidationItem> doors = validated
@@ -1307,7 +1378,9 @@ public static class ProjectReadinessEvaluator
                 "Door opening parameters (gis_door / gis_access_con)",
                 ReadinessCheckStatus.Fail,
                 "gis_door and/or gis_access_con are not bound to Doors. Run Prepare Template or Set up model.",
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                titleJa: "ドアの開口パラメータ（gis_door / gis_access_con）",
+                detailJa: "gis_door または gis_access_con がドアにバインドされていません。「テンプレートを準備」か「モデルの設定」を実行してください。"));
         }
         else if (openingFails.Count > 0)
         {
@@ -1317,18 +1390,25 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Fail,
                 $"{openingFails.Count} loaded opening family type(s) failed opening parameter validation: {DescribeList(openingFails.Select(d => d.FamilyName).ToList())}.",
                 ReadinessActionKind.None,
-                openingFails.SelectMany(d => d.ElementIds)));
+                openingFails.SelectMany(d => d.ElementIds),
+                titleJa: "ドアの開口パラメータ（gis_door / gis_access_con）",
+                detailJa: $"読み込まれた開口ファミリタイプ {openingFails.Count} 個が開口パラメータの検証に通りませんでした：{DescribeListJa(openingFails.Select(d => d.FamilyName).ToList())}。"));
         }
         else
         {
             string detail = doors.Count == 0
                 ? "gis_door and gis_access_con are bound to Doors (no door families loaded yet)."
                 : $"All {doors.Count} loaded door family type(s) expose gis_door and gis_access_con.";
+            string detailJa = doors.Count == 0
+                ? "gis_door と gis_access_con はドアにバインドされています（ドアファミリはまだ読み込まれていません）。"
+                : $"読み込まれたドアファミリタイプ {doors.Count} 個すべてに gis_door と gis_access_con があります。";
             items.Add(new ReadinessCheckItem(
                 "door-families",
                 "Door opening parameters (gis_door / gis_access_con)",
                 ReadinessCheckStatus.Pass,
-                detail));
+                detail,
+                titleJa: "ドアの開口パラメータ（gis_door / gis_access_con）",
+                detailJa: detailJa));
         }
 
         if (mode == ReadinessMode.Project)
@@ -1376,11 +1456,16 @@ public static class ProjectReadinessEvaluator
                         ? $"All {placedDoors.Count} placed door type(s) carry valid closed-domain opening values."
                         : $"{invalidOpenings.Count} placed opening type(s) have missing or out-of-domain gis_door / gis_access_con / gis_opening_category values: "
                             + DescribeList(invalidOpenings.Select(opening => $"{opening.FamilyName} / {opening.TypeName}").ToList()) + ".",
-                    elementIds: invalidOpenings.SelectMany(opening => opening.InstanceIds)));
+                    elementIds: invalidOpenings.SelectMany(opening => opening.InstanceIds),
+                    titleJa: "ドアの gis_door の値",
+                    detailJa: passed
+                        ? $"配置されたドアタイプ {placedDoors.Count} 個すべてに定義域内の開口値があります。"
+                        : $"配置された開口タイプ {invalidOpenings.Count} 個で gis_door / gis_access_con / gis_opening_category の値がないか定義域外です："
+                            + DescribeListJa(invalidOpenings.Select(opening => $"{opening.FamilyName} / {opening.TypeName}").ToList()) + "。"));
             }
         }
 
-        return new ReadinessCheckGroup("families", "Families & .rfa standard", items);
+        return new ReadinessCheckGroup("families", "Families & .rfa standard", items, "ファミリと .rfa の標準");
     }
 
     private static ReadinessCheckGroup EvaluateTemplateHygieneGroup(ReadinessCheckSnapshot snapshot, ReadinessMode mode)
@@ -1396,26 +1481,33 @@ public static class ProjectReadinessEvaluator
                         "template-identity",
                         "No baked-in project identity",
                         ReadinessCheckStatus.NotApplicable,
-                        "Not applicable in Project mode — identities belong on a per-project .rvt."),
+                        "Not applicable in Project mode — identities belong on a per-project .rvt.",
+                        titleJa: "プロジェクトの識別情報が埋め込まれていないこと",
+                        detailJa: "プロジェクトモードでは対象外です。識別情報はプロジェクトごとの .rvt に入れます。"),
                     new ReadinessCheckItem(
                         "template-element-ids",
                         "No baked-in element or level identity",
                         ReadinessCheckStatus.NotApplicable,
-                        "Not applicable in Project mode — elements and levels carry per-project ids."),
-                });
+                        "Not applicable in Project mode — elements and levels carry per-project ids.",
+                        titleJa: "要素とレベルの識別情報が埋め込まれていないこと",
+                        detailJa: "プロジェクトモードでは対象外です。要素とレベルはプロジェクトごとの ID を持ちます。"),
+                }, TemplateHygieneTitleJa);
         }
 
         List<ReadinessCheckItem> items = new();
 
         List<string> identityProblems = new();
+        List<string> identityProblemsJa = new();
         if (!string.IsNullOrWhiteSpace(snapshot.HostModelId))
         {
             identityProblems.Add("GeoProjectInfo.ModelId is baked into the template");
+            identityProblemsJa.Add("GeoProjectInfo.ModelId がテンプレートに埋め込まれています");
         }
 
         if (!string.IsNullOrWhiteSpace(snapshot.HostStationFolder))
         {
             identityProblems.Add("GisStationFolder is baked into the template");
+            identityProblemsJa.Add("GisStationFolder がテンプレートに埋め込まれています");
         }
 
         if (identityProblems.Count > 0)
@@ -1424,7 +1516,9 @@ public static class ProjectReadinessEvaluator
                 "template-identity",
                 "No baked-in project identity",
                 ReadinessCheckStatus.Fail,
-                string.Join("; ", identityProblems) + ". Clear GeoProjectInfo on the .rte before shipping it as a template."));
+                string.Join("; ", identityProblems) + ". Clear GeoProjectInfo on the .rte before shipping it as a template.",
+                titleJa: "プロジェクトの識別情報が埋め込まれていないこと",
+                detailJa: string.Join("。", identityProblemsJa) + "。テンプレートとして配る前に .rte の GeoProjectInfo を消去してください。"));
         }
         else
         {
@@ -1432,7 +1526,9 @@ public static class ProjectReadinessEvaluator
                 "template-identity",
                 "No baked-in project identity",
                 ReadinessCheckStatus.Pass,
-                "Template has no baked-in GeoProjectInfo.ModelId or GisStationFolder."));
+                "Template has no baked-in GeoProjectInfo.ModelId or GisStationFolder.",
+                titleJa: "プロジェクトの識別情報が埋め込まれていないこと",
+                detailJa: "テンプレートに GeoProjectInfo.ModelId と GisStationFolder は埋め込まれていません。"));
         }
 
         int levelBaked = Math.Max(0, snapshot.LevelsWithBakedInIdCount);
@@ -1440,14 +1536,17 @@ public static class ProjectReadinessEvaluator
         if (levelBaked > 0 || elementBaked > 0)
         {
             List<string> parts = new();
+            List<string> partsJa = new();
             if (levelBaked > 0)
             {
                 parts.Add($"{levelBaked} level(s) carry a non-empty level_id");
+                partsJa.Add($"{levelBaked} 個のレベルに level_id が入っています");
             }
 
             if (elementBaked > 0)
             {
                 parts.Add($"{elementBaked} placed element(s) carry baked-in id or gis_key");
+                partsJa.Add($"配置された要素 {elementBaked} 個に id か gis_key が埋め込まれています");
             }
 
             List<long> ids = new();
@@ -1460,7 +1559,9 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Fail,
                 string.Join("; ", parts) + ". Clear per-project ids from the .rte before shipping it as a template.",
                 ReadinessActionKind.None,
-                ids));
+                ids,
+                titleJa: "要素とレベルの識別情報が埋め込まれていないこと",
+                detailJa: string.Join("。", partsJa) + "。テンプレートとして配る前に .rte からプロジェクトごとの ID を消去してください。"));
         }
         else
         {
@@ -1468,10 +1569,12 @@ public static class ProjectReadinessEvaluator
                 "template-element-ids",
                 "No baked-in element or level identity",
                 ReadinessCheckStatus.Pass,
-                "No level_id, element id, or gis_key values are baked into the template."));
+                "No level_id, element id, or gis_key values are baked into the template.",
+                titleJa: "要素とレベルの識別情報が埋め込まれていないこと",
+                detailJa: "テンプレートに level_id、要素の id、gis_key の値は埋め込まれていません。"));
         }
 
-        return new ReadinessCheckGroup("template-hygiene", "Template zero-identity hygiene", items);
+        return new ReadinessCheckGroup("template-hygiene", "Template zero-identity hygiene", items, TemplateHygieneTitleJa);
     }
 
     private static ReadinessCheckGroup EvaluateTemplateViewsGroup(TemplatePreparationPlan templatePlan, ReadinessCheckSnapshot snapshot)
@@ -1493,19 +1596,24 @@ public static class ProjectReadinessEvaluator
                         definition.Name,
                         ReadinessCheckStatus.Fail,
                         $"Existing schedule '{definition.Name}' targets {actual}, expected {expected}. Rename or delete it, then run Prepare Template.",
-                        ReadinessActionKind.None));
+                        ReadinessActionKind.None,
+                        detailJa: $"既存の集計表 '{definition.Name}' の対象は {actual} ですが、{expected} である必要があります。名前を変えるか削除してから「テンプレートを準備」を実行してください。"));
                 }
                 else
                 {
                     string detail = step.CreateSchedule
                         ? $"QA schedule '{definition.Name}' is missing. Run Prepare Template to create it with {string.Join(", ", definition.RequiredFields)}."
                         : $"QA schedule '{definition.Name}' is missing required field(s): {string.Join(", ", step.MissingFields)}. Run Prepare Template to update it.";
+                    string detailJa = step.CreateSchedule
+                        ? $"QA 集計表 '{definition.Name}' がありません。「テンプレートを準備」を実行すると {string.Join(", ", definition.RequiredFields)} 付きで作成します。"
+                        : $"QA 集計表 '{definition.Name}' に必須フィールドがありません：{string.Join(", ", step.MissingFields)}。「テンプレートを準備」を実行して更新してください。";
                     items.Add(new ReadinessCheckItem(
                         definition.Id,
                         definition.Name,
                         ReadinessCheckStatus.Fail,
                         detail,
-                        ReadinessActionKind.PrepareTemplate));
+                        ReadinessActionKind.PrepareTemplate,
+                        detailJa: detailJa));
                 }
             }
             else
@@ -1514,7 +1622,8 @@ public static class ProjectReadinessEvaluator
                     definition.Id,
                     definition.Name,
                     ReadinessCheckStatus.Pass,
-                    $"Present with required QA fields ({string.Join(", ", definition.RequiredFields)})."));
+                    $"Present with required QA fields ({string.Join(", ", definition.RequiredFields)}).",
+                    detailJa: $"あります。必須の QA フィールド（{string.Join(", ", definition.RequiredFields)}）も揃っています。"));
             }
         }
 
@@ -1525,7 +1634,8 @@ public static class ProjectReadinessEvaluator
                 TemplateStandardDefinitions.ExportPlanViewTemplateName,
                 ReadinessCheckStatus.Fail,
                 $"View template '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' is missing. Run Prepare Template to create it.",
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' がありません。「テンプレートを準備」を実行して作成してください。"));
         }
         else if (templatePlan.RepairExportPlanTemplate)
         {
@@ -1534,7 +1644,8 @@ public static class ProjectReadinessEvaluator
                 TemplateStandardDefinitions.ExportPlanViewTemplateName,
                 ReadinessCheckStatus.Warn,
                 $"View template '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' needs settings repair: {string.Join("; ", templatePlan.ExportPlanTemplateIssues)}.",
-                ReadinessActionKind.PrepareTemplate));
+                ReadinessActionKind.PrepareTemplate,
+                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' の設定を直す必要があります：{string.Join("; ", templatePlan.ExportPlanTemplateIssues)}。"));
         }
         else
         {
@@ -1542,7 +1653,8 @@ public static class ProjectReadinessEvaluator
                 "view-template-export-plan",
                 TemplateStandardDefinitions.ExportPlanViewTemplateName,
                 ReadinessCheckStatus.Pass,
-                $"View template '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' is present and configured for GIS export."));
+                $"View template '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' is present and configured for GIS export.",
+                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' があり、GIS 書き出し用に設定されています。"));
         }
 
         List<string> hideFilters = (snapshot.ExportViewHideFilterNames ?? Array.Empty<string>())
@@ -1558,7 +1670,9 @@ public static class ProjectReadinessEvaluator
                 "view-template-hide-filter",
                 "Export view hide-filter guard",
                 ReadinessCheckStatus.Fail,
-                $"{hideFilters.Count} hide filter(s) attached to the GIS Export template or a GIS_* plan view would silently drop elements from the export: {DescribeList(hideFilters)}. Remove them before export."));
+                $"{hideFilters.Count} hide filter(s) attached to the GIS Export template or a GIS_* plan view would silently drop elements from the export: {DescribeList(hideFilters)}. Remove them before export.",
+                titleJa: "書き出しビューの非表示フィルター",
+                detailJa: $"GIS Export テンプレートか GIS_* 平面図に付いた非表示フィルター {hideFilters.Count} 個が、書き出しから要素を知らせずに落とします：{DescribeListJa(hideFilters)}。書き出す前に外してください。"));
         }
         else
         {
@@ -1566,10 +1680,12 @@ public static class ProjectReadinessEvaluator
                 "view-template-hide-filter",
                 "Export view hide-filter guard",
                 ReadinessCheckStatus.Pass,
-                "No parameter hide-filter is attached to the GIS Export template or GIS_* plan views."));
+                "No parameter hide-filter is attached to the GIS Export template or GIS_* plan views.",
+                titleJa: "書き出しビューの非表示フィルター",
+                detailJa: "GIS Export テンプレートと GIS_* 平面図に非表示のパラメータフィルターは付いていません。"));
         }
 
-        return new ReadinessCheckGroup("template-views", "QA schedules & export view template", items);
+        return new ReadinessCheckGroup("template-views", "QA schedules & export view template", items, "QA 集計表と書き出しビューテンプレート");
     }
 
     private static bool IsReservedShowcaseFilter(string name) =>
@@ -1589,7 +1705,7 @@ public static class ProjectReadinessEvaluator
         return new ReadinessCheckGroup(
             "showcase-isolation",
             "Showcase isolation & export-loop guards",
-            new[] { federationGuard, elementGuard });
+            new[] { federationGuard, elementGuard }, "ショーケースの分離と書き出しループの防止");
     }
 
     private static ReadinessCheckGroup EvaluateFederationGroup(FederationCheckReport federationReport)
@@ -1604,7 +1720,7 @@ public static class ProjectReadinessEvaluator
                 federationReport.GetRule(FederationChecker.RuleStationFolderFederation).ToReadinessCheckItem(),
                 federationReport.GetRule(FederationChecker.RuleNoDoublePublishing).ToReadinessCheckItem(),
                 federationReport.GetRule(FederationChecker.RuleLinkAndRoleHygiene).ToReadinessCheckItem(),
-            });
+            }, FederationTitleJa);
     }
 
     private static ReadinessCheckGroup EvaluateProjectOnlyGroup(
@@ -1623,18 +1739,24 @@ public static class ProjectReadinessEvaluator
                         "project-crs",
                         "Japan Plane Rectangular CRS (EPSG:6669–6687)",
                         ReadinessCheckStatus.NotApplicable,
-                        "Not required in Template mode — configure per station project."),
+                        "Not required in Template mode — configure per station project.",
+                        titleJa: "平面直角座標系（EPSG:6669–6687）",
+                        detailJa: "テンプレートモードでは不要です。駅プロジェクトごとに設定します。"),
                     new ReadinessCheckItem(
                         "model-ids",
                         "Host & linked model stable ModelId",
                         ReadinessCheckStatus.NotApplicable,
-                        "Not required in Template mode — each project gets its own ModelId."),
+                        "Not required in Template mode — each project gets its own ModelId.",
+                        titleJa: "ホストとリンクモデルの固定 ModelId",
+                        detailJa: "テンプレートモードでは不要です。ModelId はプロジェクトごとに付きます。"),
                     new ReadinessCheckItem(
                         "level-metadata",
                         "Level ordinal & short_name completeness",
                         ReadinessCheckStatus.NotApplicable,
-                        "Not required in Template mode — assign on project levels."),
-                });
+                        "Not required in Template mode — assign on project levels.",
+                        titleJa: "レベルの ordinal と short_name",
+                        detailJa: "テンプレートモードでは不要です。プロジェクトのレベルで設定します。"),
+                }, ProjectSetupTitleJa);
         }
 
         if (federationReport != null)
@@ -1647,7 +1769,7 @@ public static class ProjectReadinessEvaluator
                     federationReport.GetRule(FederationChecker.RuleCrsAndPose).ToReadinessCheckItem(),
                     federationReport.GetRule(FederationChecker.RuleUniqueModelId).ToReadinessCheckItem(),
                     federationReport.GetRule(FederationChecker.RuleUniqueLevelId).ToReadinessCheckItem(),
-                });
+                }, ProjectSetupTitleJa);
         }
 
         List<ReadinessCheckItem> items = new();
@@ -1657,11 +1779,16 @@ public static class ProjectReadinessEvaluator
             string current = snapshot.ProjectCrsEpsgCode.HasValue
                 ? $"Current EPSG:{snapshot.ProjectCrsEpsgCode.Value} is outside Japan Plane Rectangular CRS (EPSG:6669–6687)."
                 : "No georeference CRS configured yet.";
+            string currentJa = snapshot.ProjectCrsEpsgCode.HasValue
+                ? $"現在の EPSG:{snapshot.ProjectCrsEpsgCode.Value} は平面直角座標系（EPSG:6669–6687）の範囲外です。"
+                : "ジオリファレンスの CRS がまだ設定されていません。";
             items.Add(new ReadinessCheckItem(
                 "project-crs",
                 "Japan Plane Rectangular CRS (EPSG:6669–6687)",
                 ReadinessCheckStatus.Fail,
-                $"{current} Run Georeference Setup and verify coordinates."));
+                $"{current} Run Georeference Setup and verify coordinates.",
+                titleJa: "平面直角座標系（EPSG:6669–6687）",
+                detailJa: $"{currentJa}「ジオリファレンス」で設定し、座標を確認してください。"));
         }
         else if (!snapshot.IsGeoreferenceVerified)
         {
@@ -1672,7 +1799,9 @@ public static class ProjectReadinessEvaluator
                 "project-crs",
                 "Japan Plane Rectangular CRS (EPSG:6669–6687)",
                 ReadinessCheckStatus.Warn,
-                $"{name} is configured, but georeference confidence is not yet Verified."));
+                $"{name} is configured, but georeference confidence is not yet Verified.",
+                titleJa: "平面直角座標系（EPSG:6669–6687）",
+                detailJa: $"{name} が設定されていますが、ジオリファレンスはまだ確認済みではありません。"));
         }
         else
         {
@@ -1683,7 +1812,9 @@ public static class ProjectReadinessEvaluator
                 "project-crs",
                 "Japan Plane Rectangular CRS (EPSG:6669–6687)",
                 ReadinessCheckStatus.Pass,
-                $"Verified on {name}."));
+                $"Verified on {name}.",
+                titleJa: "平面直角座標系（EPSG:6669–6687）",
+                detailJa: $"{name} で確認済みです。"));
         }
 
         bool hasHostModelId = !string.IsNullOrWhiteSpace(snapshot.HostModelId);
@@ -1698,21 +1829,26 @@ public static class ProjectReadinessEvaluator
         if (!hasHostModelId || loadedMissingId.Count > 0)
         {
             List<string> problems = new();
+            List<string> problemsJa = new();
             if (!hasHostModelId)
             {
                 problems.Add("host model has no stable ModelId");
+                problemsJa.Add("ホストモデルに固定 ModelId がありません");
             }
 
             if (loadedMissingId.Count > 0)
             {
                 problems.Add($"{loadedMissingId.Count} loaded link(s) lack a ModelId ({DescribeList(loadedMissingId.Select(l => l.Name).ToList())})");
+                problemsJa.Add($"読み込まれたリンク {loadedMissingId.Count} 個に ModelId がありません（{DescribeListJa(loadedMissingId.Select(l => l.Name).ToList())}）");
             }
 
             items.Add(new ReadinessCheckItem(
                 "model-ids",
                 "Host & linked model stable ModelId",
                 ReadinessCheckStatus.Fail,
-                $"{string.Join("; ", problems)}."));
+                $"{string.Join("; ", problems)}.",
+                titleJa: "ホストとリンクモデルの固定 ModelId",
+                detailJa: string.Join("。", problemsJa) + "。"));
         }
         else if (unloadedLinks.Count > 0)
         {
@@ -1720,7 +1856,9 @@ public static class ProjectReadinessEvaluator
                 "model-ids",
                 "Host & linked model stable ModelId",
                 ReadinessCheckStatus.Warn,
-                $"Host ModelId is set, but {unloadedLinks.Count} link(s) are unloaded and could not be checked ({DescribeList(unloadedLinks.Select(l => l.Name).ToList())})."));
+                $"Host ModelId is set, but {unloadedLinks.Count} link(s) are unloaded and could not be checked ({DescribeList(unloadedLinks.Select(l => l.Name).ToList())}).",
+                titleJa: "ホストとリンクモデルの固定 ModelId",
+                detailJa: $"ホストの ModelId は設定済みですが、リンク {unloadedLinks.Count} 個が読み込まれていないため確認できませんでした（{DescribeListJa(unloadedLinks.Select(l => l.Name).ToList())}）。"));
         }
         else
         {
@@ -1728,11 +1866,16 @@ public static class ProjectReadinessEvaluator
             string detail = loadedCount == 0
                 ? $"Host ModelId is present ({snapshot.HostModelId}); no linked models."
                 : $"Host ModelId and all {loadedCount} loaded link(s) have stable ModelIds.";
+            string detailJa = loadedCount == 0
+                ? $"ホストの ModelId があります（{snapshot.HostModelId}）。リンクモデルはありません。"
+                : $"ホストの ModelId と、読み込まれたリンク {loadedCount} 個すべてに固定 ModelId があります。";
             items.Add(new ReadinessCheckItem(
                 "model-ids",
                 "Host & linked model stable ModelId",
                 ReadinessCheckStatus.Pass,
-                detail));
+                detail,
+                titleJa: "ホストとリンクモデルの固定 ModelId",
+                detailJa: detailJa));
         }
 
         IReadOnlyList<LevelInfo> levels = snapshot.Levels ?? Array.Empty<LevelInfo>();
@@ -1762,27 +1905,33 @@ public static class ProjectReadinessEvaluator
                 "level-metadata",
                 "Level ordinal & short_name completeness",
                 ReadinessCheckStatus.Fail,
-                "Model has no levels."));
+                "Model has no levels.",
+                titleJa: "レベルの ordinal と short_name",
+                detailJa: "モデルにレベルがありません。"));
         }
         else if (duplicateOrdinals.Count > 0 || duplicateShortNames.Count > 0 || missingMetadata.Count > 0)
         {
             List<string> problems = new();
+            List<string> problemsJa = new();
             List<long> problemIds = new();
             if (duplicateOrdinals.Count > 0)
             {
                 problems.Add($"duplicate ordinal(s): {string.Join(", ", duplicateOrdinals.Select(g => $"{g.Key} ({string.Join("/", g.Select(l => l.Name))})"))}");
+                problemsJa.Add($"ordinal が重複しています：{string.Join("、", duplicateOrdinals.Select(g => $"{g.Key}（{string.Join("/", g.Select(l => l.Name))}）"))}");
                 problemIds.AddRange(duplicateOrdinals.SelectMany(g => g.Select(l => l.ElementId)));
             }
 
             if (duplicateShortNames.Count > 0)
             {
                 problems.Add($"duplicate short_name(s): {string.Join(", ", duplicateShortNames.Select(g => $"{g.Key} ({string.Join("/", g.Select(l => l.Name))})"))}");
+                problemsJa.Add($"short_name が重複しています：{string.Join("、", duplicateShortNames.Select(g => $"{g.Key}（{string.Join("/", g.Select(l => l.Name))}）"))}");
                 problemIds.AddRange(duplicateShortNames.SelectMany(g => g.Select(l => l.ElementId)));
             }
 
             if (missingMetadata.Count > 0)
             {
                 problems.Add($"{missingMetadata.Count} level(s) missing ordinal or short_name ({DescribeList(missingMetadata.Select(l => l.Name).ToList())})");
+                problemsJa.Add($"{missingMetadata.Count} 個のレベルに ordinal か short_name がありません（{DescribeListJa(missingMetadata.Select(l => l.Name).ToList())}）");
                 problemIds.AddRange(missingMetadata.Select(l => l.ElementId));
             }
 
@@ -1792,7 +1941,9 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Fail,
                 string.Join("; ", problems) + ".",
                 ReadinessActionKind.None,
-                problemIds.Distinct()));
+                problemIds.Distinct(),
+                titleJa: "レベルの ordinal と short_name",
+                detailJa: string.Join("。", problemsJa) + "。"));
         }
         else
         {
@@ -1800,10 +1951,12 @@ public static class ProjectReadinessEvaluator
                 "level-metadata",
                 "Level ordinal & short_name completeness",
                 ReadinessCheckStatus.Pass,
-                $"All {checkedLevels.Count} level(s) have unique ordinals and short_name values."));
+                $"All {checkedLevels.Count} level(s) have unique ordinals and short_name values.",
+                titleJa: "レベルの ordinal と short_name",
+                detailJa: $"{checkedLevels.Count} 個のレベルすべてで ordinal と short_name が一意です。"));
         }
 
-        return new ReadinessCheckGroup("project-setup", "Project georeferencing, Model IDs & levels", items);
+        return new ReadinessCheckGroup("project-setup", "Project georeferencing, Model IDs & levels", items, ProjectSetupTitleJa);
     }
 
     private static string DescribeList(IReadOnlyList<string> names)
@@ -1811,5 +1964,12 @@ public static class ProjectReadinessEvaluator
         const int maxShown = 4;
         string shown = string.Join(", ", names.Take(maxShown));
         return names.Count > maxShown ? $"{shown} and {names.Count - maxShown} more" : shown;
+    }
+
+    private static string DescribeListJa(IReadOnlyList<string> names)
+    {
+        const int maxShown = 4;
+        string shown = string.Join("、", names.Take(maxShown));
+        return names.Count > maxShown ? $"{shown} ほか {names.Count - maxShown} 件" : shown;
     }
 }

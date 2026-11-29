@@ -24,7 +24,7 @@
   // Current values come from the project as read on the Review step; new values from this wizard.
   const rows = $derived([
     {
-      label: $t('VisualDiff.Crs', 'Coordinate Reference System'),
+      label: $t('VisualDiff.Crs', 'Coordinate reference system'),
       current: currentState?.storedCrsEpsgCode ? `EPSG:${currentState.storedCrsEpsgCode}` : hasStoredCrs ? $t('Georef.Wizard.Configured', 'Configured') : '—',
       next: selectedCrs || '—'
     },
@@ -72,10 +72,10 @@
 
   <div class="flex flex-col gap-2">
     <Button variant="primary" size="lg" class="w-full" onclick={() => (currentStep = 'apply')}>
-      {$t('Georef.Wizard.ApplyChanges', 'Apply Changes')}
+      {$t('Georef.Wizard.ApplyChanges', 'Apply changes')}
     </Button>
     <Button class="w-full" icon="arrow-left" onclick={() => (currentStep = basePointSource === 'manual' ? 'area' : 'grids')}>
-      {basePointSource === 'manual' ? $t('Georef.Wizard.BackToCoordinates', 'Back to Coordinates') : $t('Georef.Wizard.BackToGrids', 'Back to Grids')}
+      {basePointSource === 'manual' ? $t('Georef.Wizard.BackToCoordinates', 'Back to coordinates') : $t('Georef.Wizard.BackToGrids', 'Back to grids')}
     </Button>
   </div>
 </div>

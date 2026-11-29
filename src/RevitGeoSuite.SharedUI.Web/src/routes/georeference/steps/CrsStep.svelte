@@ -17,7 +17,7 @@
 
 <div class="flex flex-col gap-3">
   <Field
-    label={$t('Crs.Title', 'Coordinate Reference System')}
+    label={$t('Crs.Title', 'Coordinate reference system')}
     id="crs-select"
     hint={$t('Georef.Wizard.CrsOriginHint', 'The Survey Point is placed automatically at this CRS origin (projected 0,0). No clicking required.')}
   >

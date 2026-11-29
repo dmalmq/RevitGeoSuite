@@ -290,13 +290,15 @@ public static class TemplateStandardPlanner
             exportPlanTemplateIssues: templateIssues);
     }
 
-    public static IReadOnlyList<string> Describe(TemplatePreparationPlan plan)
+    /// <summary>One line per change Prepare Template would make, in Japanese when <paramref name="japanese"/> is set.</summary>
+    public static IReadOnlyList<string> Describe(TemplatePreparationPlan plan, bool japanese = false)
     {
         if (plan is null)
         {
             throw new ArgumentNullException(nameof(plan));
         }
 
+        string view = TemplateStandardDefinitions.ExportPlanViewTemplateName;
         List<string> lines = new();
         foreach (QaSchedulePlanStep step in plan.Schedules)
         {
@@ -305,23 +307,31 @@ public static class TemplateStandardPlanner
                 continue;
             }
 
+            string name = step.Definition.Name;
             if (step.CreateSchedule)
             {
-                lines.Add($"Create QA schedule {step.Definition.Name} ({string.Join(", ", step.Definition.RequiredFields)})");
+                string fields = string.Join(", ", step.Definition.RequiredFields);
+                lines.Add(japanese
+                    ? $"QA 集計表 {name} を作成（{fields}）"
+                    : $"Create QA schedule {name} ({fields})");
             }
             else
             {
-                lines.Add($"Update QA schedule {step.Definition.Name}: add {string.Join(", ", step.MissingFields)}");
+                string fields = string.Join(", ", step.MissingFields);
+                lines.Add(japanese
+                    ? $"QA 集計表 {name} に {fields} を追加"
+                    : $"Update QA schedule {name}: add {fields}");
             }
         }
 
         if (plan.CreateExportPlanTemplate)
         {
-            lines.Add($"Create view template {TemplateStandardDefinitions.ExportPlanViewTemplateName}");
+            lines.Add(japanese ? $"ビューテンプレート {view} を作成" : $"Create view template {view}");
         }
         else if (plan.RepairExportPlanTemplate)
         {
-            lines.Add($"Update view template {TemplateStandardDefinitions.ExportPlanViewTemplateName}: {string.Join("; ", plan.ExportPlanTemplateIssues)}");
+            string issues = string.Join("; ", plan.ExportPlanTemplateIssues);
+            lines.Add(japanese ? $"ビューテンプレート {view} を修正：{issues}" : $"Update view template {view}: {issues}");
         }
 
         return lines;

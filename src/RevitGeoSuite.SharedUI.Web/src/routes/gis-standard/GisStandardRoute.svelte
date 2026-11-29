@@ -14,7 +14,7 @@
     GisStandardApplyResponse,
     GisStandardInspectResponse
   } from '$lib/bridge/contracts.generated'
-  import { t } from '$lib/i18n'
+  import { i18n, t } from '$lib/i18n'
   import { Banner, Button, Card, Checkbox, Chip, Segmented, SummaryStrip, Table, type Tone } from '$lib/kit'
   import { ToolSheet, format, refreshReadiness } from '$lib/shell'
   import { allFloorsHint, initiallyTicked, proposalKey, toggled } from '$lib/gisStandard/fixSelection'
@@ -74,6 +74,17 @@
       validatingRfa = false
       void inspect(null)
     })
+  })
+
+  // The add-in writes the checklist in its current language, so a language switch asks again.
+  // The first language to arrive is the one the add-in already answered in.
+  let inspectedLanguage: string | null = null
+  $effect(() => {
+    const { language, strings } = $i18n
+    if (Object.keys(strings).length === 0 || language === inspectedLanguage) return
+    const switched = inspectedLanguage !== null
+    inspectedLanguage = language
+    if (switched) void inspect()
   })
 
   async function inspect(modeOverride?: 'template' | 'project' | null) {

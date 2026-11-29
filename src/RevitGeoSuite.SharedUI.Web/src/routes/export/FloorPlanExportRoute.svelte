@@ -855,7 +855,7 @@
       title={flowSteps[stepIndex]?.label ?? ''}
       step={stepIndex + 1}
       of={flowSteps.length}
-      promise={step === 'preview' && previewView ? `${$t('Exporter.Title', 'GeoPackage Export')} · ${previewView.viewName}` : $t('Exporter.Promise', 'Export Revit plan views as GeoPackage or Shapefile layers.')}
+      promise={step === 'preview' && previewView ? `${$t('Exporter.Title', 'GeoPackage export')} · ${previewView.viewName}` : $t('Exporter.Promise', 'Export Revit plan views as GeoPackage or Shapefile layers.')}
       problems={previewProblems}
     >
       {#snippet actions()}

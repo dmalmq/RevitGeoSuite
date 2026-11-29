@@ -595,4 +595,144 @@ public sealed class TemplateReadinessCheckTests
         Assert.Contains("instance", results[1].Detail);
         Assert.Contains("instance", results[2].Detail);
     }
+
+    public static TheoryData<string> JapaneseScenarios() => new()
+    {
+        "clean template",
+        "clean template checked as a project",
+        "clean project",
+        "broken template",
+        "broken project",
+        "drifted project",
+        "project whose federation checks could not run",
+    };
+
+    [Theory]
+    [MemberData(nameof(JapaneseScenarios))]
+    public void EveryReadinessGroupAndCheckReadsInJapanese(string scenario)
+    {
+        (ReadinessCheckSnapshot snapshot, ReadinessMode mode) = JapaneseScenario(scenario);
+
+        ProjectReadinessReport report = ProjectReadinessEvaluator.Evaluate(snapshot, mode);
+
+        // QA schedules and the GIS Export view template keep their Revit names as titles.
+        HashSet<string> namedInRevit = new(TemplateStandardDefinitions.QaSchedules.Select(s => s.Id), StringComparer.Ordinal)
+        {
+            "view-template-export-plan",
+        };
+        Assert.All(report.Groups, group =>
+        {
+            Assert.True(HasJapanese(group.TitleJa), $"group {group.Id}: {group.TitleJa}");
+            Assert.All(group.Items, item =>
+            {
+                Assert.True(namedInRevit.Contains(item.Id) || HasJapanese(item.TitleJa), $"{item.Id} title: {item.TitleJa}");
+                Assert.True(HasJapanese(item.DetailJa), $"{item.Id} ({item.Status}): {item.DetailJa}");
+            });
+        });
+    }
+
+    [Fact]
+    public void PrepareTemplateLinesReadInJapanese()
+    {
+        ReadinessCheckSnapshot snapshot = CleanTemplateSnapshot();
+        snapshot.Schedules = new[]
+        {
+            new QaScheduleInfo(400, TemplateStandardDefinitions.FloorsScheduleName, new[] { GisSharedParameters.GisCategory }, "OST_Floors"),
+        };
+        snapshot.ViewTemplateNames = Array.Empty<string>();
+
+        TemplatePreparationPlan plan = ProjectReadinessEvaluator.Evaluate(snapshot, ReadinessMode.Template).TemplatePlan;
+
+        Assert.Equal(
+            new[]
+            {
+                "QA 集計表 Kanizu GIS - Floors に gis_restriction, category を追加",
+                "QA 集計表 Kanizu GIS - Circulation を作成（gis_kind, gis_direction, gis_levels_served）",
+                "QA 集計表 Kanizu GIS - Doors を作成（gis_door, gis_access_con）",
+                "ビューテンプレート GIS Export を作成",
+            },
+            TemplateStandardPlanner.Describe(plan, japanese: true));
+        Assert.Equal(
+            "Create view template GIS Export",
+            TemplateStandardPlanner.Describe(plan).Last());
+    }
+
+    private static bool HasJapanese(string text) =>
+        text.Any(c => (c >= '\u3040' && c <= '\u30FF') || (c >= '\u4E00' && c <= '\u9FFF'));
+
+    private static (ReadinessCheckSnapshot Snapshot, ReadinessMode Mode) JapaneseScenario(string scenario)
+    {
+        switch (scenario)
+        {
+            case "clean template":
+                return (CleanTemplateSnapshot(), ReadinessMode.Template);
+            case "clean template checked as a project":
+                return (CleanTemplateSnapshot(), ReadinessMode.Project);
+            case "clean project":
+                return (CleanProjectSnapshot(), ReadinessMode.Project);
+            case "broken template":
+            {
+                ReadinessCheckSnapshot snapshot = CleanTemplateSnapshot();
+                snapshot.StandardVersionText = string.Empty;
+                snapshot.BoundParameters = snapshot.BoundParameters.Skip(2).ToList();
+                snapshot.Materials = snapshot.Materials.Skip(1).ToList();
+                snapshot.FloorTypes = snapshot.FloorTypes.Skip(1).ToList();
+                snapshot.Schedules = Array.Empty<QaScheduleInfo>();
+                snapshot.ViewTemplateNames = Array.Empty<string>();
+                snapshot.HostModelId = "baked-in";
+                snapshot.HostStationFolder = @"D:\Stations\Tokyo";
+                snapshot.LevelsWithBakedInIdCount = 2;
+                snapshot.ElementsWithBakedInIdCount = 5;
+                snapshot.ExportViewHideFilterNames = new[] { "Hide shafts" };
+                return (snapshot, ReadinessMode.Template);
+            }
+
+            case "broken project":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.StandardVersionText = "1";
+                snapshot.ProjectCrsEpsgCode = 4326;
+                snapshot.HostModelId = string.Empty;
+                snapshot.LinkedModels = new[]
+                {
+                    new LinkedModelReadinessInfo("SouthAnnex.rvt", isLoaded: true, modelId: ""),
+                    new LinkedModelReadinessInfo("Platform.rvt", isLoaded: false),
+                };
+                snapshot.Levels = new[]
+                {
+                    new LevelInfo(501, "1F North", ordinal: 0, shortName: "1F", hasFloors: true),
+                    new LevelInfo(502, "1F South", ordinal: 0, shortName: "1f", hasFloors: true),
+                    new LevelInfo(503, "2F", ordinal: null, shortName: "", hasFloors: true),
+                };
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "drifted project":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.StandardVersionText = "99";
+                BoundParameterInfo first = snapshot.BoundParameters[0];
+                snapshot.BoundParameters = snapshot.BoundParameters
+                    .Select(p => p == first
+                        ? new BoundParameterInfo(p.Name, Guid.NewGuid(), p.Binding, p.Categories)
+                        : p)
+                    .ToList();
+                snapshot.Materials = snapshot.Materials.Select(m => new MaterialInfo(m.ElementId, m.Name, "#000000")).ToList();
+                snapshot.ProjectCrsEpsgCode = 6669;
+                snapshot.IsGeoreferenceVerified = false;
+                snapshot.LinkedModels = new[] { new LinkedModelReadinessInfo("Platform.rvt", isLoaded: false) };
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "project whose federation checks could not run":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.FederationUnavailableReason = "link document closed";
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
+        }
+    }
 }

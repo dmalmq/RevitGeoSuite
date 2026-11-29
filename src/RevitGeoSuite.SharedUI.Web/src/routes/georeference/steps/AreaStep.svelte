@@ -43,7 +43,7 @@
 
   <Segmented
     fill
-    label={$t('Georef.Wizard.Step.Area', 'Select Area')}
+    label={$t('Georef.Wizard.Step.Area', 'Select area')}
     value={inputMode}
     onchange={(mode) => setInputMode(mode)}
     options={[
@@ -77,7 +77,7 @@
       />
     {/if}
     <Button variant="primary" size="lg" class="w-full" onclick={resolveManualBasePoint}>
-      {$t('Georef.Wizard.UseExactCoordinates', 'Use Exact Coordinates')}
+      {$t('Georef.Wizard.UseExactCoordinates', 'Use exact coordinates')}
     </Button>
   {:else}
     <Field label={$t('Georef.Wizard.AreaSearch.Label', 'Location')} id="area-search">
@@ -103,7 +103,7 @@
       </div>
     {:else if areaSearchCatalog.length === 0}
       <Button class="w-full" icon="download" onclick={() => void loadAreaSearchCatalog()}>
-        {$t('Georef.Wizard.AreaSearch.LoadCatalog', 'Load Searchable Locations')}
+        {$t('Georef.Wizard.AreaSearch.LoadCatalog', 'Load searchable locations')}
       </Button>
     {:else if areaSearchText.trim().length === 0}
       <p class="text-small text-muted-foreground">{$t('Georef.Wizard.AreaSearch.Empty', 'Enter a city, ward, prefecture, or code.')}</p>
@@ -149,7 +149,7 @@
         onclick={loadGridsFromSearch}
         disabled={!selectedAreaSearchLocation || areaSearchLocationLoading}
       >
-        {$t('Georef.Wizard.LoadGrids', 'Load Grids')}
+        {$t('Georef.Wizard.LoadGrids', 'Load grids')}
       </Button>
     {/if}
   {/if}

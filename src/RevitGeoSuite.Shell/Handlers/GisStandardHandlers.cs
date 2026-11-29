@@ -9,6 +9,7 @@ using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.GisTools;
+using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Shell.Standards;
@@ -330,11 +331,11 @@ internal static class GisStandardWork
         CanPrepareTemplate = report.CanPrepareTemplate,
         CanSetupModel = report.CanSetupModel,
         CanFixFloorTypes = report.CanFixFloorTypes,
-        PrepareTemplateLines = TemplateStandardPlanner.Describe(report.TemplatePlan).ToArray(),
+        PrepareTemplateLines = TemplateStandardPlanner.Describe(report.TemplatePlan, Japanese).ToArray(),
         Groups = report.Groups.Select(group => new GisReadinessGroup
         {
             Id = group.Id,
-            Title = group.Title,
+            Title = Japanese ? group.TitleJa : group.Title,
             Status = StatusToken(group.Status),
             PassCount = group.PassCount,
             WarnCount = group.WarnCount,
@@ -343,14 +344,16 @@ internal static class GisStandardWork
             Items = group.Items.Select(item => new GisReadinessItem
             {
                 Id = item.Id,
-                Title = item.Title,
+                Title = Japanese ? item.TitleJa : item.Title,
                 Status = StatusToken(item.Status),
-                Detail = item.Detail,
+                Detail = Japanese ? item.DetailJa : item.Detail,
                 Action = ActionToken(item.Action),
                 ElementIds = item.ElementIds.ToArray(),
             }).ToArray(),
         }).ToArray(),
     };
+
+    private static bool Japanese => UiLocalizer.Instance.IsJapanese;
 
     public static void RequireProject(Document document)
     {

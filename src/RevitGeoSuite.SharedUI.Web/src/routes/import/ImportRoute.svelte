@@ -1203,7 +1203,7 @@
 {#if step === 'source'}
   <!-- Home: one row per source on the sheet; the map appears once there is something to show. -->
   <section class="flex h-full min-h-0 flex-col">
-    <StepBar title={$t('Import.Sidebar.Title', 'Import PLATEAU')} promise={$t('Import.SourceIntro', 'Select a source to begin importing context data into your Revit project.')} />
+    <StepBar title={$t('Import.Sidebar.Title', 'Import data')} promise={$t('Import.SourceIntro', 'Select a source to begin importing context data into your Revit project.')} />
     <div class="min-h-0 flex-1 overflow-auto px-5 pb-5">
       <SourceChooser {selectSource} />
     </div>

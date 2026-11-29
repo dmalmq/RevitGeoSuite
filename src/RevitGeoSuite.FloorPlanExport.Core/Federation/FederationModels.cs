@@ -659,7 +659,7 @@ public sealed class FederationRuleResult
     public IReadOnlyList<long> ElementIds { get; }
 
     public ReadinessCheckItem ToReadinessCheckItem() =>
-        new(ItemId, Title, Status, SummaryEn, ReadinessActionKind.None, ElementIds);
+        new(ItemId, Title, Status, SummaryEn, ReadinessActionKind.None, ElementIds, TitleJa, SummaryJa);
 
     public HandoverRuleRow ToHandoverRuleRow()
     {

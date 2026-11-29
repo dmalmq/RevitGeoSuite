@@ -53,6 +53,6 @@
   </div>
 
   <Button variant="primary" size="lg" iconAfter="arrow-right" onclick={goToPreview} disabled={selectedGrids.size === 0 || !basePoint}>
-    {$t('Georef.Wizard.ContinueToPreview', 'Continue to Preview')}
+    {$t('Georef.Wizard.ContinueToPreview', 'Continue to preview')}
   </Button>
 </div>
