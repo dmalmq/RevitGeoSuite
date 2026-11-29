@@ -5,7 +5,7 @@
   Both preview first, plan again in Revit when applied, and run in one transaction each.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { on, request } from '$lib/bridge/rpc'
   import type {
     GisAuditFindingItem,
@@ -76,18 +76,20 @@
     })
   })
 
-  // The add-in writes the checklist in its current language, so a language switch asks again.
-  // The first language to arrive is the one the add-in already answered in.
+  // The add-in writes the readiness checklist in its current language, so a language switch asks
+  // again and keeps the floor type fixes the person ticked. The first language to arrive is the one
+  // the add-in already answered in. The rest of the page's add-in text (audit findings, proposals,
+  // apply logs, .rfa results) is English in both languages, so it is not asked for again.
   let inspectedLanguage: string | null = null
   $effect(() => {
     const { language, strings } = $i18n
     if (Object.keys(strings).length === 0 || language === inspectedLanguage) return
     const switched = inspectedLanguage !== null
     inspectedLanguage = language
-    if (switched) void inspect()
+    if (switched) untrack(() => void inspect(undefined, { keepTicked: true }))
   })
 
-  async function inspect(modeOverride?: 'template' | 'project' | null) {
+  async function inspect(modeOverride?: 'template' | 'project' | null, { keepTicked = false } = {}) {
     const gen = ++inspectGeneration
     const explicitMode = modeOverride !== undefined ? modeOverride : selectedMode
     loading = true
@@ -99,7 +101,9 @@
       )
       if (gen !== inspectGeneration) return
       model = next
-      ticked = initiallyTicked(next.proposals)
+      ticked = keepTicked
+        ? new Set(next.proposals.map(proposalKey).filter((key) => ticked.has(key)))
+        : initiallyTicked(next.proposals)
     } catch (err: any) {
       if (gen !== inspectGeneration) return
       error = err.message || $t('GisStandard.Error.Read', 'Could not read the model.')

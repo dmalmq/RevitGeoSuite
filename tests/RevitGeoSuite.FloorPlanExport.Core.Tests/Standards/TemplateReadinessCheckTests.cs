@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
+using RevitGeoSuite.FloorPlanExport.Core.Federation;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using Xunit;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Standards;
@@ -605,6 +608,17 @@ public sealed class TemplateReadinessCheckTests
         "broken project",
         "drifted project",
         "project whose federation checks could not run",
+        "template whose schedules and export view need repair",
+        "template with parameter conflicts and odd families",
+        "template whose door parameters are not bound",
+        "template below the oldest standard",
+        "project with placed doors",
+        "project with bad placed doors and no links",
+        "project with no levels",
+        "multi-building project",
+        "multi-building project with a link on another CRS",
+        "showcase model with a showcase link and showcase elements",
+        "project with an unknown model role",
     };
 
     [Theory]
@@ -622,14 +636,26 @@ public sealed class TemplateReadinessCheckTests
         };
         Assert.All(report.Groups, group =>
         {
-            Assert.True(HasJapanese(group.TitleJa), $"group {group.Id}: {group.TitleJa}");
+            AssertJapanese($"group {group.Id}", group.Title, group.TitleJa);
             Assert.All(group.Items, item =>
             {
-                Assert.True(namedInRevit.Contains(item.Id) || HasJapanese(item.TitleJa), $"{item.Id} title: {item.TitleJa}");
-                Assert.True(HasJapanese(item.DetailJa), $"{item.Id} ({item.Status}): {item.DetailJa}");
+                if (!namedInRevit.Contains(item.Id))
+                {
+                    AssertJapanese($"{item.Id} title", item.Title, item.TitleJa);
+                }
+
+                AssertJapanese($"{item.Id} ({item.Status}) detail", item.Detail, item.DetailJa);
             });
         });
+        Assert.All(TemplateStandardPlanner.Describe(report.TemplatePlan, japanese: true), line => AssertJapanese("Prepare Template line", string.Empty, line));
     }
+
+    [Theory]
+    [InlineData(ExportTemplateIssues.CoarseDetailLevel, "詳細レベルを「簡略」にする")]
+    [InlineData("show Floors, Doors; hide line style Thin Lines", "Floors、Doors を表示する、線種 Thin Lines を非表示にする")]
+    [InlineData("rename the template", "rename the template")]
+    public void ExportTemplateIssuesReadInJapanese(string issue, string japanese) =>
+        Assert.Equal(japanese, ExportTemplateIssues.ToJapanese(issue));
 
     [Fact]
     public void PrepareTemplateLinesReadInJapanese()
@@ -646,9 +672,9 @@ public sealed class TemplateReadinessCheckTests
         Assert.Equal(
             new[]
             {
-                "QA 集計表 Kanizu GIS - Floors に gis_restriction, category を追加",
-                "QA 集計表 Kanizu GIS - Circulation を作成（gis_kind, gis_direction, gis_levels_served）",
-                "QA 集計表 Kanizu GIS - Doors を作成（gis_door, gis_access_con）",
+                "QA 集計表 Kanizu GIS - Floors に gis_restriction、category を追加",
+                "QA 集計表 Kanizu GIS - Circulation を作成（gis_kind、gis_direction、gis_levels_served）",
+                "QA 集計表 Kanizu GIS - Doors を作成（gis_door、gis_access_con）",
                 "ビューテンプレート GIS Export を作成",
             },
             TemplateStandardPlanner.Describe(plan, japanese: true));
@@ -659,6 +685,20 @@ public sealed class TemplateReadinessCheckTests
 
     private static bool HasJapanese(string text) =>
         text.Any(c => (c >= '\u3040' && c <= '\u30FF') || (c >= '\u4E00' && c <= '\u9FFF'));
+
+    // Names and values the text quotes: 'name', 「button」, (list), （list）, and what follows a full-width colon.
+    private static readonly Regex QuotedData = new("'[^']*'|「[^」]*」|\\([^)]*\\)|（[^）]*）|：.*$");
+
+    // Three plain English words in a row, once quoted data is set aside, is an English sentence left in.
+    private static readonly Regex EnglishRun = new(@"\b[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){2,}");
+
+    private static void AssertJapanese(string where, string english, string japanese)
+    {
+        Assert.True(HasJapanese(japanese), $"{where} has no Japanese: {japanese}");
+        Assert.True(japanese != english, $"{where} is the English text: {japanese}");
+        Match run = EnglishRun.Match(QuotedData.Replace(japanese, " "));
+        Assert.False(run.Success, $"{where} has English words '{run.Value}': {japanese}");
+    }
 
     private static (ReadinessCheckSnapshot Snapshot, ReadinessMode Mode) JapaneseScenario(string scenario)
     {
@@ -731,8 +771,196 @@ public sealed class TemplateReadinessCheckTests
                 return (snapshot, ReadinessMode.Project);
             }
 
+            case "template whose schedules and export view need repair":
+            {
+                ReadinessCheckSnapshot snapshot = CleanTemplateSnapshot();
+                QaScheduleDefinition wrongCategory = TemplateStandardDefinitions.QaSchedules[0];
+                QaScheduleDefinition missingFields = TemplateStandardDefinitions.QaSchedules[1];
+                snapshot.Schedules = new[]
+                {
+                    new QaScheduleInfo(400, wrongCategory.Name, wrongCategory.RequiredFields, "OST_Walls"),
+                    new QaScheduleInfo(401, missingFields.Name, missingFields.RequiredFields.Take(1).ToList(), missingFields.CategoryName),
+                };
+                snapshot.ExportPlanTemplateIssues = new[]
+                {
+                    ExportTemplateIssues.HideImportCategories,
+                    ExportTemplateIssues.CoarseDetailLevel,
+                    ExportTemplateIssues.CoordinationDiscipline,
+                    ExportTemplateIssues.ViewRange,
+                    ExportTemplateIssues.ClearUnderlay,
+                    ExportTemplateIssues.ShowCompletePhaseFilter,
+                    "show Floors, Doors; hide line style Thin Lines",
+                };
+                return (snapshot, ReadinessMode.Template);
+            }
+
+            case "template with parameter conflicts and odd families":
+            {
+                ReadinessCheckSnapshot snapshot = CleanTemplateSnapshot();
+                snapshot.StandardVersionText = "v3";
+                snapshot.BoundParameters = snapshot.BoundParameters
+                    .Select(p => p.Name switch
+                    {
+                        GisSharedParameters.GisCategory => new BoundParameterInfo(p.Name, Guid.NewGuid(), p.Binding, p.Categories),
+                        GisSharedParameters.GisRestriction => new BoundParameterInfo(p.Name, p.Guid, p.Binding == GisParameterBinding.Type ? GisParameterBinding.Instance : GisParameterBinding.Type, p.Categories),
+                        _ => p,
+                    })
+                    .ToList();
+                snapshot.FloorTypes = snapshot.FloorTypes
+                    .Select((t, idx) => idx == 0 ? new FloorTypeInfo(t.ElementId, t.Name, "other", t.GisRestriction, t.Material) : t)
+                    .Append(new FloorTypeInfo(299, "Custom concourse floor", floorIds: new long[] { 9001 }))
+                    .ToList();
+                snapshot.LoadedFamilies = new[]
+                {
+                    new LoadedFamilyCheckInfo(301, "j EV", "EV_1500", "OST_MechanicalEquipment", gisKind: "teleporter", hasGisKindParameter: true),
+                    new LoadedFamilyCheckInfo(304, "StationDoor", "Sliding_1800", "OST_Doors", gisDoor: "portal", gisAccessCon: "none", hasGisDoorParameter: true, hasGisAccessConParameter: true),
+                };
+                return (snapshot, ReadinessMode.Template);
+            }
+
+            case "template whose door parameters are not bound":
+            {
+                ReadinessCheckSnapshot snapshot = CleanTemplateSnapshot();
+                snapshot.BoundParameters = snapshot.BoundParameters
+                    .Select(p => p.Name == GisSharedParameters.GisDoor ? new BoundParameterInfo(p.Name, p.Guid, p.Binding, Array.Empty<string>()) : p)
+                    .ToList();
+                snapshot.LoadedFamilies = new[]
+                {
+                    new LoadedFamilyCheckInfo(305, "Custom lift", "L1", "OST_MechanicalEquipment", gisKind: "elevator", hasGisKindParameter: true),
+                };
+                return (snapshot, ReadinessMode.Template);
+            }
+
+            case "template below the oldest standard":
+            {
+                ReadinessCheckSnapshot snapshot = CleanTemplateSnapshot();
+                snapshot.StandardVersionText = (GisStandard.OldestSupportedVersion - 1).ToString();
+                snapshot.BoundParameters = snapshot.BoundParameters.Take(3).ToList();
+                return (snapshot, ReadinessMode.Template);
+            }
+
+            case "project with placed doors":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.LoadedFamilies = new[]
+                {
+                    new LoadedFamilyCheckInfo(304, "StationDoor", "Sliding_1800", "OST_Doors", gisDoor: "sliding", gisAccessCon: "none", hasGisDoorParameter: true, hasGisAccessConParameter: true, instanceIds: new long[] { 7001 }),
+                };
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "project with bad placed doors and no links":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.LinkedModels = Array.Empty<LinkedModelReadinessInfo>();
+                snapshot.LoadedFamilies = new[]
+                {
+                    new LoadedFamilyCheckInfo(304, "StationDoor", "Sliding_1800", "OST_Doors", gisDoor: "sliding", gisAccessCon: "none", hasGisDoorParameter: true, hasGisAccessConParameter: true, instanceIds: new long[] { 7001 }),
+                    new LoadedFamilyCheckInfo(306, "StaffDoor", "Swing_900", "OST_Doors", gisAccessCon: "sometimes", instanceIds: new long[] { 7002 }),
+                };
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "project with no levels":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.Levels = Array.Empty<LevelInfo>();
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "multi-building project":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.HostModelRole = ShowcaseExportGuard.AuthoringModelRole;
+                snapshot.Federation = HubFederation(snapshot, BuildLink("EastWing.rvt", "east-002"));
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "multi-building project with a link on another CRS":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.HostModelRole = ShowcaseExportGuard.AuthoringModelRole;
+                snapshot.Federation = HubFederation(
+                    snapshot,
+                    BuildLink("EastWing.rvt", "east-002", crsEpsg: 6678, levelOffsetMeters: 0.3),
+                    BuildLink("EastWing_Copy.rvt", snapshot.HostModelId, linkElementId: 702));
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "showcase model with a showcase link and showcase elements":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.HostModelRole = ShowcaseExportGuard.ShowcaseModelRole;
+                snapshot.LinkedModels = new[]
+                {
+                    new LinkedModelReadinessInfo("Companion.rvt", isLoaded: true, modelId: "companion-01", modelRole: ShowcaseExportGuard.ShowcaseModelRole),
+                };
+                snapshot.ShowcaseElements = new[]
+                {
+                    new ShowcaseElementFinding(8001, "Kanizu.Showcase mass", ShowcaseElementReason.ShowcaseApplicationId, "Kanizu.Showcase"),
+                };
+                return (snapshot, ReadinessMode.Project);
+            }
+
+            case "project with an unknown model role":
+            {
+                ReadinessCheckSnapshot snapshot = CleanProjectSnapshot();
+                snapshot.HostModelRole = "viewer";
+                return (snapshot, ReadinessMode.Project);
+            }
+
             default:
                 throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
         }
     }
+
+    private static FederationCheckSnapshot HubFederation(ReadinessCheckSnapshot host, params FederationLinkSnapshot[] links) => new()
+    {
+        HostDocumentTitle = host.DocumentTitle,
+        HostDocumentPath = host.DocumentPath,
+        HostDocumentKey = "doc-hub-001",
+        HostModelId = host.HostModelId,
+        HostModelRole = ShowcaseExportGuard.AuthoringModelRole,
+        HostFederationMode = KanizuFederationMode.Hub,
+        HostCrsEpsg = host.ProjectCrsEpsgCode,
+        HostCrsName = host.ProjectCrsName,
+        IsHostGeoreferenceVerified = true,
+        HostHeightDatum = "TP",
+        HostGeoidModel = "EGM2008",
+        HostGeoidOffsetMeters = 36.70,
+        HostLevels = new[]
+        {
+            new FederationLevelSnapshot(501, "h-1", "1F", levelId: "host-level-1f", ordinal: 0, shortName: "1F", projectElevationMeters: 0.0, isExportLevel: true),
+            new FederationLevelSnapshot(502, "h-2", "2F", levelId: "host-level-2f", ordinal: 1, shortName: "2F", projectElevationMeters: 4.5, isExportLevel: true),
+        },
+        LinkedModels = links,
+    };
+
+    private static FederationLinkSnapshot BuildLink(string name, string modelId, int crsEpsg = 6677, double levelOffsetMeters = 0.0, long linkElementId = 701) => new(
+        linkInstanceElementId: linkElementId,
+        linkInstanceUniqueId: $"link-uid-{linkElementId}",
+        name: name,
+        isLoaded: true,
+        sourcePath: $@"D:\Station\{name}",
+        modelId: modelId,
+        modelRole: ShowcaseExportGuard.AuthoringModelRole,
+        federationMode: KanizuFederationMode.Spoke,
+        hubModelId: "tokyo-concourse-01",
+        crsEpsg: crsEpsg,
+        isGeoreferenceVerified: true,
+        heightDatum: "TP",
+        geoidModel: "EGM2008",
+        geoidOffsetMeters: 36.70,
+        controlPoints: new[]
+        {
+            new ControlPointPair("Origin", new FederationPoint3D(1000.0, 2000.0, 0.0), new FederationPoint3D(1000.0, 2000.0, 0.0)),
+            new ControlPointPair("+X", new FederationPoint3D(1100.0, 2000.0, 0.0), new FederationPoint3D(1100.0, 2000.0, 0.0)),
+            new ControlPointPair("+Y", new FederationPoint3D(1000.0, 2100.0, 0.0), new FederationPoint3D(1000.0, 2100.0, 0.0)),
+        },
+        levels: new[]
+        {
+            new FederationLevelSnapshot(601, "l-1", "1F", levelId: $"{modelId}-level-1f", ordinal: 0, shortName: "1F", projectElevationMeters: levelOffsetMeters, isExportLevel: true),
+            new FederationLevelSnapshot(602, "l-2", "2F", levelId: $"{modelId}-level-2f", ordinal: 1, shortName: "2F", projectElevationMeters: 4.5 + levelOffsetMeters, isExportLevel: true),
+        },
+        isIncludedInHubExport: true);
 }

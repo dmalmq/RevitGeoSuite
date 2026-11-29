@@ -1246,7 +1246,7 @@ public static class ProjectReadinessEvaluator
                 $"{missingFloorTypes.Count} standard floor type(s) missing ({DescribeList(missingFloorTypes)})" +
                 (driftedFloorTypes.Count > 0 ? $"; {driftedFloorTypes.Count} differ from standard." : "."),
                 ReadinessActionKind.PrepareTemplate,
-                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count}）",
+                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count} 種類）",
                 detailJa: $"標準の床タイプが {missingFloorTypes.Count} 個ありません（{DescribeListJa(missingFloorTypes)}）" + (driftedFloorTypes.Count > 0 ? $"。{driftedFloorTypes.Count} 個は標準と異なります。" : "。")));
         }
         else if (driftedFloorTypes.Count > 0)
@@ -1257,7 +1257,7 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Fail,
                 $"{driftedFloorTypes.Count} standard floor type(s) differ from standard gis_category/gis_restriction/material ({DescribeList(driftedFloorTypes)}).",
                 ReadinessActionKind.SetupModel,
-                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count}）",
+                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count} 種類）",
                 detailJa: $"{driftedFloorTypes.Count} 個の標準の床タイプが gis_category、gis_restriction、マテリアルの標準と異なります（{DescribeListJa(driftedFloorTypes)}）。"));
         }
         else
@@ -1267,7 +1267,7 @@ public static class ProjectReadinessEvaluator
                 $"Standard floor types ({standard.FloorTypes.Count})",
                 ReadinessCheckStatus.Pass,
                 $"All {standard.FloorTypes.Count} standard floor types are present and match their category, restriction, and material.",
-                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count}）",
+                titleJa: $"標準の床タイプ（{standard.FloorTypes.Count} 種類）",
                 detailJa: $"{standard.FloorTypes.Count} 個の標準の床タイプがすべてあり、カテゴリ、制限、マテリアルが一致しています。"));
         }
 
@@ -1346,8 +1346,8 @@ public static class ProjectReadinessEvaluator
                 ? "No non-conforming circulation families loaded (checked against elevator, escalator, moving_walkway, ticket_gate)."
                 : $"{circulation.Count} loaded circulation family type(s) conform to standards/families.json.";
             string detailJa = circulation.Count == 0
-                ? "標準に合わない縦動線ファミリは読み込まれていません（elevator、escalator、moving_walkway、ticket_gate と照合）。"
-                : $"読み込まれた縦動線ファミリタイプ {circulation.Count} 個が standards/families.json に合っています。";
+                ? "標準に合わない縦動線ファミリはロードされていません（elevator、escalator、moving_walkway、ticket_gate と照合）。"
+                : $"ロードされた縦動線ファミリタイプ {circulation.Count} 個が standards/families.json に合っています。";
             items.Add(new ReadinessCheckItem(
                 "circulation-families",
                 "Circulation families (families.json)",
@@ -1392,7 +1392,7 @@ public static class ProjectReadinessEvaluator
                 ReadinessActionKind.None,
                 openingFails.SelectMany(d => d.ElementIds),
                 titleJa: "ドアの開口パラメータ（gis_door / gis_access_con）",
-                detailJa: $"読み込まれた開口ファミリタイプ {openingFails.Count} 個が開口パラメータの検証に通りませんでした：{DescribeListJa(openingFails.Select(d => d.FamilyName).ToList())}。"));
+                detailJa: $"ロードされた開口ファミリタイプ {openingFails.Count} 個が開口パラメータの検証に通りませんでした：{DescribeListJa(openingFails.Select(d => d.FamilyName).ToList())}。"));
         }
         else
         {
@@ -1400,8 +1400,8 @@ public static class ProjectReadinessEvaluator
                 ? "gis_door and gis_access_con are bound to Doors (no door families loaded yet)."
                 : $"All {doors.Count} loaded door family type(s) expose gis_door and gis_access_con.";
             string detailJa = doors.Count == 0
-                ? "gis_door と gis_access_con はドアにバインドされています（ドアファミリはまだ読み込まれていません）。"
-                : $"読み込まれたドアファミリタイプ {doors.Count} 個すべてに gis_door と gis_access_con があります。";
+                ? "gis_door と gis_access_con はドアにバインドされています（ドアファミリはまだロードされていません）。"
+                : $"ロードされたドアファミリタイプ {AllJa(doors.Count)}に gis_door と gis_access_con があります。";
             items.Add(new ReadinessCheckItem(
                 "door-families",
                 "Door opening parameters (gis_door / gis_access_con)",
@@ -1459,7 +1459,7 @@ public static class ProjectReadinessEvaluator
                     elementIds: invalidOpenings.SelectMany(opening => opening.InstanceIds),
                     titleJa: "ドアの gis_door の値",
                     detailJa: passed
-                        ? $"配置されたドアタイプ {placedDoors.Count} 個すべてに定義域内の開口値があります。"
+                        ? $"配置されたドアタイプ {AllJa(placedDoors.Count)}に定義域内の開口値があります。"
                         : $"配置された開口タイプ {invalidOpenings.Count} 個で gis_door / gis_access_con / gis_opening_category の値がないか定義域外です："
                             + DescribeListJa(invalidOpenings.Select(opening => $"{opening.FamilyName} / {opening.TypeName}").ToList()) + "。"));
             }
@@ -1605,8 +1605,8 @@ public static class ProjectReadinessEvaluator
                         ? $"QA schedule '{definition.Name}' is missing. Run Prepare Template to create it with {string.Join(", ", definition.RequiredFields)}."
                         : $"QA schedule '{definition.Name}' is missing required field(s): {string.Join(", ", step.MissingFields)}. Run Prepare Template to update it.";
                     string detailJa = step.CreateSchedule
-                        ? $"QA 集計表 '{definition.Name}' がありません。「テンプレートを準備」を実行すると {string.Join(", ", definition.RequiredFields)} 付きで作成します。"
-                        : $"QA 集計表 '{definition.Name}' に必須フィールドがありません：{string.Join(", ", step.MissingFields)}。「テンプレートを準備」を実行して更新してください。";
+                        ? $"QA 集計表 '{definition.Name}' がありません。「テンプレートを準備」を実行すると {string.Join("、", definition.RequiredFields)} 付きで作成します。"
+                        : $"QA 集計表 '{definition.Name}' に必須フィールドがありません：{string.Join("、", step.MissingFields)}。「テンプレートを準備」を実行して更新してください。";
                     items.Add(new ReadinessCheckItem(
                         definition.Id,
                         definition.Name,
@@ -1623,7 +1623,7 @@ public static class ProjectReadinessEvaluator
                     definition.Name,
                     ReadinessCheckStatus.Pass,
                     $"Present with required QA fields ({string.Join(", ", definition.RequiredFields)}).",
-                    detailJa: $"あります。必須の QA フィールド（{string.Join(", ", definition.RequiredFields)}）も揃っています。"));
+                    detailJa: $"あります。必須の QA フィールド（{string.Join("、", definition.RequiredFields)}）も揃っています。"));
             }
         }
 
@@ -1645,7 +1645,7 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Warn,
                 $"View template '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' needs settings repair: {string.Join("; ", templatePlan.ExportPlanTemplateIssues)}.",
                 ReadinessActionKind.PrepareTemplate,
-                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' の設定を直す必要があります：{string.Join("; ", templatePlan.ExportPlanTemplateIssues)}。"));
+                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' の設定を直す必要があります：{string.Join("、", templatePlan.ExportPlanTemplateIssues.Select(ExportTemplateIssues.ToJapanese))}。"));
         }
         else
         {
@@ -1671,8 +1671,8 @@ public static class ProjectReadinessEvaluator
                 "Export view hide-filter guard",
                 ReadinessCheckStatus.Fail,
                 $"{hideFilters.Count} hide filter(s) attached to the GIS Export template or a GIS_* plan view would silently drop elements from the export: {DescribeList(hideFilters)}. Remove them before export.",
-                titleJa: "書き出しビューの非表示フィルター",
-                detailJa: $"GIS Export テンプレートか GIS_* 平面図に付いた非表示フィルター {hideFilters.Count} 個が、書き出しから要素を知らせずに落とします：{DescribeListJa(hideFilters)}。書き出す前に外してください。"));
+                titleJa: "書き出しビューの非表示フィルタ",
+                detailJa: $"GIS Export テンプレートか GIS_* 平面図に非表示フィルタが {hideFilters.Count} 個あるため、警告なしに書き出しから要素が除外されます：{DescribeListJa(hideFilters)}。書き出す前に外してください。"));
         }
         else
         {
@@ -1681,8 +1681,8 @@ public static class ProjectReadinessEvaluator
                 "Export view hide-filter guard",
                 ReadinessCheckStatus.Pass,
                 "No parameter hide-filter is attached to the GIS Export template or GIS_* plan views.",
-                titleJa: "書き出しビューの非表示フィルター",
-                detailJa: "GIS Export テンプレートと GIS_* 平面図に非表示のパラメータフィルターは付いていません。"));
+                titleJa: "書き出しビューの非表示フィルタ",
+                detailJa: "GIS Export テンプレートと GIS_* 平面図に非表示のパラメータフィルタは付いていません。"));
         }
 
         return new ReadinessCheckGroup("template-views", "QA schedules & export view template", items, "QA 集計表と書き出しビューテンプレート");
@@ -1839,7 +1839,7 @@ public static class ProjectReadinessEvaluator
             if (loadedMissingId.Count > 0)
             {
                 problems.Add($"{loadedMissingId.Count} loaded link(s) lack a ModelId ({DescribeList(loadedMissingId.Select(l => l.Name).ToList())})");
-                problemsJa.Add($"読み込まれたリンク {loadedMissingId.Count} 個に ModelId がありません（{DescribeListJa(loadedMissingId.Select(l => l.Name).ToList())}）");
+                problemsJa.Add($"ロードされたリンク {loadedMissingId.Count} 個に ModelId がありません（{DescribeListJa(loadedMissingId.Select(l => l.Name).ToList())}）");
             }
 
             items.Add(new ReadinessCheckItem(
@@ -1858,7 +1858,7 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Warn,
                 $"Host ModelId is set, but {unloadedLinks.Count} link(s) are unloaded and could not be checked ({DescribeList(unloadedLinks.Select(l => l.Name).ToList())}).",
                 titleJa: "ホストとリンクモデルの固定 ModelId",
-                detailJa: $"ホストの ModelId は設定済みですが、リンク {unloadedLinks.Count} 個が読み込まれていないため確認できませんでした（{DescribeListJa(unloadedLinks.Select(l => l.Name).ToList())}）。"));
+                detailJa: $"ホストの ModelId は設定済みですが、リンク {unloadedLinks.Count} 個がロードされていないため確認できませんでした（{DescribeListJa(unloadedLinks.Select(l => l.Name).ToList())}）。"));
         }
         else
         {
@@ -1868,7 +1868,7 @@ public static class ProjectReadinessEvaluator
                 : $"Host ModelId and all {loadedCount} loaded link(s) have stable ModelIds.";
             string detailJa = loadedCount == 0
                 ? $"ホストの ModelId があります（{snapshot.HostModelId}）。リンクモデルはありません。"
-                : $"ホストの ModelId と、読み込まれたリンク {loadedCount} 個すべてに固定 ModelId があります。";
+                : $"ホストの ModelId と、ロードされたリンク {AllJa(loadedCount)}に固定 ModelId があります。";
             items.Add(new ReadinessCheckItem(
                 "model-ids",
                 "Host & linked model stable ModelId",
@@ -1953,7 +1953,7 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Pass,
                 $"All {checkedLevels.Count} level(s) have unique ordinals and short_name values.",
                 titleJa: "レベルの ordinal と short_name",
-                detailJa: $"{checkedLevels.Count} 個のレベルすべてで ordinal と short_name が一意です。"));
+                detailJa: $"レベル {AllJa(checkedLevels.Count)}で ordinal と short_name が一意です。"));
         }
 
         return new ReadinessCheckGroup("project-setup", "Project georeferencing, Model IDs & levels", items, ProjectSetupTitleJa);
@@ -1965,6 +1965,9 @@ public static class ProjectReadinessEvaluator
         string shown = string.Join(", ", names.Take(maxShown));
         return names.Count > maxShown ? $"{shown} and {names.Count - maxShown} more" : shown;
     }
+
+    /// <summary>"3 個すべて", or "1 個" where "all" would read oddly.</summary>
+    private static string AllJa(int count) => count == 1 ? "1 個" : $"{count} 個すべて";
 
     private static string DescribeListJa(IReadOnlyList<string> names)
     {

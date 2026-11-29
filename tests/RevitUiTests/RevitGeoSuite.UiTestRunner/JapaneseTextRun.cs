@@ -7,26 +7,34 @@ namespace RevitGeoSuite.UiTestRunner;
 /// <summary>
 /// The ra-japanese scenario (RA): the readiness checklist reads in Japanese once a person picks 日本語
 /// in Settings, without reopening the page, and the Import page has one name. Step ids RA.*. It changes
-/// nothing in the model; the page goes back to English at the end.
+/// nothing in the model; the page goes back to the language it had at the end.
 /// </summary>
 internal sealed partial class GisStandardRun
 {
     private const string SharedParametersGroupJa = "共有パラメータと標準";
 
-    // QA schedules and the GIS Export view template keep their Revit names as titles.
-    private static readonly Regex NamedInRevit = new("^(qa-schedule-|view-template-export-plan$)");
+    // QA schedules and the GIS Export view template keep their Revit names as titles
+    // (the ids of TemplateStandardDefinitions.QaSchedules and the view template check).
+    private static readonly Regex NamedInRevit = new("^(qa-schedule-floors|qa-schedule-circulation|qa-schedule-doors|view-template-export-plan)$");
+
+    // Names and values the text quotes: 'name', 「button」, (list), （list）, and what follows a full-width colon.
+    private static readonly Regex QuotedData = new("'[^']*'|「[^」]*」|\\([^)]*\\)|（[^）]*）|：.*$");
+
+    // Three plain English words in a row, once quoted data is set aside, is an English sentence left in.
+    private static readonly Regex EnglishRun = new(@"\b[A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){2,}");
 
     private async Task JapaneseTextSteps()
     {
-        await Step("RA.1", "In English the checklist and the Import heading read in English", EnglishText);
+        string before = await Shell.UseEnglishAsync();
         try
         {
+            await Step("RA.1", "In English the checklist and the Import heading read in English", EnglishText);
             await Step("RA.2", "Picking 日本語 in Settings turns the checklist Japanese without reopening the page", SwitchToJapanese);
             await Step("RA.3", "The Import heading is データのインポート, as in the sidebar", JapaneseImportHeading);
         }
         finally
         {
-            await Shell.RpcAsync("localization.setLanguage", new { language = "english" });
+            await Shell.RpcAsync("localization.setLanguage", new { language = before });
             await Shell.Page.ReloadAsync();
         }
     }
@@ -62,7 +70,7 @@ internal sealed partial class GisStandardRun
         JsonNode readiness = (await Shell.RpcAsync("gisStandard.inspect", new { stationFolder = string.Empty }))?["readiness"]
             ?? throw new InvalidOperationException("gisStandard.inspect returned no readiness.");
         List<(string Where, string Text)> texts = ReadinessTexts(readiness).ToList();
-        List<string> english = texts.Where(text => !HasJapanese(text.Text)).Select(text => $"{text.Where}: {text.Text}").ToList();
+        List<string> english = texts.Where(text => !ReadsInJapanese(text.Text)).Select(text => $"{text.Where}: {text.Text}").ToList();
         step.Note($"{texts.Count} checklist texts read.");
         step.Check(english.Count == 0, $"Every group title, check title and detail, and Prepare Template line is Japanese ({string.Join(" | ", english)}).");
     }
@@ -73,6 +81,9 @@ internal sealed partial class GisStandardRun
         step.Check(await Shell.ShowsAsync(Shell.Page.GetByRole(AriaRole.Heading, new() { Name = "データのインポート", Exact = true })), "The Import page heading is データのインポート.");
         await Shot(step, "ra-import-ja");
     }
+
+    private static bool ReadsInJapanese(string text) =>
+        HasJapanese(text) && !EnglishRun.IsMatch(QuotedData.Replace(text, " "));
 
     private static IEnumerable<(string Where, string Text)> ReadinessTexts(JsonNode readiness)
     {

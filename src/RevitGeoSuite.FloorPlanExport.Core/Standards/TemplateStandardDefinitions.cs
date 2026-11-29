@@ -310,14 +310,14 @@ public static class TemplateStandardPlanner
             string name = step.Definition.Name;
             if (step.CreateSchedule)
             {
-                string fields = string.Join(", ", step.Definition.RequiredFields);
+                string fields = string.Join(japanese ? "、" : ", ", step.Definition.RequiredFields);
                 lines.Add(japanese
                     ? $"QA 集計表 {name} を作成（{fields}）"
                     : $"Create QA schedule {name} ({fields})");
             }
             else
             {
-                string fields = string.Join(", ", step.MissingFields);
+                string fields = string.Join(japanese ? "、" : ", ", step.MissingFields);
                 lines.Add(japanese
                     ? $"QA 集計表 {name} に {fields} を追加"
                     : $"Update QA schedule {name}: add {fields}");
@@ -330,8 +330,9 @@ public static class TemplateStandardPlanner
         }
         else if (plan.RepairExportPlanTemplate)
         {
-            string issues = string.Join("; ", plan.ExportPlanTemplateIssues);
-            lines.Add(japanese ? $"ビューテンプレート {view} を修正：{issues}" : $"Update view template {view}: {issues}");
+            lines.Add(japanese
+                ? $"ビューテンプレート {view} を修正：{string.Join("、", plan.ExportPlanTemplateIssues.Select(ExportTemplateIssues.ToJapanese))}"
+                : $"Update view template {view}: {string.Join("; ", plan.ExportPlanTemplateIssues)}");
         }
 
         return lines;

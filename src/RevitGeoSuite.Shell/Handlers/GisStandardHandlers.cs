@@ -228,7 +228,7 @@ internal static class GisStandardWork
         {
             ReadinessCheckSnapshot readinessSnapshot = GisStandardStateReader.ReadReadiness(document, snapshot, modeOverride);
             ProjectReadinessReport readinessReport = ProjectReadinessEvaluator.Evaluate(readinessSnapshot, modeOverride, standard);
-            readiness = MapReadiness(readinessReport);
+            readiness = MapReadiness(readinessReport, UiLocalizer.Instance.IsJapanese);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -317,7 +317,7 @@ internal static class GisStandardWork
         return null;
     }
 
-    private static GisReadinessSummary MapReadiness(ProjectReadinessReport report) => new()
+    private static GisReadinessSummary MapReadiness(ProjectReadinessReport report, bool japanese) => new()
     {
         Mode = report.Mode == ReadinessMode.Template ? "template" : "project",
         SuggestedMode = report.SuggestedMode == ReadinessMode.Template ? "template" : "project",
@@ -331,11 +331,11 @@ internal static class GisStandardWork
         CanPrepareTemplate = report.CanPrepareTemplate,
         CanSetupModel = report.CanSetupModel,
         CanFixFloorTypes = report.CanFixFloorTypes,
-        PrepareTemplateLines = TemplateStandardPlanner.Describe(report.TemplatePlan, Japanese).ToArray(),
+        PrepareTemplateLines = TemplateStandardPlanner.Describe(report.TemplatePlan, japanese).ToArray(),
         Groups = report.Groups.Select(group => new GisReadinessGroup
         {
             Id = group.Id,
-            Title = Japanese ? group.TitleJa : group.Title,
+            Title = japanese ? group.TitleJa : group.Title,
             Status = StatusToken(group.Status),
             PassCount = group.PassCount,
             WarnCount = group.WarnCount,
@@ -344,16 +344,14 @@ internal static class GisStandardWork
             Items = group.Items.Select(item => new GisReadinessItem
             {
                 Id = item.Id,
-                Title = Japanese ? item.TitleJa : item.Title,
+                Title = japanese ? item.TitleJa : item.Title,
                 Status = StatusToken(item.Status),
-                Detail = Japanese ? item.DetailJa : item.Detail,
+                Detail = japanese ? item.DetailJa : item.Detail,
                 Action = ActionToken(item.Action),
                 ElementIds = item.ElementIds.ToArray(),
             }).ToArray(),
         }).ToArray(),
     };
-
-    private static bool Japanese => UiLocalizer.Instance.IsJapanese;
 
     public static void RequireProject(Document document)
     {

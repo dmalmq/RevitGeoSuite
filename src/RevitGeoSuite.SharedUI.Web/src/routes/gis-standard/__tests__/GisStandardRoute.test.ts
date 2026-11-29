@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RpcEnvelope } from '$lib/bridge/rpc'
+import type { GisFloorTypeProposalItem } from '$lib/bridge/contracts.generated'
 
 declare global {
   var __UI_SDK_STRICT__: boolean | undefined
@@ -203,7 +204,11 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     vi.restoreAllMocks()
   })
 
-  async function mountRoute(initialMode: 'template' | 'project' = 'template', prepared = false) {
+  async function mountRoute(
+    initialMode: 'template' | 'project' = 'template',
+    prepared = false,
+    proposals: GisFloorTypeProposalItem[] = []
+  ) {
     const { flushSync, mount, unmount } = await import('svelte')
     const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
 
@@ -221,7 +226,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
 
     const initialInspect = sent('gisStandard.inspect')[0]
     expect(initialInspect).toBeDefined()
-    reply(initialInspect, sampleInspect(initialMode, prepared))
+    reply(initialInspect, { ...sampleInspect(initialMode, prepared), proposals })
     await flush()
 
     return { target, flush }
@@ -499,6 +504,38 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     emitEvent('localization.changed', { language: 'japanese', strings: { 'GisStandard.Title': 'GIS標準' } })
     await flush()
     expect(sent('gisStandard.inspect')).toHaveLength(2)
+  })
+
+  it('keeps the floor type fixes the person ticked when a language switch checks again', async () => {
+    const proposal = (floorTypeId: number, standardTypeName: string): GisFloorTypeProposalItem => ({
+      floorCount: 2,
+      floorTypeId,
+      floorTypeName: `Floor ${floorTypeId}`,
+      gisCategory: 'walkway',
+      gisRestriction: '',
+      material: '',
+      newName: standardTypeName,
+      reason: 'name',
+      standardTypeName
+    })
+    const proposals = [proposal(7, 'Concourse'), proposal(7, 'Platform'), proposal(8, 'Stair')]
+    const { target, flush } = await mountRoute('project', true, proposals)
+    const box = (name: string) => target.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!
+    emitEvent('localization.changed', { language: 'english', strings: { 'GisStandard.Title': 'GIS standard' } })
+    await flush()
+
+    box('Floor 7 to Platform').click()
+    box('Floor 8 to Stair').click()
+    await flush()
+    expect([box('Floor 7 to Concourse').checked, box('Floor 7 to Platform').checked, box('Floor 8 to Stair').checked]).toEqual([false, true, false])
+
+    emitEvent('localization.changed', { language: 'japanese', strings: { 'GisStandard.Title': 'GIS標準' } })
+    await flush()
+    reply(sent('gisStandard.inspect')[1], { ...sampleInspect('project', true), proposals: [...proposals, proposal(9, 'Shop')] })
+    await flush()
+
+    expect([box('Floor 7 to Concourse').checked, box('Floor 7 to Platform').checked, box('Floor 8 to Stair').checked]).toEqual([false, true, false])
+    expect(box('Floor 9 to Shop').checked).toBe(false)
   })
 
   it('discards stale inspection response from an earlier document after document.changed', async () => {

@@ -207,29 +207,29 @@ public static class ExportViewSetup
 
         if (!template.AreImportCategoriesHidden)
         {
-            issues.Add("hide import categories");
+            issues.Add(ExportTemplateIssues.HideImportCategories);
         }
 
         if (template.DetailLevel != ViewDetailLevel.Coarse)
         {
-            issues.Add("set detail level to Coarse");
+            issues.Add(ExportTemplateIssues.CoarseDetailLevel);
         }
 
         if (template.Discipline != ViewDiscipline.Coordination)
         {
-            issues.Add("set discipline to Coordination");
+            issues.Add(ExportTemplateIssues.CoordinationDiscipline);
         }
 
         if (template is ViewPlan planTemplate)
         {
             if (!HasExpectedViewRange(planTemplate))
             {
-                issues.Add("reset view range (cut 1200 mm, top 2300 mm)");
+                issues.Add(ExportTemplateIssues.ViewRange);
             }
 
             if (HasUnderlay(planTemplate))
             {
-                issues.Add("clear underlay");
+                issues.Add(ExportTemplateIssues.ClearUnderlay);
             }
         }
 
@@ -238,7 +238,7 @@ public static class ExportViewSetup
             && template.get_Parameter(BuiltInParameter.VIEW_PHASE_FILTER) is { IsReadOnly: false } phaseFilter
             && phaseFilter.AsElementId() != showComplete)
         {
-            issues.Add("set phase filter to Show Complete");
+            issues.Add(ExportTemplateIssues.ShowCompletePhaseFilter);
         }
 
         return issues;
@@ -274,7 +274,7 @@ public static class ExportViewSetup
             if (!existing.AreImportCategoriesHidden)
             {
                 existing.AreImportCategoriesHidden = true;
-                changes.Add("hide import categories");
+                changes.Add(ExportTemplateIssues.HideImportCategories);
             }
 
             if (existing.DetailLevel != ViewDetailLevel.Coarse)
