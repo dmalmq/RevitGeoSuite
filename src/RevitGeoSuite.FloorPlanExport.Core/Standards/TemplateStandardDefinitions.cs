@@ -331,7 +331,7 @@ public static class TemplateStandardPlanner
         else if (plan.RepairExportPlanTemplate)
         {
             lines.Add(japanese
-                ? $"ビューテンプレート {view} を修正：{string.Join("、", plan.ExportPlanTemplateIssues.Select(ExportTemplateIssues.ToJapanese))}"
+                ? $"ビューテンプレート {view} を修正：{string.Join("；", plan.ExportPlanTemplateIssues.Select(ExportTemplateIssues.ToJapanese))}"
                 : $"Update view template {view}: {string.Join("; ", plan.ExportPlanTemplateIssues)}");
         }
 

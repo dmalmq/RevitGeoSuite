@@ -25,7 +25,7 @@ public static class ExportTemplateIssues
         [HideImportCategories] = "読み込みカテゴリを非表示にする",
         [CoarseDetailLevel] = "詳細レベルを「簡略」にする",
         [CoordinationDiscipline] = "分野を「コーディネーション」にする",
-        [ViewRange] = "ビュー範囲を戻す（切断 1200 mm、上部 2300 mm）",
+        [ViewRange] = "ビュー範囲を既定に戻す（断面 1200 mm、上 2300 mm）",
         [ClearUnderlay] = "アンダーレイを解除する",
         [ShowCompletePhaseFilter] = "フェーズ フィルタを「完成表示」にする",
     };

@@ -77,7 +77,7 @@
   })
 
   // The add-in writes the readiness checklist in its current language, so a language switch asks
-  // again and keeps the floor type fixes the person ticked. The first language to arrive is the one
+  // again and keeps the floor type fixes the person ticked (when a settled check is on screen). The first language to arrive is the one
   // the add-in already answered in. The rest of the page's add-in text (audit findings, proposals,
   // apply logs, .rfa results) is English in both languages, so it is not asked for again.
   let inspectedLanguage: string | null = null
@@ -86,7 +86,7 @@
     if (Object.keys(strings).length === 0 || language === inspectedLanguage) return
     const switched = inspectedLanguage !== null
     inspectedLanguage = language
-    if (switched) untrack(() => void inspect(undefined, { keepTicked: true }))
+    if (switched) untrack(() => void inspect(undefined, { keepTicked: model !== null && !loading }))
   })
 
   async function inspect(modeOverride?: 'template' | 'project' | null, { keepTicked = false } = {}) {

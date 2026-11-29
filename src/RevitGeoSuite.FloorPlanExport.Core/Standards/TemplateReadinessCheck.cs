@@ -1645,7 +1645,7 @@ public static class ProjectReadinessEvaluator
                 ReadinessCheckStatus.Warn,
                 $"View template '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' needs settings repair: {string.Join("; ", templatePlan.ExportPlanTemplateIssues)}.",
                 ReadinessActionKind.PrepareTemplate,
-                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' の設定を直す必要があります：{string.Join("、", templatePlan.ExportPlanTemplateIssues.Select(ExportTemplateIssues.ToJapanese))}。"));
+                detailJa: $"ビューテンプレート '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' の設定を直す必要があります：{string.Join("；", templatePlan.ExportPlanTemplateIssues.Select(ExportTemplateIssues.ToJapanese))}。"));
         }
         else
         {

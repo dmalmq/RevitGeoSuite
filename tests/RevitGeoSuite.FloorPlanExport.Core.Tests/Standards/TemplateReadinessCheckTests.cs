@@ -650,6 +650,35 @@ public sealed class TemplateReadinessCheckTests
         Assert.All(TemplateStandardPlanner.Describe(report.TemplatePlan, japanese: true), line => AssertJapanese("Prepare Template line", string.Empty, line));
     }
 
+    // The repaired issues sit after "：", which the English-run rule sets aside, so each one is checked here.
+    [Fact]
+    public void EveryExportTemplateIssueReadsInJapanese()
+    {
+        string[] issues =
+        {
+            ExportTemplateIssues.HideImportCategories,
+            ExportTemplateIssues.CoarseDetailLevel,
+            ExportTemplateIssues.CoordinationDiscipline,
+            ExportTemplateIssues.ViewRange,
+            ExportTemplateIssues.ClearUnderlay,
+            ExportTemplateIssues.ShowCompletePhaseFilter,
+            VisibilityRepair().Changes(),
+        };
+        Assert.All(issues, issue => AssertJapanese(issue, issue, ExportTemplateIssues.ToJapanese(issue)));
+        Assert.Equal(
+            "Floors、線種 GIS_route を表示する、線種 Thin Lines を非表示にする",
+            ExportTemplateIssues.ToJapanese(VisibilityRepair().Changes()));
+    }
+
+    private static TemplateRepair VisibilityRepair() => new(
+        900,
+        new[]
+        {
+            new TemplateCategory(1, "Floors", TemplateCategoryKind.ExportReads, hidden: true),
+            new TemplateCategory(2, "GIS_route", TemplateCategoryKind.LineStyle, hidden: true),
+        },
+        new[] { new TemplateCategory(3, "Thin Lines", TemplateCategoryKind.LineStyle, hidden: false) });
+
     [Theory]
     [InlineData(ExportTemplateIssues.CoarseDetailLevel, "詳細レベルを「簡略」にする")]
     [InlineData("show Floors, Doors; hide line style Thin Lines", "Floors、Doors を表示する、線種 Thin Lines を非表示にする")]
@@ -789,7 +818,7 @@ public sealed class TemplateReadinessCheckTests
                     ExportTemplateIssues.ViewRange,
                     ExportTemplateIssues.ClearUnderlay,
                     ExportTemplateIssues.ShowCompletePhaseFilter,
-                    "show Floors, Doors; hide line style Thin Lines",
+                    VisibilityRepair().Changes(),
                 };
                 return (snapshot, ReadinessMode.Template);
             }
