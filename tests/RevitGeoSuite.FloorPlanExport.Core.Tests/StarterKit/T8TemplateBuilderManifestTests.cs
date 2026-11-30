@@ -52,14 +52,16 @@ public sealed class T8TemplateBuilderManifestTests
         Assert.Contains(plan.AreaColorScheme.Entries, e => e.MaterialName == "GIS_paid_area" && e.FillHex == "#F2F7FB");
         Assert.Contains(plan.AreaColorScheme.Entries, e => e.MaterialName == "GIS_free_area" && e.FillHex == "#FFFFFF");
         Assert.Contains(plan.AreaColorScheme.Entries, e => e.MaterialName == "GIS_facilities" && e.FillHex == "#DDEBEC");
+        Assert.Contains(plan.AreaColorScheme.Entries, e => e.MaterialName == "GIS_road" && e.FillHex == "#E4E5E5");
 
-        // Materials: all 11 K3D_*/M3D_* + all 7 frozen GIS_* materials
+        // Materials: all 11 K3D_*/M3D_* + all 8 frozen GIS_* materials
         Assert.Equal(spec.Materials3D.Materials.Count, plan.Materials3D.Count);
         Assert.Contains(plan.Materials3D, m => m.Name == "M3D_Stair_Monolithic" && m.Is3DStarterMaterial);
         Assert.Contains(plan.Materials3D, m => m.Name == "M3D_GlassGuard" && m.Transparency == 65 && m.AlphaMode == "blend");
         Assert.Contains(plan.Materials3D, m => m.Name == "K3D_Body" && m.Hex == "#ECEEF1");
         Assert.Contains(plan.Materials3D, m => m.Name == "K3D_Footprint");
-        Assert.Equal(7, plan.Gis2DMaterials.Count);
+        Assert.Equal(8, plan.Gis2DMaterials.Count);
+        Assert.Contains(plan.Gis2DMaterials, m => m.Name == "GIS_road");
         Assert.All(plan.Gis2DMaterials, m => Assert.StartsWith("GIS_", m.Name, StringComparison.Ordinal));
 
         // All 21 standard floor types
