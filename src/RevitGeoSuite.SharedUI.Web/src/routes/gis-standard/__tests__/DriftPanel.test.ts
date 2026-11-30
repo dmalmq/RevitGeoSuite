@@ -236,4 +236,53 @@ describe('DriftPanel keep wiring', () => {
     expect(keepButton).toBeDefined()
     expect(keepButton!.disabled).toBe(true)
   })
+
+  it('sorts untyped hand-drawn units first, shows a warning link beside Shape edits that scrolls to the card, and puts committing buttons in the bottom bar (rgs-6, rgs-17)', async () => {
+    const square = [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]
+    const { target, flush } = await mountPanel({
+      shapes: [
+        { uniqueId: 's-1', kind: 'reshape', floors: 1, typeName: '', elementId: 101, feature: 'コンビニ', label: 'コンビニ', before: square, after: square },
+        { uniqueId: 's-2', kind: 'split', floors: 2, typeName: '', elementId: 102, feature: '売店', label: '売店', before: square, after: square },
+        { uniqueId: 'handDrawn:0', kind: 'create', floors: 1, typeName: '', elementId: 0, feature: '休憩所', label: '休憩所', before: [], after: square }
+      ],
+      shapeFloorTypes: ['j ラチ外コンコース_床', 'j ラチ外店舗_床']
+    })
+
+    // Committing buttons live in the bottom ContinueBar, not in the card header.
+    const continueBar = target.querySelector('[data-testid="continue-bar"]')
+    expect(continueBar).not.toBeNull()
+    const applyShapesBtn = Array.from(continueBar!.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      /Apply 3 shape edit\(s\)/.test(b.textContent ?? '')
+    )
+    expect(applyShapesBtn).toBeDefined()
+    expect(applyShapesBtn!.disabled).toBe(true)
+    const acceptValuesBtn = Array.from(continueBar!.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      /Accept 1 value change\(s\)/.test(b.textContent ?? '')
+    )
+    expect(acceptValuesBtn).toBeDefined()
+
+    // Card needing a floor type is sorted first in the list.
+    const cards = Array.from(target.querySelectorAll<HTMLLIElement>('[data-testid="shape-edit"]'))
+    expect(cards.map((c) => c.dataset.shapeId)).toEqual(['handDrawn:0', 's-1', 's-2'])
+
+    // Warning link sits beside the Shape edits heading and scrolls to + focuses the card's floor type select.
+    const reasonLink = target.querySelector<HTMLButtonElement>('[data-testid="shapes-needs-type-link"]')
+    expect(reasonLink).not.toBeNull()
+    expect(reasonLink!.textContent?.trim()).toBe('1 hand-drawn unit needs a floor type')
+
+    const scrollSpy = vi.fn()
+    cards[0].scrollIntoView = scrollSpy
+    reasonLink!.click()
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(cards[0].querySelector('select'))
+
+    // Picking a floor type clears the warning link and enables Apply shape edits.
+    const select = cards[0].querySelector<HTMLSelectElement>('select')!
+    select.value = 'j ラチ外店舗_床'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+
+    expect(target.querySelector('[data-testid="shapes-needs-type-link"]')).toBeNull()
+    expect(applyShapesBtn!.disabled).toBe(false)
+  })
 })

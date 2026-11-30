@@ -17,7 +17,7 @@
   import { t } from '$lib/i18n'
   import { get } from 'svelte/store'
   import { Banner, Button, Field, Input, Progress } from '$lib/kit'
-  import { BlockedNotice, StepBar, blocked, narrow, refreshReadiness, stepNumber, workflow } from '$lib/shell'
+  import { BlockedNotice, ContinueBar, StepBar, blocked, narrow, refreshReadiness, stepNumber, workflow } from '$lib/shell'
   import LeafletMap from '$lib/ui/LeafletMap.svelte'
   import type { ExportFormat, ExportState, ScopeMode, PlateauTile, ExportJobResult, ExportPreview } from './steps/types'
   import FormatChooser from './steps/FormatChooser.svelte'
@@ -708,6 +708,10 @@
       (format === 'plateau' && !plateauOptions.formats.shapefile && !plateauOptions.formats.dxf) ||
       (format === 'tiles3d' && scope === 'view' && !selectedTiles3dViewUniqueId)
   )
+
+  const exportBarSummary = $derived(
+    outputFolder ? `${formatLabel} → ${outputFolder}` : formatLabel
+  )
 </script>
 
 
@@ -763,12 +767,8 @@
     {:else if format === 'citygml'}
       <CityGmlOptions bind:citygmlOptions />
     {/if}
-
-    <Button variant="primary" class="w-full" onclick={prepareExport} disabled={optionsBlocked}>
-      {preparingPreview ? $t('Export.Prepare.Preparing', 'Preparing...') : $t('Export.Action.Preview', 'Preview Export')}
-    </Button>
   {:else if step === 'review'}
-    <ReviewStep {exportPreview} {exporting} {fmt} {format} {formatLabel} {formatSignedMeters} {outputFolder} {scope} {startExport} />
+    <ReviewStep {exportPreview} {fmt} {format} {formatLabel} {formatSignedMeters} {outputFolder} {scope} />
   {:else if step === 'export'}
     <ExportProgress
       {cesiumPushStatus}
@@ -787,10 +787,20 @@
 {/snippet}
 
 {#snippet backBar()}
-  {#if canGoBack}
-    <div class="shrink-0 border-t border-border px-5 py-2">
-      <Button variant="ghost" size="sm" icon="arrow-left" onclick={goBack}>{$t('Common.Back', 'Back')}</Button>
-    </div>
+  {#if step === 'options' || step === 'review'}
+    <ContinueBar onback={canGoBack ? goBack : undefined} backLabel={$t('Common.Back', 'Back')} context={exportBarSummary}>
+      {#if step === 'options'}
+        <Button variant="primary" iconAfter="arrow-right" onclick={prepareExport} disabled={optionsBlocked} busy={preparingPreview}>
+          {preparingPreview ? $t('Export.Prepare.Preparing', 'Preparing...') : $t('Export.Action.Preview', 'Preview Export')}
+        </Button>
+      {:else if step === 'review' && exportPreview}
+        <Button variant="primary" icon="download" onclick={startExport} disabled={exporting} busy={exporting}>
+          {$t('Export.Action.Export', 'Export')}
+        </Button>
+      {/if}
+    </ContinueBar>
+  {:else if canGoBack}
+    <ContinueBar onback={goBack} backLabel={$t('Common.Back', 'Back')} />
   {/if}
 {/snippet}
 
@@ -803,42 +813,44 @@
     </div>
   </section>
 {:else if showMap}
-  <div class="relative flex h-full min-h-0">
-    <div class="relative min-w-0 flex-1">
-      <LeafletMap
-        bind:this={mapRef}
-        on:overlayClick={handlePlateauTileClick}
-        on:overlayRectangleSelect={handlePlateauRectangleSelect}
-      />
-      {#if step === 'plateau-select' && plateauTiles.length > 0}
-        <PlateauSelectOverlay {fmt} {plateauTiles} {selectAllPlateauTiles} {selectNoPlateauTiles} {selectedPlateauTileCount} />
-      {/if}
-      {#if $narrow && !inspectorOpen}
-        <div class="absolute bottom-8 right-3 z-[1100]">
-          <Button icon="panel-right-open" onclick={() => (inspectorOpen = true)}>{flowStep.label}</Button>
-        </div>
+  <section class="flex h-full min-h-0 flex-col">
+    <div class="relative flex min-h-0 flex-1">
+      <div class="relative min-w-0 flex-1">
+        <LeafletMap
+          bind:this={mapRef}
+          on:overlayClick={handlePlateauTileClick}
+          on:overlayRectangleSelect={handlePlateauRectangleSelect}
+        />
+        {#if step === 'plateau-select' && plateauTiles.length > 0}
+          <PlateauSelectOverlay {fmt} {plateauTiles} {selectAllPlateauTiles} {selectNoPlateauTiles} {selectedPlateauTileCount} />
+        {/if}
+        {#if $narrow && !inspectorOpen}
+          <div class="absolute bottom-8 right-3 z-[1100]">
+            <Button icon="panel-right-open" onclick={() => (inspectorOpen = true)}>{flowStep.label}</Button>
+          </div>
+        {/if}
+      </div>
+
+      {#if !$narrow || inspectorOpen}
+        <aside
+          class="flex w-[300px] shrink-0 flex-col border-l border-border bg-card {$narrow ? 'absolute inset-y-0 right-0 z-[1100] shadow-lg' : ''}"
+          aria-label={formatLabel}
+        >
+          <StepBar compact={showMap} title={flowStep.label} step={stepNumber({ steps: flowSteps, current: flowCurrent })} of={flowSteps.length} promise={formatLabel}>
+            {#snippet actions()}
+              {#if $narrow}
+                <Button variant="ghost" size="sm" icon="x" aria-label={$t('Common.Hide', 'Hide')} onclick={() => (inspectorOpen = false)} />
+              {/if}
+            {/snippet}
+          </StepBar>
+          <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 pb-5">
+            {@render panel()}
+          </div>
+        </aside>
       {/if}
     </div>
-
-    {#if !$narrow || inspectorOpen}
-      <aside
-        class="flex w-[300px] shrink-0 flex-col border-l border-border bg-card {$narrow ? 'absolute inset-y-0 right-0 z-[1100] shadow-lg' : ''}"
-        aria-label={formatLabel}
-      >
-        <StepBar compact={showMap} title={flowStep.label} step={stepNumber({ steps: flowSteps, current: flowCurrent })} of={flowSteps.length} promise={formatLabel}>
-          {#snippet actions()}
-            {#if $narrow}
-              <Button variant="ghost" size="sm" icon="x" aria-label={$t('Common.Hide', 'Hide')} onclick={() => (inspectorOpen = false)} />
-            {/if}
-          {/snippet}
-        </StepBar>
-        <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 pb-5">
-          {@render panel()}
-        </div>
-        {@render backBar()}
-      </aside>
-    {/if}
-  </div>
+    {@render backBar()}
+  </section>
 {:else}
   <!-- No map: the tool takes a readable column on the sheet. -->
   <section class="flex h-full min-h-0 flex-col">

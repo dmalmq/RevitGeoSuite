@@ -12,7 +12,7 @@
   import type { GisAuditFindingItem, GisStandardInspectResponse, StationSendRunResponse, StationSendStateResponse } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Chip, Progress, Result, Table } from '$lib/kit'
-  import { ToolSheet, format } from '$lib/shell'
+  import { ContinueBar, ToolSheet, format } from '$lib/shell'
   import { changeLine } from '$lib/send/changes'
 
   type Phase = 'loading' | 'ready' | 'auditing' | 'blocked' | 'sending' | 'sent'
@@ -155,17 +155,18 @@
     fixture: 'Send.Layer.Fixture',
     level: 'Send.Layer.Level'
   }
+
+  const sendSummary = $derived(
+    folder
+      ? format($t('Send.Summary', 'GIS package → {0}'), folder)
+      : $t('Send.SummaryNoFolder', 'Choose a station folder to send')
+  )
 </script>
 
 <ToolSheet
   title={$t('Send.Title', 'Send to Kanizu')}
   promise={$t('Send.Promise', 'Audit the model and write its GIS package to the station folder. No 3D Tiles, so it takes seconds; Export to Cesium stays for the 3D viewer.')}
 >
-  {#snippet actions()}
-    <Button variant="primary" icon="send" onclick={() => send(false)} disabled={busy || !folder || folderKind === 'missing'} busy={phase === 'auditing' || phase === 'sending'}>
-      {$t('Send.Send', 'Send')}
-    </Button>
-  {/snippet}
 
   <div class="flex flex-col gap-3">
     {#if failure}<Banner tone="danger" onclose={() => (failure = null)}>{failure}</Banner>{/if}
@@ -265,4 +266,12 @@
       </p>
     {/if}
   </div>
+
+  {#snippet footer()}
+    <ContinueBar context={sendSummary}>
+      <Button variant="primary" icon="send" onclick={() => send(false)} disabled={busy || !folder || folderKind === 'missing'} busy={phase === 'auditing' || phase === 'sending'}>
+        {$t('Send.Send', 'Send')}
+      </Button>
+    </ContinueBar>
+  {/snippet}
 </ToolSheet>

@@ -10,13 +10,12 @@
     candidates: GeoreferenceGridCandidate[]
     clearGrids: (...args: any[]) => any
     fmt: (...args: any[]) => any
-    goToPreview: (...args: any[]) => any
     selectAllGrids: (...args: any[]) => any
     selectedGrids: Set<string>
     toggleGrid: (...args: any[]) => any
   }
 
-  let { basePoint, candidates, clearGrids, fmt, goToPreview, selectAllGrids, selectedGrids, toggleGrid }: Props = $props()
+  let { basePoint, candidates, clearGrids, fmt, selectAllGrids, selectedGrids, toggleGrid }: Props = $props()
 </script>
 
 <div class="flex flex-col gap-3">
@@ -34,9 +33,10 @@
     <PointCard
       kind="pbp"
       label={$t('Georef.Wizard.PbpSwCorner', 'Project Base Point (south-west corner)')}
+      eastingMeters={basePoint.easting}
+      northingMeters={basePoint.northing}
       lat={basePoint.lat}
       lon={basePoint.lon}
-      lines={[`E ${basePoint.easting.toFixed(3)} m · N ${basePoint.northing.toFixed(3)} m`]}
     />
   {:else}
     <p class="rounded-card border border-dashed border-input px-3 py-3 text-center text-small text-muted-foreground">
@@ -51,8 +51,4 @@
       </Chip>
     {/each}
   </div>
-
-  <Button variant="primary" size="lg" iconAfter="arrow-right" onclick={goToPreview} disabled={selectedGrids.size === 0 || !basePoint}>
-    {$t('Georef.Wizard.ContinueToPreview', 'Continue to Preview')}
-  </Button>
 </div>

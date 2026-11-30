@@ -297,4 +297,97 @@ describe('GeoreferenceRoute document switching', () => {
     expect(target.textContent).not.toContain('Stale.rvt')
     expect(target.textContent).toContain('The active Revit model was closed')
   })
+
+  it('uses PointCard with shared metres first, labelled Lat/Lon second, named CRS with code, and bottom ContinueBar across steps (rgs-14, rgs-17)', async () => {
+    const { flushSync, mount, unmount } = await import('svelte')
+    const { default: GeoreferenceRoute } = await import('../GeoreferenceRoute.svelte')
+    const flush = async () => {
+      await Promise.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      flushSync()
+    }
+
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const instance = mount(GeoreferenceRoute, { target })
+    cleanupInstance = () => unmount(instance)
+    flushSync()
+
+    const initStateReq = postedMessages.find((m) => m.method === 'georeference.getCurrentState')!
+    const initCrsReq = postedMessages.find((m) => m.method === 'georeference.getAvailableCrs')!
+    const initUndoReq = postedMessages.find((m) => m.method === 'georeference.hasUndoSnapshot')!
+    const initReadyReq = postedMessages.find((m) => m.method === 'readiness.getStatus')!
+
+    reply(initStateReq, {
+      ...pristineState('doc-existing', 'TokyoStation_Concourse.rvt'),
+      existingSetupDetected: true,
+      hasDetectedExistingPointSetup: true,
+      hasStoredGeoInfo: true,
+      storedCrsEpsgCode: 6677,
+      surveyPoint: {
+        name: 'Survey Point',
+        xFeet: 0,
+        yFeet: 0,
+        zFeet: 0,
+        sharedEastWestFeet: 0,
+        sharedNorthSouthFeet: 0,
+        estimatedLatitudeDegrees: 35.6812,
+        estimatedLongitudeDegrees: 139.7671
+      },
+      projectBasePoint: {
+        name: 'Project Base Point',
+        xFeet: -18438.6,
+        yFeet: -116536.7,
+        zFeet: 0,
+        sharedEastWestFeet: -100,
+        sharedNorthSouthFeet: -200,
+        estimatedLatitudeDegrees: 35.6812,
+        estimatedLongitudeDegrees: 139.7671
+      }
+    })
+    reply(initCrsReq, {
+      groups: [{ region: 'Japan', entries: [{ epsgCode: 6677, name: 'JGD2011 / Japan Plane Rectangular CS IX', areaSummary: 'Tokyo' }] }]
+    })
+    reply(initUndoReq, { hasSnapshot: false, summary: '' })
+    reply(initReadyReq, { status: 'Ready', statusMessage: '', findings: [], exportReadiness: { status: 'ready', statusMessage: '', statusTitle: 'Ready', items: [] } })
+    await flush()
+
+    // Review step renders PointCards for Survey Point, Project Base Point, and named CRS.
+    const cards = Array.from(target.querySelectorAll('[data-testid="point-card"]'))
+    expect(cards).toHaveLength(3)
+
+    // Survey Point card shows shared metres FIRST, labelled Lat/Lon SECOND.
+    const surveyChildren = Array.from(cards[0].querySelectorAll('[data-testid="point-card-meters"], [data-testid="point-card-latlon"]'))
+    expect(surveyChildren.map((el) => el.getAttribute('data-testid'))).toEqual(['point-card-meters', 'point-card-latlon'])
+    expect(surveyChildren[0].textContent?.trim()).toBe('E 0.000 m · N 0.000 m')
+    expect(surveyChildren[1].textContent?.trim()).toBe('Lat 35.681200 · Lon 139.767100')
+
+    // CRS card names the CRS with its EPSG code.
+    expect(cards[2].textContent).toContain('JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)')
+
+    // Continue button sits in the bottom ContinueBar, not in the side panel.
+    const continueBar = target.querySelector('[data-testid="continue-bar"]')
+    expect(continueBar).not.toBeNull()
+    const continueBtn = Array.from(continueBar!.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      /Continue/.test(b.textContent ?? '')
+    )
+    expect(continueBtn).toBeDefined()
+    expect(target.querySelector('[data-georef-panel]')!.contains(continueBtn!)).toBe(false)
+
+    // Advance to Confirm -> Apply and confirm PointCard + bottom bar consistency.
+    continueBtn!.click()
+    await flush()
+    expect(target.querySelectorAll('[data-testid="point-card"]')).toHaveLength(3)
+    const toSaveBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="continue-bar"] button')).find((b) =>
+      /Continue to Save/.test(b.textContent ?? '')
+    )!
+    toSaveBtn.click()
+    await flush()
+
+    expect(target.querySelectorAll('[data-testid="point-card"]')).toHaveLength(3)
+    const saveBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="continue-bar"] button')).find((b) =>
+      /Save Metadata/.test(b.textContent ?? '')
+    )
+    expect(saveBtn).toBeDefined()
+  })
 })

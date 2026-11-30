@@ -5,7 +5,8 @@
   Both preview first, plan again in Revit when applied, and run in one transaction each.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, type Snippet } from 'svelte'
+  import { Button as UiButton } from '@ui-sdk/svelte/button'
   import { on, request } from '$lib/bridge/rpc'
   import type {
     GisAuditFindingItem,
@@ -15,9 +16,16 @@
     GisStandardInspectResponse
   } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
-  import { Banner, Button, Card, Checkbox, Chip, Segmented, SummaryStrip, Table, type Tone } from '$lib/kit'
-  import { ToolSheet, format, refreshReadiness } from '$lib/shell'
+  import { Banner, Button, Card, Checkbox, Chip, Icon, Segmented, SummaryStrip, Table, type Tone } from '$lib/kit'
+  import { ContinueBar, ToolSheet, format, refreshReadiness } from '$lib/shell'
   import { allFloorsHint, initiallyTicked, proposalKey, toggled } from '$lib/gisStandard/fixSelection'
+  import {
+    isSetupIncludedInPrepare,
+    prepareActionLabel,
+    prepareDoneLabel,
+    preparePendingLabel,
+    primaryStandardStep
+  } from '$lib/gisStandard/readinessActions'
   import AppliedBanner from './AppliedBanner.svelte'
   import DriftPanel from './DriftPanel.svelte'
   import NetworkPanel from './NetworkPanel.svelte'
@@ -27,6 +35,7 @@
   type Tab = 'standard' | 'parameters' | 'drift' | 'network'
   // #/gis-standard/drift opens on the GDB edits tab: the export page links there.
   let tab = $state<Tab>(window.location.hash.endsWith('/gis-standard/drift') ? 'drift' : 'standard')
+  let tabFooter = $state<Snippet | null>(null)
 
   let model = $state<GisStandardInspectResponse | null>(null)
   let selectedMode = $state<'template' | 'project' | null>(null)
@@ -51,6 +60,41 @@
     return counts
   })
   const busy = $derived(loading || applying !== null || validatingRfa)
+  const readinessMode = $derived<'template' | 'project'>(model?.readiness?.mode === 'template' ? 'template' : 'project')
+  const primaryStep = $derived(primaryStandardStep(model))
+  const setupIncluded = $derived(isSetupIncludedInPrepare(model))
+  const canFix = $derived(!!model && !model.fixBlocker && model.proposals.length > 0)
+  const prepareLabel = $derived(model?.readiness ? prepareActionLabel(model.readiness, $t) : '')
+  const standardFooterSummary = $derived.by(() => {
+    if (!model) return ''
+    if (primaryStep === 'prepareTemplate' && model.readiness) {
+      if (readinessMode === 'template') {
+        const steps = model.setupLines.length + model.readiness.prepareTemplateLines.length
+        return format($t('GisStandard.Readiness.Summary.Template', 'Template · {0} step(s)'), steps)
+      }
+      if (setupIncluded && model.readiness.prepareTemplateLines.length > 0) {
+        return format(
+          $t('GisStandard.Readiness.Summary.ProjectWithSetup', 'Set up model ({0}) · {1} item(s) to create'),
+          model.setupLines.length,
+          model.readiness.prepareTemplateLines.length
+        )
+      }
+      if (model.readiness.prepareTemplateLines.length > 0) {
+        return format(
+          $t('GisStandard.Readiness.Summary.Project', 'Project · {0} item(s) to create'),
+          model.readiness.prepareTemplateLines.length
+        )
+      }
+      return format($t('GisStandard.Setup.Summary', 'Set up model · {0} change(s)'), model.setupLines.length)
+    }
+    if (primaryStep === 'setup') {
+      return format($t('GisStandard.Setup.Summary', 'Set up model · {0} change(s)'), model.setupLines.length)
+    }
+    if (primaryStep === 'fix') {
+      return format($t('GisStandard.Fix.Summary', 'Fix floor types · {0} type(s) selected'), accepted.length)
+    }
+    return ''
+  })
 
   const SEVERITY: Record<string, { tone: Tone; key: string; fallback: string }> = {
     error: { tone: 'danger', key: 'GisStandard.Severity.Error', fallback: 'Error' },
@@ -122,7 +166,7 @@
           kind === 'setup'
             ? $t('GisStandard.Setup.Done', 'Set up model applied')
             : kind === 'prepareTemplate'
-              ? $t('GisStandard.Readiness.PrepareTemplate.Done', 'Template prepared')
+              ? prepareDoneLabel(readinessMode, $t)
               : format($t('GisStandard.Fix.Done', '{0} floor type(s) fixed'), accepted.length - response.skipped.length),
         log: response.log,
         skipped: response.skipped
@@ -251,9 +295,9 @@
     />
 
     {#if tab === 'parameters'}
-      <ParametersPanel />
+      <ParametersPanel onfooter={(snippet) => (tabFooter = snippet)} />
     {:else if tab === 'drift'}
-      <DriftPanel />
+      <DriftPanel onfooter={(snippet) => (tabFooter = snippet)} />
     {:else if tab === 'network'}
       <NetworkPanel />
     {:else}
@@ -284,12 +328,10 @@
           <ReadinessChecklist
             readiness={model.readiness}
             {busy}
-            preparingTemplate={applying === 'prepareTemplate'}
             {validatingRfa}
             {rfaResult}
             {rfaError}
             onModeChange={changeReadinessMode}
-            onPrepareTemplate={() => apply('prepareTemplate')}
             onValidateRfaFolder={validateRfaFolder}
             onSelectElements={select}
             onDismissRfaError={() => (rfaError = null)}
@@ -305,10 +347,10 @@
             </ul>
           {/if}
           {#snippet actions()}
-            {#if model && model.setupLines.length > 0}
-              <Button variant="primary" icon="check" onclick={() => apply('setup')} disabled={busy} busy={applying === 'setup'}>
-                {format($t('GisStandard.Setup.Apply', 'Apply {0} change(s)'), model.setupLines.length)}
-              </Button>
+            {#if setupIncluded}
+              <span class="text-small text-muted-foreground" data-testid="setup-included-note">
+                {$t('GisStandard.Setup.IncludedAbove', 'Included in the step above')}
+              </span>
             {/if}
           {/snippet}
         </Card>
@@ -382,13 +424,6 @@
               </ul>
             </details>
           {/if}
-          {#snippet actions()}
-            {#if model && !model.fixBlocker && model.proposals.length > 0}
-              <Button variant="primary" icon="check" onclick={() => apply('fix')} disabled={busy || accepted.length === 0} busy={applying === 'fix'}>
-                {format($t('GisStandard.Fix.Apply', 'Apply to {0} type(s)'), accepted.length)}
-              </Button>
-            {/if}
-          {/snippet}
         </Card>
 
         <Card title={$t('GisStandard.Audit.Title', 'Audit')} description={$t('GisStandard.Audit.Description', 'What would need fixing by hand after a GDB export. Errors make the export come out wrong; warnings make it guess.')}>
@@ -418,4 +453,41 @@
       {/if}
     {/if}
   </div>
+
+  {#snippet footer()}
+    {#if tab === 'standard' && model && primaryStep !== null}
+      <ContinueBar context={standardFooterSummary}>
+        {#if canFix && primaryStep !== 'fix'}
+          <Button variant="secondary" icon="check" onclick={() => apply('fix')} disabled={busy || accepted.length === 0} busy={applying === 'fix'}>
+            {format($t('GisStandard.Fix.Apply', 'Apply to {0} type(s)'), accepted.length)}
+          </Button>
+        {/if}
+        {#if primaryStep === 'prepareTemplate' && model.readiness}
+          <UiButton
+            disabled={busy || !model.readiness.canPrepareTemplate}
+            pendingAnnouncement={preparePendingLabel(readinessMode, $t)}
+            onclick={() => apply('prepareTemplate')}
+            class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-control border border-primary bg-primary px-3 text-body font-medium leading-none text-primary-foreground transition-colors hover:enabled:bg-primary/90 data-disabled:cursor-not-allowed data-disabled:opacity-55 data-pending:opacity-75"
+          >
+            {#if applying === 'prepareTemplate'}
+              <Icon name="loader-circle" size={14} class="animate-spin kit-loading" />
+            {:else}
+              <Icon name="layers" size={14} />
+            {/if}
+            {prepareLabel}
+          </UiButton>
+        {:else if primaryStep === 'setup'}
+          <Button variant="primary" icon="check" onclick={() => apply('setup')} disabled={busy} busy={applying === 'setup'}>
+            {format($t('GisStandard.Setup.Apply', 'Apply {0} change(s)'), model.setupLines.length)}
+          </Button>
+        {:else if primaryStep === 'fix'}
+          <Button variant="primary" icon="check" onclick={() => apply('fix')} disabled={busy || accepted.length === 0} busy={applying === 'fix'}>
+            {format($t('GisStandard.Fix.Apply', 'Apply to {0} type(s)'), accepted.length)}
+          </Button>
+        {/if}
+      </ContinueBar>
+    {:else if (tab === 'drift' || tab === 'parameters') && tabFooter}
+      {@render tabFooter()}
+    {/if}
+  {/snippet}
 </ToolSheet>

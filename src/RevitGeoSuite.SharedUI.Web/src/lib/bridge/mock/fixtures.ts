@@ -20,11 +20,13 @@ import type {
 
 export type MockScenario = 'existing' | 'fresh'
 
-const point = (name: string): GeoreferenceBasePointSnapshot => ({
+const point = (name: string, sharedEastWestFeet = 0, sharedNorthSouthFeet = 0): GeoreferenceBasePointSnapshot => ({
   name,
   xFeet: -18438.6,
   yFeet: -116536.7,
   zFeet: 10.5,
+  sharedEastWestFeet,
+  sharedNorthSouthFeet,
   estimatedLatitudeDegrees: 35.6812,
   estimatedLongitudeDegrees: 139.7671
 })
@@ -40,9 +42,9 @@ export function currentState(scenario: MockScenario): GeoreferenceCurrentStateRe
     hasStoredGeoInfo: existing,
     isReadOnly: false,
     isSupportedDocument: true,
-    projectBasePoint: point('Project Base Point'),
+    projectBasePoint: point('Project Base Point', -18438.6, -116536.7),
     projectPosition: {} as GeoreferenceCurrentStateResponse['projectPosition'],
-    surveyPoint: point('Survey Point'),
+    surveyPoint: point('Survey Point', 0, 0),
     statusMessage: '',
     storedCrsEpsgCode: existing ? 6677 : undefined,
     storedOriginLatitude: existing ? 35.6812 : undefined,

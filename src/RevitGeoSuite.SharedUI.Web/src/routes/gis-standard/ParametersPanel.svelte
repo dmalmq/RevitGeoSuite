@@ -4,13 +4,16 @@
   transaction. Only cells that changed are written.
 -->
 <script lang="ts">
+  import { onDestroy, type Snippet } from 'svelte'
   import { request } from '$lib/bridge/rpc'
   import type { GisParameterChangeItem, GisParametersReadResponse, GisStandardApplyResponse } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Checkbox, Table } from '$lib/kit'
-  import { format } from '$lib/shell'
+  import { ContinueBar, format } from '$lib/shell'
   import AppliedBanner from './AppliedBanner.svelte'
   import ProblemList from './ProblemList.svelte'
+
+  let { onfooter }: { onfooter?: (snippet: Snippet | null) => void } = $props()
 
   let working = $state<'write' | 'read' | 'apply' | null>(null)
   let error = $state<string | null>(null)
@@ -64,7 +67,26 @@
 
   const empty = (value: string) => (value.length ? value : $t('GisStandard.Empty', '(empty)'))
   const key = (change: GisParameterChangeItem) => `${change.kind} ${change.elementId}`
+  const hasActions = $derived(!!preview && preview.changes.length > 0)
+  const footerSummary = $derived(
+    preview ? format($t('GisStandard.Parameters.Summary', '{0} change(s) from {1}'), ticked.length, preview.path) : ''
+  )
+
+  $effect(() => {
+    onfooter?.(hasActions ? footerBar : null)
+  })
+  onDestroy(() => onfooter?.(null))
 </script>
+
+{#snippet footerBar()}
+  {#if hasActions && preview}
+    <ContinueBar context={footerSummary}>
+      <Button variant="primary" icon="check" onclick={apply} disabled={working !== null || ticked.length === 0} busy={working === 'apply'}>
+        {format($t('GisStandard.Parameters.Apply', 'Write {0} change(s)'), ticked.length)}
+      </Button>
+    </ContinueBar>
+  {/if}
+{/snippet}
 
 <div class="flex flex-col gap-3">
   {#if error}<Banner tone="danger" onclose={() => (error = null)}>{error}</Banner>{/if}
@@ -128,13 +150,9 @@
         problems={preview.problems}
         title={format($t('GisStandard.Parameters.NotWritten', '{0} edit(s) not written: each line says whether its row or only that cell is skipped'), preview.problems.length)}
       />
-      {#snippet actions()}
-        {#if preview && preview.changes.length > 0}
-          <Button variant="primary" icon="check" onclick={apply} disabled={working !== null || ticked.length === 0} busy={working === 'apply'}>
-            {format($t('GisStandard.Parameters.Apply', 'Write {0} change(s)'), ticked.length)}
-          </Button>
-        {/if}
-      {/snippet}
     </Card>
+  {/if}
+  {#if !onfooter}
+    {@render footerBar()}
   {/if}
 </div>

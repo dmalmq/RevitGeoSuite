@@ -12,7 +12,7 @@
   import { t } from '$lib/i18n'
   import { Button, Checkbox, Select } from '$lib/kit'
   import { format } from '$lib/shell'
-  import { outlineDrawing } from '$lib/gisStandard/driftReview'
+  import { outlineDrawing, shapeNeedsFloorType, sortShapeEdits } from '$lib/gisStandard/driftReview'
 
   let {
     shapes,
@@ -35,6 +35,20 @@
 
   let shown = $state<string | null>(null)
   let showing = $state<string | null>(null)
+  let listEl = $state<HTMLUListElement | null>(null)
+
+  const orderedShapes = $derived(sortShapeEdits(shapes, unticked, types))
+  const untypedShapes = $derived(orderedShapes.filter((shape) => shapeNeedsFloorType(shape, unticked, types)))
+  const firstUntyped = $derived(untypedShapes[0] ?? null)
+
+  function scrollToShape(uniqueId: string) {
+    const card = Array.from(listEl?.querySelectorAll<HTMLLIElement>('[data-shape-id]') ?? []).find(
+      (el) => el.dataset.shapeId === uniqueId
+    )
+    if (!card) return
+    card.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    card.querySelector<HTMLSelectElement>('select')?.focus()
+  }
 
   // The preview belongs to this list: leaving the page takes it out of the Revit view.
   onDestroy(() => {
@@ -68,17 +82,31 @@
 </script>
 
 <div class="mt-3 flex flex-col gap-2" data-testid="shape-edits">
-  <div class="flex items-baseline justify-between gap-2">
-    <h3 class="text-body font-medium">{format($t('GisStandard.Shapes.Title', 'Shape edits ({0})'), shapes.length)}</h3>
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <div class="flex flex-wrap items-baseline gap-2">
+      <h3 class="text-body font-medium">{format($t('GisStandard.Shapes.Title', 'Shape edits ({0})'), shapes.length)}</h3>
+      {#if firstUntyped}
+        <button
+          type="button"
+          class="cursor-pointer text-left text-small font-medium text-warning-text underline underline-offset-2 hover:opacity-80"
+          data-testid="shapes-needs-type-link"
+          onclick={() => scrollToShape(firstUntyped.uniqueId)}
+        >
+          {untypedShapes.length === 1
+            ? $t('GisStandard.Shapes.NeedsTypeOne', '1 hand-drawn unit needs a floor type')
+            : format($t('GisStandard.Shapes.NeedsTypeMany', '{0} hand-drawn units need a floor type'), untypedShapes.length)}
+        </button>
+      {/if}
+    </div>
     <p class="text-small text-muted-foreground">
       <span class="mr-1 inline-block h-0.5 w-4 bg-muted-foreground align-middle"></span>{$t('GisStandard.Shapes.Now', 'floor now')}
       <span class="mr-1 ml-3 inline-block h-0.5 w-4 bg-warning align-middle"></span>{$t('GisStandard.Shapes.Gdb', 'GDB outline')}
     </p>
   </div>
-  <ul class="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2">
-    {#each shapes as shape (shape.uniqueId)}
+  <ul bind:this={listEl} class="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2">
+    {#each orderedShapes as shape (shape.uniqueId)}
       {@const drawing = outlineDrawing(shape.before, shape.after)}
-      <li class="flex flex-col gap-2 rounded-md border border-border p-2" data-testid="shape-edit">
+      <li class="flex flex-col gap-2 rounded-md border border-border p-2" data-testid="shape-edit" data-shape-id={shape.uniqueId}>
         <label class="flex items-start gap-2">
           <Checkbox checked={!unticked.has(shape.uniqueId)} {disabled} onchange={(event) => toggle(shape.uniqueId, event.currentTarget.checked)} aria-label={shape.label} />
           <span class="min-w-0">

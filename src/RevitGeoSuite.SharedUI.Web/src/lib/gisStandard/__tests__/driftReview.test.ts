@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canKeepRevit, driftSource, initialShapeTypes, initiallyUnticked, modelMismatch, needsConfirm, outlineDrawing, shapesInitiallyUnticked } from '../driftReview'
+import { canKeepRevit, driftSource, initialShapeTypes, initiallyUnticked, modelMismatch, needsConfirm, outlineDrawing, shapeNeedsFloorType, shapesInitiallyUnticked, sortShapeEdits } from '../driftReview'
 
 const change = (conflict: boolean) => ({
   uniqueId: 'u', layer: 'unit', field: 'name', feature: 'f', parameter: 'name', binding: 'instance',
@@ -64,6 +64,33 @@ describe('shape edits', () => {
 
   it('asks for a type the model does not have yet', () => {
     expect(initialShapeTypes([{ uniqueId: 'handDrawn:0', kind: 'create', typeName: 'j ラチ外店舗_床' }], ['j ラチ内店舗_床'])).toEqual({})
+  })
+
+  it('sorts ticked hand-drawn units needing a floor type first while keeping relative order otherwise', () => {
+    const items = [
+      { uniqueId: 'r-1', kind: 'reshape' },
+      { uniqueId: 'c-typed', kind: 'create' },
+      { uniqueId: 'r-2', kind: 'split' },
+      { uniqueId: 'c-missing-1', kind: 'create' },
+      { uniqueId: 'c-unticked', kind: 'create' },
+      { uniqueId: 'c-missing-2', kind: 'create' }
+    ]
+    const unticked = new Set(['c-unticked'])
+    const types = { 'c-typed': 'j ラチ外店舗_床' }
+
+    expect(shapeNeedsFloorType(items[3], unticked, types)).toBe(true)
+    expect(shapeNeedsFloorType(items[4], unticked, types)).toBe(false)
+    expect(shapeNeedsFloorType(items[1], unticked, types)).toBe(false)
+
+    const sorted = sortShapeEdits(items, unticked, types)
+    expect(sorted.map((s) => s.uniqueId)).toEqual([
+      'c-missing-1',
+      'c-missing-2',
+      'r-1',
+      'c-typed',
+      'r-2',
+      'c-unticked'
+    ])
   })
 
   it('draws both outlines in one square with north up', () => {
