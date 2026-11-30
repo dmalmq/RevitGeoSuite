@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '$lib/i18n'
   import { Icon } from '$lib/kit'
+  import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
   import { mapCursor } from './cursor'
   import { findingHintKey, findingTitleKey, goToProblem, problems, readiness, targetFor } from './readiness'
   import type { ReadinessStatus } from './status'
@@ -14,6 +15,8 @@
   // model, not its georeference, and has nowhere to be fixed, so it shows without the subject. The subject keeps its own spacing ("Georeference: "
   // ends in a space, the Japanese full-width colon needs none), so no gap follows it.
   let { documentName = '', crs = '', meshCode = '' }: { documentName?: string; crs?: string; meshCode?: string } = $props()
+
+  const crsDisplay = $derived(crs ? formatCrsLabel(crs, $t) : '')
 
   const status = $derived<ReadinessStatus>($readiness.status)
   const first = $derived($problems[0] ?? null)
@@ -45,8 +48,8 @@
   {#if documentName}
     <span class="flex min-w-0 items-center gap-1.5"><Icon name="file" size={12} /><span class="truncate">{documentName}</span></span>
   {/if}
-  {#if crs}
-    <span class="flex items-center gap-1.5 font-mono"><Icon name="globe" size={12} />{crs}</span>
+  {#if crsDisplay}
+    <span class="flex min-w-0 items-center gap-1.5" title={crsDisplay}><Icon name="globe" size={12} class="shrink-0" /><span class="truncate">{crsDisplay}</span></span>
   {/if}
   {#if meshCode}
     <span class="flex items-center gap-1.5 font-mono"><Icon name="grid-3x3" size={12} />{meshCode}</span>

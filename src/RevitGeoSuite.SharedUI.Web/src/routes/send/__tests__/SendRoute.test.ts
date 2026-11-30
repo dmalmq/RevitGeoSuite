@@ -157,4 +157,16 @@ describe('SendRoute document switching', () => {
 
     expect(sent('station.send.getState')).toHaveLength(1)
   })
+
+  it('places Send in the bottom bar with the GIS package summary to its left and keeps the header free of committing buttons (rgs-17)', async () => {
+    const target = await mountRoute()
+
+    const header = target.querySelector('header')!
+    expect(Array.from(header.querySelectorAll('button')).some((b) => /^\s*Send\s*$/.test(b.textContent ?? ''))).toBe(false)
+
+    const continueBar = target.querySelector('[data-testid="continue-bar"]')
+    expect(continueBar).not.toBeNull()
+    expect(continueBar!.textContent).toContain('GIS package → station')
+    expect(continueBar!.contains(sendButton(target))).toBe(true)
+  })
 })

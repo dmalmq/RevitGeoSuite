@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import { startJob } from '$lib/bridge/jobs'
   import { on, request } from '$lib/bridge/rpc'
+  import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
   import { parseManualCoordinate } from '$lib/georeference/manualCoordinate'
   import type {
     GeoreferenceGridCandidate,
@@ -17,7 +18,7 @@
   import { filterPlateauAreas, hasPlateauAreaCoordinates } from '$lib/search/plateauAreaSearch'
   import { notifyProjectContextChanged } from '$lib/projectContext'
   import { Banner, Button } from '$lib/kit'
-  import { StepBar, focusRequest, narrow, readiness, refreshReadiness, stepNumber, takeFocusRequest, workflow, type ProblemTarget } from '$lib/shell'
+  import { ContinueBar, StepBar, focusRequest, narrow, readiness, refreshReadiness, stepNumber, takeFocusRequest, workflow, type ProblemTarget } from '$lib/shell'
   import LeafletMap from '$lib/ui/LeafletMap.svelte'
   import type { AreaInputMode, CrsGroup } from './steps/types'
   import ReviewStep from './steps/ReviewStep.svelte'
@@ -674,7 +675,18 @@
     }
   })
 
-  const selectedCrsName = $derived(allCrsOptions.find(o => o.code === selectedCrs)?.name ?? selectedCrs)
+  const selectedCrsRawName = $derived(allCrsOptions.find(o => o.code === selectedCrs)?.name)
+  const selectedCrsDisplay = $derived(formatCrsLabel(selectedCrs, $t, selectedCrsRawName))
+  const storedCrsRawName = $derived(
+    currentState?.storedCrsEpsgCode != null
+      ? allCrsOptions.find(o => o.code === `EPSG:${currentState?.storedCrsEpsgCode}`)?.name
+      : undefined
+  )
+  const storedCrsDisplay = $derived(
+    currentState?.storedCrsEpsgCode != null
+      ? formatCrsLabel(currentState.storedCrsEpsgCode, $t, storedCrsRawName)
+      : ''
+  )
   const selectedMeshCodes = $derived(Array.from(selectedGrids).sort())
   const areaSearchResults = $derived(
     filterPlateauAreas(areaSearchCatalog, areaSearchText, {
@@ -731,156 +743,261 @@
 
   // Below the fold width the inspector floats over the map and can be tucked away.
   let inspectorOpen = $state(true)
+
+  function goBackStep() {
+    if (currentStep === 'crs' || currentStep === 'confirm') currentStep = 'review'
+    else if (currentStep === 'area') currentStep = 'crs'
+    else if (currentStep === 'grids') currentStep = 'area'
+    else if (currentStep === 'preview') currentStep = basePointSource === 'manual' ? 'area' : 'grids'
+    else if (currentStep === 'apply') currentStep = isConfirmExistingSetupMode ? 'confirm' : 'preview'
+  }
+
+  const backButtonLabel = $derived.by(() => {
+    if (currentStep === 'preview') {
+      return basePointSource === 'manual'
+        ? $t('Georef.Wizard.BackToCoordinates', 'Back to Coordinates')
+        : $t('Georef.Wizard.BackToGrids', 'Back to Grids')
+    }
+    if (currentStep === 'apply') {
+      return isConfirmExistingSetupMode
+        ? $t('Georef.Wizard.BackToConfirmBtn', 'Back to Confirm')
+        : $t('Georef.Wizard.BackToPreview', 'Back to Preview')
+    }
+    return $t('Common.Back', 'Back')
+  })
+
+  const showBackInFooter = $derived(currentStep !== 'review' && !(currentStep === 'apply' && applyResult))
+  const showFooterBar = $derived(
+    !(currentStep === 'apply' && applyResult) &&
+    !(currentStep === 'review' && (currentStateLoading || !!currentStateError || !currentState || !currentState.isSupportedDocument))
+  )
+
+  const footerSummary = $derived.by(() => {
+    if (currentStep === 'review') {
+      if (!currentState) return ''
+      if (!treatAsExistingSetup) return currentState.documentTitle || ''
+      return overrideExistingSetup
+        ? $t('Georef.Summary.New', 'Set up new coordinates')
+        : fmt($t('Georef.Summary.Keep', 'Keep setup · {0}'), storedCrsDisplay || currentState.documentTitle)
+    }
+    if (currentStep === 'crs') return selectedCrsDisplay
+    if (currentStep === 'confirm') return fmt($t('Georef.Summary.Confirm', 'Save metadata · {0}'), selectedCrsDisplay)
+    if (currentStep === 'area') {
+      if (inputMode === 'manual') return selectedCrsDisplay
+      if (inputMode === 'search') {
+        return selectedAreaSearchArea
+          ? (selectedAreaSearchArea.displayLabel || selectedAreaSearchArea.label || selectedAreaSearchArea.code)
+          : ''
+      }
+      return $t('Georef.Wizard.MapHint.Area', 'Click on the map to choose your project area')
+    }
+    if (currentStep === 'grids') return fmt($t('Georef.Wizard.GridsSelected', '{0} of {1} grids selected'), selectedGrids.size, candidates.length)
+    if (currentStep === 'preview') return selectedCrsDisplay
+    if (currentStep === 'apply') {
+      return isConfirmExistingSetupMode
+        ? fmt($t('Georef.Summary.Confirm', 'Save metadata · {0}'), selectedCrsDisplay)
+        : fmt($t('Georef.Summary.Apply', 'Apply · {0}'), selectedCrsDisplay)
+    }
+    return ''
+  })
 </script>
 
-<div class="relative flex h-full min-h-0">
-  <div class="relative min-w-0 flex-1">
-    <LeafletMap
-      bind:this={mapRef}
-      on:pointSelected={handleMapClick}
-      on:overlayClick={handleOverlayClick}
-      on:overlayRectangleSelect={handleRectangleSelect}
-    />
+<section class="flex h-full min-h-0 flex-col">
+  <div class="relative flex min-h-0 flex-1">
+    <div class="relative min-w-0 flex-1">
+      <LeafletMap
+        bind:this={mapRef}
+        on:pointSelected={handleMapClick}
+        on:overlayClick={handleOverlayClick}
+        on:overlayRectangleSelect={handleRectangleSelect}
+      />
 
-    {#if (currentStep === 'area' && inputMode === 'map') || currentStep === 'grids'}
-      <div class="pointer-events-none absolute left-1/2 top-3 z-[500] -translate-x-1/2 rounded-control border border-border bg-card/95 px-3 py-1 text-small text-foreground shadow-sm">
-        {currentStep === 'grids'
-          ? $t('Georef.Wizard.MapHint.Grids', 'Click grids to toggle · Shift+drag to select an area')
-          : $t('Georef.Wizard.MapHint.Area', 'Click on the map to choose your project area')}
-      </div>
-    {/if}
+      {#if (currentStep === 'area' && inputMode === 'map') || currentStep === 'grids'}
+        <div class="pointer-events-none absolute left-1/2 top-3 z-[500] -translate-x-1/2 rounded-control border border-border bg-card/95 px-3 py-1 text-small text-foreground shadow-sm">
+          {currentStep === 'grids'
+            ? $t('Georef.Wizard.MapHint.Grids', 'Click grids to toggle · Shift+drag to select an area')
+            : $t('Georef.Wizard.MapHint.Area', 'Click on the map to choose your project area')}
+        </div>
+      {/if}
 
-    {#if $narrow && !inspectorOpen}
-      <div class="absolute right-3 top-3 z-[1100]">
-        <Button icon="panel-right-open" onclick={() => (inspectorOpen = true)}>{activeStep.label}</Button>
-      </div>
+      {#if $narrow && !inspectorOpen}
+        <div class="absolute right-3 top-3 z-[1100]">
+          <Button icon="panel-right-open" onclick={() => (inspectorOpen = true)}>{activeStep.label}</Button>
+        </div>
+      {/if}
+    </div>
+
+    {#if !$narrow || inspectorOpen}
+      <aside
+        class="flex w-[300px] shrink-0 flex-col border-l border-border bg-card {$narrow ? 'absolute inset-y-0 right-0 z-[1100] shadow-lg' : ''}"
+        aria-label={$t('Georef.Wizard.SetupSteps', 'Setup Steps')}
+        data-georef-panel
+      >
+        {#if $narrow}
+          <StepBar compact title={activeStep.label} step={activeStepNumber} of={steps.length} promise={activeStep.description}>
+            {#snippet actions()}
+              <Button variant="ghost" size="sm" icon="x" aria-label={$t('Common.Hide', 'Hide')} onclick={() => (inspectorOpen = false)} />
+            {/snippet}
+          </StepBar>
+        {:else}
+          <StepBar compact title={activeStep.label} step={activeStepNumber} of={steps.length} promise={activeStep.description} />
+        {/if}
+
+        <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 pb-5">
+          {#if error}
+            <Banner tone="danger">{error}</Banner>
+          {/if}
+
+          {#if currentStep === 'review'}
+            <ReviewStep
+              {currentState}
+              {currentStateError}
+              {currentStateLoading}
+              {hasUndoSnapshot}
+              bind:overrideExistingSetup
+              {revertGeoreference}
+              {reverting}
+              storedCrsName={storedCrsRawName}
+              {treatAsExistingSetup}
+              {undoSummary}
+            />
+          {:else if currentStep === 'crs'}
+            <CrsStep
+              {crsGroups}
+              {crsLoading}
+              bind:selectedCrs
+            />
+          {:else if currentStep === 'confirm'}
+            <ConfirmStep
+              {crsGroups}
+              {crsLoading}
+              {currentState}
+              bind:selectedCrs
+              storedCrsName={storedCrsRawName}
+            />
+          {:else if currentStep === 'area'}
+            <AreaStep
+              {areaSearchCatalog}
+              {areaSearchCatalogCancel}
+              {areaSearchCatalogLoading}
+              {areaSearchCatalogProgress}
+              {areaSearchLocationLoading}
+              {areaSearchResults}
+              {areaSearchText}
+              {basePoint}
+              {basePointSource}
+              {fmt}
+              {handleAreaSearchInput}
+              {inputMode}
+              {loadAreaSearchCatalog}
+              bind:manualEasting
+              bind:manualNorthing
+              {selectAreaSearchArea}
+              {selectedAreaSearchArea}
+              {selectedAreaSearchLocation}
+              {selectedCrsDisplay}
+              {setInputMode}
+              {surveyOrigin}
+            />
+          {:else if currentStep === 'grids'}
+            <GridsStep
+              {basePoint}
+              {candidates}
+              {clearGrids}
+              {fmt}
+              {selectAllGrids}
+              {selectedGrids}
+              {toggleGrid}
+            />
+          {:else if currentStep === 'preview'}
+            <PreviewStep
+              {basePoint}
+              {basePointSource}
+              {currentState}
+              {fmt}
+              {hasStoredCrs}
+              {selectedCrsDisplay}
+              {selectedMeshCodes}
+              storedCrsName={storedCrsRawName}
+              {surveyOrigin}
+            />
+          {:else if currentStep === 'apply'}
+            <ApplyStep
+              {applyResult}
+              {basePoint}
+              {basePointSource}
+              {currentState}
+              {fmt}
+              {isConfirmExistingSetupMode}
+              reset={resetWizard}
+              {selectedCrsDisplay}
+              {selectedMeshCodes}
+              {surveyOrigin}
+            />
+          {/if}
+        </div>
+      </aside>
     {/if}
   </div>
 
-  {#if !$narrow || inspectorOpen}
-    <aside
-      class="flex w-[300px] shrink-0 flex-col border-l border-border bg-card {$narrow ? 'absolute inset-y-0 right-0 z-[1100] shadow-lg' : ''}"
-      aria-label={$t('Georef.Wizard.SetupSteps', 'Setup Steps')}
-      data-georef-panel
+  {#if showFooterBar}
+    <ContinueBar
+      onback={showBackInFooter ? goBackStep : undefined}
+      backLabel={backButtonLabel}
+      backDisabled={applying || confirmingCrs}
+      context={footerSummary}
     >
-      {#if $narrow}
-        <StepBar compact title={activeStep.label} step={activeStepNumber} of={steps.length} promise={activeStep.description}>
-          {#snippet actions()}
-            <Button variant="ghost" size="sm" icon="x" aria-label={$t('Common.Hide', 'Hide')} onclick={() => (inspectorOpen = false)} />
-          {/snippet}
-        </StepBar>
-      {:else}
-        <StepBar compact title={activeStep.label} step={activeStepNumber} of={steps.length} promise={activeStep.description} />
-      {/if}
-
-      <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 pb-5">
-        {#if error}
-          <Banner tone="danger">{error}</Banner>
-        {/if}
-
-        {#if currentStep === 'review'}
-          <ReviewStep
-            {currentState}
-            {currentStateError}
-            {currentStateLoading}
-            bind:currentStep
-            {hasUndoSnapshot}
-            bind:overrideExistingSetup
-            {revertGeoreference}
-            {reverting}
-            {treatAsExistingSetup}
-            {undoSummary}
-          />
-        {:else if currentStep === 'crs'}
-          <CrsStep
-            {confirmCrs}
-            {confirmingCrs}
-            {crsGroups}
-            {crsLoading}
-            bind:selectedCrs
-          />
-        {:else if currentStep === 'confirm'}
-          <ConfirmStep
-            {crsGroups}
-            {crsLoading}
-            {currentState}
-            bind:currentStep
-            {markComplete}
-            bind:selectedCrs
-          />
-        {:else if currentStep === 'area'}
-          <AreaStep
-            {areaSearchCatalog}
-            {areaSearchCatalogCancel}
-            {areaSearchCatalogLoading}
-            {areaSearchCatalogProgress}
-            {areaSearchLocationLoading}
-            {areaSearchResults}
-            {areaSearchText}
-            {basePoint}
-            {basePointSource}
-            {fmt}
-            {handleAreaSearchInput}
-            {inputMode}
-            {loadAreaSearchCatalog}
-            {loadGridsFromSearch}
-            bind:manualEasting
-            bind:manualNorthing
-            {resolveManualBasePoint}
-            {selectAreaSearchArea}
-            {selectedAreaSearchArea}
-            {selectedAreaSearchLocation}
-            {selectedCrsName}
-            {setInputMode}
-            {surveyOrigin}
-          />
-        {:else if currentStep === 'grids'}
-          <GridsStep
-            {basePoint}
-            {candidates}
-            {clearGrids}
-            {fmt}
-            {goToPreview}
-            {selectAllGrids}
-            {selectedGrids}
-            {toggleGrid}
-          />
-        {:else if currentStep === 'preview'}
-          <PreviewStep
-            {basePoint}
-            {basePointSource}
-            {currentState}
-            bind:currentStep
-            {fmt}
-            {hasStoredCrs}
-            {selectedCrs}
-            {selectedMeshCodes}
-            {surveyOrigin}
-          />
-        {:else if currentStep === 'apply'}
-          <ApplyStep
-            {applyGeoreference}
-            {applyResult}
-            {applying}
-            {basePoint}
-            {basePointSource}
-            {currentState}
-            bind:currentStep
-            {fmt}
-            {isConfirmExistingSetupMode}
-            reset={resetWizard}
-            {selectedCrsName}
-            {selectedMeshCodes}
-            {surveyOrigin}
-          />
-        {/if}
-      </div>
-
-      {#if currentStep !== 'review' && currentStep !== 'apply'}
-        <div class="shrink-0 border-t border-border px-5 py-2">
+      {#snippet left()}
+        {#if currentStep !== 'review' && currentStep !== 'apply'}
           <Button variant="ghost" size="sm" icon="rotate-ccw" onclick={resetWizard}>{$t('Georef.Wizard.Reset', 'Reset')}</Button>
-        </div>
+        {/if}
+      {/snippet}
+
+      {#if currentStep === 'review' && currentState && currentState.isSupportedDocument}
+        {#if treatAsExistingSetup}
+          <Button variant="primary" iconAfter="arrow-right" onclick={() => (currentStep = overrideExistingSetup ? 'crs' : 'confirm')}>
+            {$t('Common.Continue', 'Continue')}
+          </Button>
+        {:else}
+          <Button variant="primary" iconAfter="arrow-right" onclick={() => (currentStep = 'crs')}>
+            {$t('Georef.Wizard.SetupNew', 'Set up new coordinates')}
+          </Button>
+        {/if}
+      {:else if currentStep === 'crs'}
+        <Button variant="primary" iconAfter="arrow-right" busy={confirmingCrs} onclick={confirmCrs}>
+          {confirmingCrs ? $t('Georef.Wizard.Resolving', 'Resolving…') : $t('Georef.Wizard.ConfirmCrs', 'Confirm CRS')}
+        </Button>
+      {:else if currentStep === 'confirm'}
+        <Button variant="primary" iconAfter="arrow-right" onclick={() => { markComplete('confirm'); currentStep = 'apply' }}>
+          {$t('Georef.Wizard.ContinueToSave', 'Continue to Save')}
+        </Button>
+      {:else if currentStep === 'area'}
+        {#if inputMode === 'manual'}
+          <Button variant="primary" iconAfter="arrow-right" onclick={resolveManualBasePoint}>
+            {$t('Georef.Wizard.UseExactCoordinates', 'Use Exact Coordinates')}
+          </Button>
+        {:else if inputMode === 'search' && selectedAreaSearchArea}
+          <Button variant="primary" iconAfter="arrow-right" onclick={loadGridsFromSearch} disabled={!selectedAreaSearchLocation || areaSearchLocationLoading}>
+            {$t('Georef.Wizard.LoadGrids', 'Load Grids')}
+          </Button>
+        {/if}
+      {:else if currentStep === 'grids'}
+        <Button variant="primary" iconAfter="arrow-right" onclick={goToPreview} disabled={selectedGrids.size === 0 || !basePoint}>
+          {$t('Georef.Wizard.ContinueToPreview', 'Continue to Preview')}
+        </Button>
+      {:else if currentStep === 'preview'}
+        <Button variant="primary" iconAfter="arrow-right" onclick={() => (currentStep = 'apply')}>
+          {$t('Georef.Wizard.ApplyChanges', 'Apply Changes')}
+        </Button>
+      {:else if currentStep === 'apply' && !applyResult}
+        <Button variant="primary" onclick={applyGeoreference} busy={applying}>
+          {#if isConfirmExistingSetupMode}
+            {applying ? $t('Georef.Wizard.Saving', 'Saving…') : $t('Georef.Wizard.SaveMetadata', 'Save Metadata')}
+          {:else}
+            {applying ? $t('Georef.Wizard.Applying', 'Applying…') : $t('Georef.Wizard.ConfirmApply', 'Confirm Apply')}
+          {/if}
+        </Button>
       {/if}
-    </aside>
+    </ContinueBar>
   {/if}
-</div>
+</section>

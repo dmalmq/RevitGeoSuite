@@ -31,12 +31,10 @@
   interface Props {
     readiness: GisReadinessSummary
     busy: boolean
-    preparingTemplate: boolean
     validatingRfa: boolean
     rfaResult: GisRfaValidationResponse | null
     rfaError: string | null
     onModeChange: (mode: 'template' | 'project') => void | Promise<void>
-    onPrepareTemplate: () => void | Promise<void>
     onValidateRfaFolder: () => void | Promise<void>
     onSelectElements: (ids: number[]) => void | Promise<void>
     onDismissRfaError: () => void
@@ -45,12 +43,10 @@
   let {
     readiness,
     busy,
-    preparingTemplate,
     validatingRfa,
     rfaResult,
     rfaError,
     onModeChange,
-    onPrepareTemplate,
     onValidateRfaFolder,
     onSelectElements,
     onDismissRfaError
@@ -169,20 +165,6 @@
       </Meter>
 
       <div class="flex flex-wrap items-center gap-2">
-        <UiButton
-          disabled={busy || !readiness.canPrepareTemplate}
-          pendingAnnouncement={$t('GisStandard.Readiness.PrepareTemplate.Pending', 'Preparing template')}
-          onclick={onPrepareTemplate}
-          class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-control border border-primary bg-primary px-3 text-body font-medium leading-none text-primary-foreground transition-colors hover:enabled:bg-primary/90 data-disabled:cursor-not-allowed data-disabled:opacity-55 data-pending:opacity-75"
-        >
-          {#if preparingTemplate}
-            <Icon name="loader-circle" size={14} class="animate-spin kit-loading" />
-          {:else}
-            <Icon name="layers" size={14} />
-          {/if}
-          {$t('GisStandard.Readiness.PrepareTemplate', 'Prepare Template')}
-        </UiButton>
-
         <UiButton
           disabled={busy}
           pendingAnnouncement={$t('GisStandard.Readiness.ValidateRfa.Pending', 'Validating .rfa folder')}

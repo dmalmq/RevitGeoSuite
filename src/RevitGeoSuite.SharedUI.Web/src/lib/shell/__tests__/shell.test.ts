@@ -35,8 +35,10 @@ const japanese: Record<string, string> = (() => {
 import Sidebar from '../Sidebar.svelte'
 import StatusBar from '../StatusBar.svelte'
 import TitleBar from '../TitleBar.svelte'
+import ContinueBar from '../ContinueBar.svelte'
 import FormatChooser from '../../../routes/export/steps/FormatChooser.svelte'
 import SettingsDialog from '../SettingsDialog.svelte'
+import { parseUiLocalizer } from '$lib/bridge/mock/strings'
 import { i18n } from '$lib/i18n'
 import { focusRequest, readiness } from '../readiness'
 import { ALL_ENTRIES, entryFor, format } from '../nav'
@@ -208,6 +210,40 @@ describe('Status bar and title bar', () => {
     const bar = render(TitleBar)
     expect(bar.textContent).not.toContain('日本語')
     expect(bar.querySelector('[role="radiogroup"]')).toBeNull()
+  })
+
+  it('names the CRS with its EPSG code in the status bar in both English and Japanese (rgs-14)', () => {
+    const tables = parseUiLocalizer(uiLocalizerSource)
+    lang.set(tables.english)
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(StatusBar, { target, props: { crs: 'EPSG:6677' } })
+    flushSync()
+    expect(target.textContent).toContain('JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)')
+
+    unmount(instance)
+    document.body.innerHTML = ''
+    lang.set(tables.japanese)
+    const targetJa = document.createElement('div')
+    document.body.appendChild(targetJa)
+    instance = mount(StatusBar, { target: targetJa, props: { crs: 'EPSG:6677' } })
+    flushSync()
+    expect(targetJa.textContent).toContain('JGD2011 平面直角座標系 第IX系（EPSG:6677）')
+  })
+
+  it('supports an x icon or none on ContinueBar Cancel instead of forcing a back arrow (rgs-17)', () => {
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ContinueBar, {
+      target,
+      props: { onback: () => {}, backLabel: 'Cancel', backIcon: 'x', context: 'GIS package → \\\\share\\JRTokyoSta' }
+    })
+    flushSync()
+
+    const cancelButton = target.querySelector('button')!
+    expect(cancelButton.textContent).toContain('Cancel')
+    expect(cancelButton.querySelector('svg')?.getAttribute('data-icon')).toBe('x')
+    expect(target.textContent).toContain('GIS package → \\\\share\\JRTokyoSta')
   })
 })
 
