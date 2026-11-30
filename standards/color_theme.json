@@ -1,5 +1,5 @@
 {
-  "source": "Figma IiM1QNaEzWOM4uZCvsbor5 'Setting up a new map design in ArcGIS Pro': section 1:2613 (Old and New エリアカラー tables), variables in frame 5:914 (MapBackground/*); outline is the 枠線 colour. old_hex is the Old swatch fill sampled from Figma's own render, display only. category_areas is the operator-approved table for stations whose unit layers are drawn by category (Shinjuku, Ikebukuro); a category it does not list is left as it is. outline.width_pt is the stroke the real projects draw most areas with, used where the tool draws a symbol from nothing; other is how a generated style file draws a value the tables do not know, a neutral grey that is none of the area fills.",
+  "source": "Figma IiM1QNaEzWOM4uZCvsbor5 'Setting up a new map design in ArcGIS Pro': section 1:2613 (Old and New エリアカラー tables), variables in frame 5:914 (MapBackground/*); outline is the 枠線 colour. old_hex is the Old swatch fill sampled from Figma's own render, display only. The road area is not in the Figma table: Daniel asked on 2026-11-30 for roads and parking (B027) in #E4E5E5, the road grey of Kanizu's background maps. category_areas is the operator-approved table for stations whose unit layers are drawn by category (Shinjuku, Ikebukuro); a category it does not list is left as it is. outline.width_pt is the stroke the real projects draw most areas with, used where the tool draws a symbol from nothing; other is how a generated style file draws a value the tables do not know, a neutral grey that is none of the area fills.",
   "field": "color2",
   "category_field": "category",
   "outline": { "spec": "TurquoiseGray 1000", "hex": "#657678", "width_pt": 0.3 },
@@ -10,7 +10,8 @@
     { "key": "paid_area_shinkansen", "name": { "en": "Paid area, Shinkansen", "ja": "新幹線改札内" }, "value": "新幹線改札内", "spec": "PaleBlue 100", "hex": "#E5EFF7" },
     { "key": "facilities", "name": { "en": "Facilities", "ja": "施設" }, "value": "施設", "spec": "Turquoise 150", "hex": "#DDEBEC" },
     { "key": "restricted", "name": { "en": "Restricted area", "ja": "進入制限エリア" }, "value": "進入制限エリア", "spec": "Mono 050", "hex": "#F2F2F2" },
-    { "key": "stairs_escalators", "name": { "en": "Stairs and escalators", "ja": "階段・エスカレーター" }, "value": "階段・エスカレーター", "spec": "Mono 000", "hex": "#FFFFFF" }
+    { "key": "stairs_escalators", "name": { "en": "Stairs and escalators", "ja": "階段・エスカレーター" }, "value": "階段・エスカレーター", "spec": "Mono 000", "hex": "#FFFFFF" },
+    { "key": "road", "name": { "en": "Roads and parking", "ja": "道路・駐車場" }, "value": "道路", "spec": "Background map road", "hex": "#E4E5E5" }
   ],
   "rules": [
     { "old": "黄", "old_hex": "#FCFCE3", "scope": { "en": "JR East floors inside the gates", "ja": "JR東ラチ内フロア" }, "area": "paid_area" },
@@ -30,10 +31,11 @@
     { "old": "進入制限あり", "old_hex": null, "scope": { "en": "Restricted entry (KITTE)", "ja": "進入制限あり（KITTE）" }, "area": "restricted" }
   ],
   "category_areas": [
-    { "area": "free_area", "categories": ["walkway", "ramp", "road"] },
+    { "area": "free_area", "categories": ["walkway", "ramp"] },
     { "area": "paid_area", "categories": ["walkway_sta", "ramp_sta", "platform"] },
     { "area": "facilities", "categories": ["store", "store_sta", "ATM", "clinic", "pharmacy", "theater", "ticket office", "restroom.female", "restroom.male", "restroom.wheelchair", "accessible restroom"] },
     { "area": "restricted", "categories": ["elevator", "auditorium", "information desk", "mothersroom", "nonpublic", "smokingarea", "unenclosedarea", "unspecified", "waitingroom"] },
-    { "area": "stairs_escalators", "categories": ["stairs", "escalator", "opentobelow"] }
+    { "area": "stairs_escalators", "categories": ["stairs", "escalator", "opentobelow"] },
+    { "area": "road", "categories": ["road", "parking"] }
   ]
 }
