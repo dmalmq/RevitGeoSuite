@@ -617,4 +617,58 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     expect(fixButton).toBeDefined()
     expect(fixButton!.className).not.toContain('bg-primary')
   })
+
+  it('falls through to Set up model on a Project-mode model when schedules & view template already exist', async () => {
+    const { flushSync, mount, unmount } = await import('svelte')
+    const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
+
+    const flush = async () => {
+      await Promise.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      flushSync()
+    }
+
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const instance = mount(GisStandardRoute, { target })
+    cleanupInstance = () => unmount(instance)
+    flushSync()
+
+    const payload = sampleInspect('project', false)
+    // C# sets canPrepareTemplate = canSetupModel || templatePlan.HasActionableSteps.
+    // Here schedules and view template already exist (prepareTemplateLines empty), only setupLines remain.
+    payload.readiness.canPrepareTemplate = true
+    payload.readiness.canSetupModel = true
+    payload.readiness.prepareTemplateLines = []
+    payload.setupLines = ['Bind parameter gis_category', 'Set gis_standard_version 2']
+
+    reply(sent('gisStandard.inspect')[0], payload)
+    await flush()
+
+    // Must NOT claim "Included in the step above" when no prepare preview exists.
+    expect(target.querySelector('[data-testid="setup-included-note"]')).toBeNull()
+
+    const continueBar = target.querySelector('[data-testid="continue-bar"]')!
+    expect(continueBar.textContent).toContain('Set up model · 2 change(s)')
+    const primaryButtons = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).filter((btn) =>
+      btn.className.includes('bg-primary')
+    )
+    expect(primaryButtons).toHaveLength(1)
+    expect(primaryButtons[0].textContent?.trim()).toBe('Apply 2 change(s)')
+
+    // Clicking runs gisStandard.setup (not prepareTemplate) and shows the setup-done banner.
+    primaryButtons[0].click()
+    await flush()
+
+    expect(sent('gisStandard.prepareTemplate')).toHaveLength(0)
+    const setupReq = sent('gisStandard.setup')[0]
+    expect(setupReq).toBeDefined()
+    reply(setupReq, { log: ['Bound gis_category', 'Stamped v2'], skipped: [] })
+    await flush()
+    reply(sent('gisStandard.inspect')[1], sampleInspect('project', true))
+    await flush()
+
+    expect(target.textContent).toContain('Set up model applied')
+    expect(target.textContent).not.toContain('Schedules and view template created')
+  })
 })

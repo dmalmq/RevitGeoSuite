@@ -6,7 +6,7 @@
   A hand-drawn unit's floor type starts as the one its GDB category names, or is picked here.
 -->
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import type { GisShapeEditItem } from '$lib/bridge/contracts.generated'
   import { request } from '$lib/bridge/rpc'
   import { t } from '$lib/i18n'
@@ -37,7 +37,9 @@
   let showing = $state<string | null>(null)
   let listEl = $state<HTMLUListElement | null>(null)
 
-  const orderedShapes = $derived(sortShapeEdits(shapes, unticked, types))
+  // Lock the sorted order per `shapes` load (DriftPanel keys this component on `{#key drift}`),
+  // so picking a floor type or toggling a checkbox does not jump the card mid-edit or blur `<select>`.
+  const orderedShapes = $derived(sortShapeEdits(shapes, untrack(() => unticked), untrack(() => types)))
   const untypedShapes = $derived(orderedShapes.filter((shape) => shapeNeedsFloorType(shape, unticked, types)))
   const firstUntyped = $derived(untypedShapes[0] ?? null)
 

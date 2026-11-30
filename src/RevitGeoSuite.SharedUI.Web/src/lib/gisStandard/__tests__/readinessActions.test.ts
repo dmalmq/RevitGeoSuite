@@ -49,33 +49,67 @@ describe('readinessActions (rgs-13)', () => {
     expect(prepareActionLabel(viewOnly, tJa)).toBe('ビューテンプレートを作成')
   })
 
-  it('marks Set up model as included above when prepareTemplate will run it', () => {
+  it('marks Set up model as included above only when prepareTemplate actually has steps in the active mode', () => {
     expect(
       isSetupIncludedInPrepare({
-        readiness: { canPrepareTemplate: true } as any,
+        readiness: { mode: 'template', canPrepareTemplate: true, prepareTemplateLines: [] } as any,
         setupLines: ['Bind gis_category']
       })
     ).toBe(true)
     expect(
       isSetupIncludedInPrepare({
-        readiness: { canPrepareTemplate: true } as any,
+        readiness: { mode: 'project', canPrepareTemplate: true, prepareTemplateLines: threeSchedulesAndView } as any,
+        setupLines: ['Bind gis_category']
+      })
+    ).toBe(true)
+    // Project-mode setup-only: schedules & view template already exist, so setup is NOT covered above.
+    expect(
+      isSetupIncludedInPrepare({
+        readiness: { mode: 'project', canPrepareTemplate: true, prepareTemplateLines: [] } as any,
+        setupLines: ['Bind gis_category']
+      })
+    ).toBe(false)
+    expect(
+      isSetupIncludedInPrepare({
+        readiness: { mode: 'project', canPrepareTemplate: true, prepareTemplateLines: threeSchedulesAndView } as any,
         setupLines: []
       })
     ).toBe(false)
     expect(
       isSetupIncludedInPrepare({
-        readiness: { canPrepareTemplate: false } as any,
+        readiness: { mode: 'template', canPrepareTemplate: false, prepareTemplateLines: [] } as any,
         setupLines: ['Bind gis_category']
       })
     ).toBe(false)
   })
 
-  it('picks strictly one primary step — the first unfinished step on the Standard tab', () => {
+  it('picks strictly one primary step — falling through to setup on Project-mode setup-only models', () => {
     const proposal = { floorTypeId: 1, floorTypeName: 'A', floorCount: 1, standardTypeName: 'B', gisCategory: 'walkway', gisRestriction: '', material: '', reason: 'exact', newName: '' }
 
     expect(
       primaryStandardStep({
-        readiness: { canPrepareTemplate: true } as any,
+        readiness: { mode: 'project', canPrepareTemplate: true, prepareTemplateLines: threeSchedulesAndView } as any,
+        setupLines: ['Bind gis_category'],
+        fixBlocker: '',
+        proposals: [proposal]
+      })
+    ).toBe('prepareTemplate')
+
+    // Project-mode setup-only: canPrepareTemplate is true in C# because canSetupModel is true,
+    // but prepareTemplateLines is empty — must fall through to 'setup'.
+    expect(
+      primaryStandardStep({
+        readiness: { mode: 'project', canPrepareTemplate: true, prepareTemplateLines: [] } as any,
+        setupLines: ['Bind gis_category'],
+        fixBlocker: '',
+        proposals: [proposal]
+      })
+    ).toBe('setup')
+
+    // Template-mode setup-only still runs under "Prepare template".
+    expect(
+      primaryStandardStep({
+        readiness: { mode: 'template', canPrepareTemplate: true, prepareTemplateLines: [] } as any,
         setupLines: ['Bind gis_category'],
         fixBlocker: '',
         proposals: [proposal]
@@ -84,7 +118,7 @@ describe('readinessActions (rgs-13)', () => {
 
     expect(
       primaryStandardStep({
-        readiness: { canPrepareTemplate: false } as any,
+        readiness: { mode: 'project', canPrepareTemplate: false, prepareTemplateLines: [] } as any,
         setupLines: ['Bind gis_category'],
         fixBlocker: '',
         proposals: [proposal]
@@ -93,7 +127,7 @@ describe('readinessActions (rgs-13)', () => {
 
     expect(
       primaryStandardStep({
-        readiness: { canPrepareTemplate: false } as any,
+        readiness: { mode: 'project', canPrepareTemplate: false, prepareTemplateLines: [] } as any,
         setupLines: [],
         fixBlocker: '',
         proposals: [proposal]
@@ -102,7 +136,7 @@ describe('readinessActions (rgs-13)', () => {
 
     expect(
       primaryStandardStep({
-        readiness: { canPrepareTemplate: false } as any,
+        readiness: { mode: 'project', canPrepareTemplate: false, prepareTemplateLines: [] } as any,
         setupLines: [],
         fixBlocker: '',
         proposals: []

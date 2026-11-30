@@ -276,7 +276,8 @@ describe('DriftPanel keep wiring', () => {
     expect(scrollSpy).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(cards[0].querySelector('select'))
 
-    // Picking a floor type clears the warning link and enables Apply shape edits.
+    // Picking a floor type clears the warning link and enables Apply shape edits
+    // WITHOUT jumping the card out of its position or blurring the select.
     const select = cards[0].querySelector<HTMLSelectElement>('select')!
     select.value = 'j ラチ外店舗_床'
     select.dispatchEvent(new Event('change', { bubbles: true }))
@@ -284,5 +285,47 @@ describe('DriftPanel keep wiring', () => {
 
     expect(target.querySelector('[data-testid="shapes-needs-type-link"]')).toBeNull()
     expect(applyShapesBtn!.disabled).toBe(false)
+    const cardsAfterPick = Array.from(target.querySelectorAll<HTMLLIElement>('[data-testid="shape-edit"]'))
+    expect(cardsAfterPick.map((c) => c.dataset.shapeId)).toEqual(['handDrawn:0', 's-1', 's-2'])
+  })
+
+  it('keeps card order stable when multiple hand-drawn units are answered while updating the warning link and target', async () => {
+    const square = [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]
+    const { target, flush } = await mountPanel({
+      shapes: [
+        { uniqueId: 's-1', kind: 'reshape', floors: 1, typeName: '', elementId: 101, feature: 'コンビニ', label: 'コンビニ', before: square, after: square },
+        { uniqueId: 'handDrawn:0', kind: 'create', floors: 1, typeName: '', elementId: 0, feature: '休憩所A', label: '休憩所A', before: [], after: square },
+        { uniqueId: 'handDrawn:1', kind: 'create', floors: 1, typeName: '', elementId: 0, feature: '休憩所B', label: '休憩所B', before: [], after: square }
+      ],
+      shapeFloorTypes: ['j ラチ外コンコース_床', 'j ラチ外店舗_床']
+    })
+
+    const initialOrder = () =>
+      Array.from(target.querySelectorAll<HTMLLIElement>('[data-testid="shape-edit"]')).map((c) => c.dataset.shapeId)
+    expect(initialOrder()).toEqual(['handDrawn:0', 'handDrawn:1', 's-1'])
+    expect(target.querySelector('[data-testid="shapes-needs-type-link"]')?.textContent?.trim()).toBe(
+      '2 hand-drawn units need a floor type'
+    )
+
+    // Pick a floor type on the first untyped card: order stays locked, warning link updates to 1 and targets the second card.
+    const firstCard = target.querySelector<HTMLLIElement>('[data-shape-id="handDrawn:0"]')!
+    const firstSelect = firstCard.querySelector<HTMLSelectElement>('select')!
+    firstSelect.focus()
+    firstSelect.value = 'j ラチ外店舗_床'
+    firstSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+
+    expect(initialOrder()).toEqual(['handDrawn:0', 'handDrawn:1', 's-1'])
+    expect(document.activeElement).toBe(firstSelect)
+
+    const link = target.querySelector<HTMLButtonElement>('[data-testid="shapes-needs-type-link"]')!
+    expect(link.textContent?.trim()).toBe('1 hand-drawn unit needs a floor type')
+
+    const secondCard = target.querySelector<HTMLLIElement>('[data-shape-id="handDrawn:1"]')!
+    const scrollSpy = vi.fn()
+    secondCard.scrollIntoView = scrollSpy
+    link.click()
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(secondCard.querySelector('select'))
   })
 })

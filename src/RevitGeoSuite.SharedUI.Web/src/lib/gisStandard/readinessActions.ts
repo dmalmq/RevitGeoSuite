@@ -66,6 +66,20 @@ export function prepareDoneLabel(mode: ReadinessMode, translate: TranslateFn): s
 }
 
 /**
+ * True when the readiness preparation action itself has work to show/run in the current mode.
+ * In Template mode, any actionable template or setup step runs under "Prepare template".
+ * In Project mode, require missing schedules or view template (`prepareTemplateLines.length > 0`);
+ * if only model setup remains, fall through to the dedicated "Set up model" step instead.
+ */
+function hasPrepareStep(
+  readiness: Pick<GisReadinessSummary, 'mode' | 'canPrepareTemplate' | 'prepareTemplateLines'> | null | undefined
+): boolean {
+  if (!readiness?.canPrepareTemplate) return false
+  if (readiness.mode === 'template') return true
+  return readiness.prepareTemplateLines.length > 0
+}
+
+/**
  * True when the readiness step above will already run "Set up model" in the same transaction,
  * so the "Set up model" card replaces its own button with "Included in the step above".
  */
@@ -73,7 +87,7 @@ export function isSetupIncludedInPrepare(
   model: Pick<GisStandardInspectResponse, 'readiness' | 'setupLines'> | null | undefined
 ): boolean {
   if (!model) return false
-  return !!model.readiness?.canPrepareTemplate && model.setupLines.length > 0
+  return hasPrepareStep(model.readiness) && model.setupLines.length > 0
 }
 
 /**
@@ -83,7 +97,7 @@ export function primaryStandardStep(
   model: Pick<GisStandardInspectResponse, 'readiness' | 'setupLines' | 'fixBlocker' | 'proposals'> | null | undefined
 ): StandardPrimaryStep {
   if (!model) return null
-  if (model.readiness?.canPrepareTemplate) return 'prepareTemplate'
+  if (hasPrepareStep(model.readiness)) return 'prepareTemplate'
   if (model.setupLines.length > 0) return 'setup'
   if (!model.fixBlocker && model.proposals.length > 0) return 'fix'
   return null
