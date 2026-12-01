@@ -10,8 +10,11 @@ vi.hoisted(() => {
 })
 const bridge = vi.hoisted(() => ({
   documentKey: 'path:model-a',
+  floorPlanProfiles: ['station'] as string[],
+  lastOutputFolder: 'C:\\Exports\\Cesium',
   lastHeightDatum: 'unknown',
   getStateHandler: null as null | (() => Promise<any>),
+  jobHandler: null as null | ((method: string, payload: any) => Promise<any>),
   listeners: new Map<string, Set<(payload: any) => void>>(),
   jobs: [] as { method: string; payload: any }[]
 }))
@@ -36,11 +39,11 @@ vi.mock('$lib/bridge/rpc', async (importOriginal) => {
         return {
           documentKey: bridge.documentKey,
           firstRun: false,
-          floorPlanProfiles: ['station'],
+          floorPlanProfiles: bridge.floorPlanProfiles,
           hasToken: false,
           lastHeightDatum: bridge.lastHeightDatum,
           lastKeepVersions: true,
-          lastOutputFolder: 'C:\\Exports\\Cesium',
+          lastOutputFolder: bridge.lastOutputFolder,
           viewerUrl: ''
         }
       }
@@ -53,7 +56,8 @@ vi.mock('$lib/bridge/rpc', async (importOriginal) => {
 vi.mock('$lib/bridge/jobs', () => ({
   startJob: vi.fn((method: string, payload: any) => {
     bridge.jobs.push({ method, payload })
-    return { result: new Promise(() => {}), cancel: () => {} }
+    const result = bridge.jobHandler ? bridge.jobHandler(method, payload) : new Promise(() => {})
+    return { result, cancel: () => {} }
   })
 }))
 import { flushSync, mount, tick, unmount } from 'svelte'
@@ -151,8 +155,11 @@ describe('Export to Cesium from the export page', () => {
     instance = undefined
     document.body.innerHTML = ''
     bridge.documentKey = 'path:model-a'
+    bridge.floorPlanProfiles = ['station']
+    bridge.lastOutputFolder = 'C:\\Exports\\Cesium'
     bridge.lastHeightDatum = 'unknown'
     bridge.getStateHandler = null
+    bridge.jobHandler = null
     bridge.listeners.clear()
     bridge.jobs = []
   })
@@ -256,5 +263,126 @@ describe('Export to Cesium from the export page', () => {
     const run = bridge.jobs.find((job) => job.method === 'cesium.export.run')
     expect(run?.payload.heightDatum).toBe('notTp')
     expect(run?.payload.documentKey).toBe('path:model-b')
+  })
+
+  it('keeps cesiumResult visible when document.changed arrives during a succeeding export, while reloading the new model', async () => {
+    bridge.documentKey = 'path:model-a'
+    bridge.lastHeightDatum = 'TP'
+    let resolveJob!: (value: any) => void
+    bridge.jobHandler = () => new Promise((resolve) => { resolveJob = resolve })
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ExportRoute, { target, props: {} })
+    await settle()
+
+    cesiumRow().click()
+    await settle()
+    exportButton().click()
+    await settle()
+
+    // Switch to Model B while the export is in flight.
+    bridge.documentKey = 'path:model-b'
+    bridge.lastHeightDatum = 'unknown'
+    emit('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+    await settle()
+
+    // Export finishes with summary and a warning; both must stay visible after deferred reload.
+    resolveJob({
+      packageRoot: 'C:\\Station\\revit\\ModelA\\v1',
+      manifestPath: 'C:\\Station\\revit\\ModelA\\v1\\cesium-package.json',
+      tilesetPath: 'C:\\Station\\revit\\ModelA\\v1\\tiles\\tileset.json',
+      gisArtifacts: [],
+      pushed: false,
+      pushMessage: 'Viewer offline',
+      summary: 'Package written to C:\\Station\\revit\\ModelA\\v1',
+      warnings: ['Another model is active now. Open Export to Cesium again from that model.']
+    })
+    await settle()
+
+    const dialog = document.querySelector('dialog')!
+    expect(dialog.textContent).toContain('Package written to C:\\Station\\revit\\ModelA\\v1')
+    expect(dialog.textContent).toContain('Another model is active now.')
+    expect(radios().map((r) => r.checked)).toEqual([false, false])
+    expect(exportButton().disabled).toBe(true)
+  })
+
+  it('keeps cesiumError visible when document.changed arrives during a failing export, while reloading the new model', async () => {
+    bridge.documentKey = 'path:model-a'
+    bridge.lastHeightDatum = 'TP'
+    let rejectJob!: (err: Error) => void
+    bridge.jobHandler = () => new Promise((_, reject) => { rejectJob = reject })
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ExportRoute, { target, props: {} })
+    await settle()
+
+    cesiumRow().click()
+    await settle()
+    exportButton().click()
+    await settle()
+
+    // Switch to Model B while the export is in flight, then the handler refuses with OtherModel.
+    bridge.documentKey = 'path:model-b'
+    bridge.lastHeightDatum = 'unknown'
+    emit('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+    await settle()
+
+    rejectJob(new Error('Another model is active now. Open Export to Cesium again from that model.'))
+    await settle()
+
+    const dialog = document.querySelector('dialog')!
+    expect(dialog.textContent).toContain('Another model is active now. Open Export to Cesium again from that model.')
+    expect(radios().map((r) => r.checked)).toEqual([false, false])
+    expect(exportButton().disabled).toBe(true)
+  })
+
+  it('preserves chosen output folder and profile on same documentKey reopen or reload, and resets them on a different model', async () => {
+    bridge.documentKey = 'path:model-a'
+    bridge.floorPlanProfiles = ['gis-default', 'station-profile']
+    bridge.lastOutputFolder = 'C:\\GIS\\ModelA'
+    bridge.lastHeightDatum = 'TP'
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ExportRoute, { target, props: {} })
+    await settle()
+
+    cesiumRow().click()
+    await settle()
+
+    const folderInput = () => document.getElementById('cesiumFolderInput') as HTMLInputElement
+    const profileSelect = () => document.getElementById('cesiumProfileSelect') as HTMLSelectElement
+    expect(folderInput().value).toBe('C:\\GIS\\ModelA')
+    expect(profileSelect().value).toBe('gis-default')
+
+    // User picks a custom station folder and second profile.
+    folderInput().value = 'D:\\StationShare'
+    folderInput().dispatchEvent(new Event('input', { bubbles: true }))
+    profileSelect().value = 'station-profile'
+    profileSelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+
+    // Spurious same-model document.changed preserves folder and profile.
+    emit('document.changed', { documentId: 'doc-a', documentTitle: 'ModelA.rvt' })
+    await settle()
+    expect(folderInput().value).toBe('D:\\StationShare')
+    expect(profileSelect().value).toBe('station-profile')
+
+    // Closing and reopening on the same model preserves folder and profile too.
+    closeButton().click()
+    await settle()
+    cesiumRow().click()
+    await settle()
+    expect(folderInput().value).toBe('D:\\StationShare')
+    expect(profileSelect().value).toBe('station-profile')
+
+    // Switching to a different model resets folder and profile to Model B's defaults.
+    bridge.documentKey = 'path:model-b'
+    bridge.floorPlanProfiles = ['model-b-profile']
+    bridge.lastOutputFolder = 'E:\\ModelB'
+    bridge.lastHeightDatum = 'unknown'
+    emit('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+    await settle()
+    expect(folderInput().value).toBe('E:\\ModelB')
+    expect(profileSelect().value).toBe('model-b-profile')
   })
 })

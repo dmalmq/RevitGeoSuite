@@ -118,40 +118,45 @@
   let cesiumError = $state<string | null>(null)
   let cesiumDocumentChanged = $state(false)
   let cesiumStateToken = 0
+  let cesiumDocumentKey = ''
 
   $effect(() => {
     if (!cesiumDocumentChanged || cesiumRunning || !cesiumOpen) return
     cesiumDocumentChanged = false
-    cesiumResult = null
     void loadCesiumState()
   })
 
   async function loadCesiumState() {
     const token = ++cesiumStateToken
     // Clear the previous model's state immediately so its survey point answer never stays
-    // selected while getState is in flight or if getState fails.
+    // selected while getState is in flight or if getState fails. Keep cesiumResult and
+    // cesiumError intact so a finished export's outcome stays visible across document.changed.
     cesiumState = null
     cesiumHeightDatum = ''
-    cesiumProfile = ''
-    cesiumOutputFolder = ''
-    cesiumError = null
     try {
       const state = await request<CesiumExportStateResponse>('cesium.export.getState', {})
       if (token !== cesiumStateToken || !cesiumOpen) return
+      const sameDocument = cesiumDocumentKey !== '' && state.documentKey === cesiumDocumentKey
+      cesiumDocumentKey = state.documentKey
       cesiumState = state
-      cesiumProfile = state.floorPlanProfiles[0] ?? ''
-      cesiumOutputFolder = state.lastOutputFolder
+      if (!sameDocument || !cesiumProfile || !state.floorPlanProfiles.includes(cesiumProfile)) {
+        cesiumProfile = state.floorPlanProfiles[0] ?? ''
+      }
+      if (!sameDocument || !cesiumOutputFolder) {
+        cesiumOutputFolder = state.lastOutputFolder
+      }
       cesiumViewerUrl = state.viewerUrl
       cesiumHeightDatum = datumAnswer(state.lastHeightDatum)
       cesiumKeepVersions = state.lastKeepVersions
     } catch (err: any) {
       if (token !== cesiumStateToken || !cesiumOpen) return
-      cesiumError = err?.message ?? 'Failed to load Cesium export state'
+      cesiumError ??= err?.message ?? 'Failed to load Cesium export state'
     }
   }
 
   async function openCesiumExport() {
     cesiumOpen = true
+    cesiumError = null
     cesiumResult = null
     cesiumDocumentChanged = false
     await loadCesiumState()
@@ -255,7 +260,6 @@
         cesiumDocumentChanged = true
         return
       }
-      cesiumResult = null
       void loadCesiumState()
     })
   })
