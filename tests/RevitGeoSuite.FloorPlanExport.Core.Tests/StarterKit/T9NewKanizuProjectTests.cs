@@ -700,4 +700,94 @@ public sealed class T9NewKanizuProjectTests
         Assert.False(dupResult.IsReady);
         Assert.Contains(dupResult.Items, i => i.Code == "T9-POST-LEVELIDS" && i.Status == ProjectInitializationCheckStatus.Fail);
     }
+
+    [Theory]
+    [InlineData(1920, 1040, 660, 820, 560, 480, 936)] // 1080p @ 100% DPI: full default form fits without scrolling
+    [InlineData(1536, 832, 660, 748, 560, 480, 748)]  // 1080p @ 125% DPI: clamped to 90% work area height
+    [InlineData(1280, 693.33, 660, 623, 560, 480, 623)] // 1080p @ 150% DPI: clamped to 90% work area height
+    [InlineData(800, 500, 660, 450, 560, 450, 450)]   // Compact display: MinHeight never exceeds MaxHeight
+    [InlineData(500, 600, 475, 540, 475, 480, 540)]   // Narrow display: MinWidth never exceeds MaxWidth
+    public void DialogMetrics_ClampsToWorkAreaAcrossDpiScales(
+        double workAreaWidth,
+        double workAreaHeight,
+        double expectedWidth,
+        double expectedHeight,
+        double expectedMinWidth,
+        double expectedMinHeight,
+        double expectedMaxHeight)
+    {
+        NewKanizuProjectDialogMetrics metrics = NewKanizuProjectDialogMetrics.ComputeForWorkArea(
+            workAreaWidth,
+            workAreaHeight);
+
+        Assert.Equal(expectedWidth, metrics.Width);
+        Assert.Equal(expectedHeight, metrics.Height);
+        Assert.Equal(expectedMinWidth, metrics.MinWidth);
+        Assert.Equal(expectedMinHeight, metrics.MinHeight);
+        Assert.Equal(expectedMaxHeight, metrics.MaxHeight);
+        Assert.True(metrics.MinHeight <= metrics.Height && metrics.Height <= metrics.MaxHeight);
+        Assert.True(metrics.MinWidth <= metrics.Width && metrics.Width <= metrics.MaxWidth);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-100, -100)]
+    [InlineData(double.NaN, double.PositiveInfinity)]
+    public void DialogMetrics_FallsBackSafelyWhenWorkAreaIsUnavailable(double workAreaWidth, double workAreaHeight)
+    {
+        NewKanizuProjectDialogMetrics metrics = NewKanizuProjectDialogMetrics.ComputeForWorkArea(
+            workAreaWidth,
+            workAreaHeight);
+
+        Assert.Equal(NewKanizuProjectDialogMetrics.PreferredWidth, metrics.Width);
+        Assert.Equal(NewKanizuProjectDialogMetrics.PreferredHeight, metrics.Height);
+        Assert.Equal(NewKanizuProjectDialogMetrics.PreferredMinWidth, metrics.MinWidth);
+        Assert.Equal(NewKanizuProjectDialogMetrics.PreferredMinHeight, metrics.MinHeight);
+        Assert.Equal(NewKanizuProjectDialogMetrics.PreferredHeight, metrics.MaxHeight);
+        Assert.True(metrics.MinHeight <= metrics.Height && metrics.Height <= metrics.MaxHeight);
+    }
+
+    [Theory]
+    [InlineData(1920, 1040, false, 640, 540, 520, 380, 884)] // 1080p @ 100% DPI without warnings (85% of 1040 = 884)
+    [InlineData(1920, 1040, true, 640, 640, 520, 380, 884)]  // 1080p @ 100% DPI with warnings
+    [InlineData(1280, 693.33, true, 640, 589, 520, 380, 589)] // 1080p @ 150% DPI clamped to 85% work area height
+    [InlineData(800, 400, true, 640, 340, 520, 340, 340)]    // Compact display: MinHeight <= MaxHeight
+    public void ResultDialogMetrics_ClampsTo85PercentWorkArea(
+        double workAreaWidth,
+        double workAreaHeight,
+        bool hasWarnings,
+        double expectedWidth,
+        double expectedHeight,
+        double expectedMinWidth,
+        double expectedMinHeight,
+        double expectedMaxHeight)
+    {
+        NewKanizuProjectDialogMetrics metrics = NewKanizuProjectDialogMetrics.ComputeResultDialogForWorkArea(
+            workAreaWidth,
+            workAreaHeight,
+            hasWarnings);
+
+        Assert.Equal(expectedWidth, metrics.Width);
+        Assert.Equal(expectedHeight, metrics.Height);
+        Assert.Equal(expectedMinWidth, metrics.MinWidth);
+        Assert.Equal(expectedMinHeight, metrics.MinHeight);
+        Assert.Equal(expectedMaxHeight, metrics.MaxHeight);
+        Assert.True(metrics.MinHeight <= metrics.Height && metrics.Height <= metrics.MaxHeight);
+        Assert.True(metrics.MinWidth <= metrics.Width && metrics.Width <= metrics.MaxWidth);
+    }
+
+    [Fact]
+    public void ResultDialogStrings_ProvideCleanBilingualLabels()
+    {
+        Assert.Equal("READY", NewKanizuProjectStrings.ResultStatusPillLabel(NewKanizuProjectLanguage.English, isReady: true));
+        Assert.Equal("NEEDS ATTENTION", NewKanizuProjectStrings.ResultStatusPillLabel(NewKanizuProjectLanguage.English, isReady: false));
+        Assert.Equal("合格 (READY)", NewKanizuProjectStrings.ResultStatusPillLabel(NewKanizuProjectLanguage.Japanese, isReady: true));
+        Assert.Equal("要確認", NewKanizuProjectStrings.ResultStatusPillLabel(NewKanizuProjectLanguage.Japanese, isReady: false));
+        Assert.Equal("Close", NewKanizuProjectStrings.CloseButtonLabel(NewKanizuProjectLanguage.English));
+        Assert.Equal("閉じる", NewKanizuProjectStrings.CloseButtonLabel(NewKanizuProjectLanguage.Japanese));
+        Assert.Equal("Initialized Levels (3)", NewKanizuProjectStrings.ResultLevelsSectionHeader(NewKanizuProjectLanguage.English, 3));
+        Assert.Equal("初期化されたレベル (3)", NewKanizuProjectStrings.ResultLevelsSectionHeader(NewKanizuProjectLanguage.Japanese, 3));
+        Assert.Equal("Warnings (2)", NewKanizuProjectStrings.ResultWarningsHeader(NewKanizuProjectLanguage.English, 2));
+        Assert.Equal("警告 (2)", NewKanizuProjectStrings.ResultWarningsHeader(NewKanizuProjectLanguage.Japanese, 2));
+    }
 }

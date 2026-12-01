@@ -207,18 +207,26 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
                 result = NewKanizuProjectBootstrapper.InitializeOpenDocument(activeDoc!, options);
             }
 
-            string summaryBody = NewKanizuProjectStrings.FormatCompletionDialogBody(
-                language,
+            NewKanizuProjectResultSummary summary = new(
                 result.ModelId,
+                result.Plan.ModelRole,
                 result.Plan.KitVersion,
                 result.Plan.GisStandardVersion,
-                result.Levels.Select(l => (l.LevelName, l.Ordinal, l.ElevationMeters, l.LevelId)).ToList(),
+                result.PostInitReadiness.IsReady,
+                result.Levels
+                    .Select(l => new NewKanizuProjectResultLevelSummary(l.LevelName, l.Ordinal, l.ElevationMeters, l.LevelId))
+                    .ToList(),
                 result.CreatedWorksets,
                 result.CreatedViews,
-                result.PostInitReadiness.IsReady,
                 result.Warnings);
 
-            TaskDialog.Show(NewKanizuProjectStrings.CommandTitle(language), summaryBody);
+            NewKanizuProjectResultDialog resultDialog = new(language, summary);
+            if (uiApp.MainWindowHandle != IntPtr.Zero)
+            {
+                new WindowInteropHelper(resultDialog).Owner = uiApp.MainWindowHandle;
+            }
+
+            resultDialog.ShowDialog();
             return Result.Succeeded;
         }
         catch (Exception ex)

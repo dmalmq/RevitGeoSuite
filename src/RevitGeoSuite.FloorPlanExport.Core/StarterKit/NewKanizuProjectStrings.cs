@@ -95,6 +95,61 @@ public static class NewKanizuProjectStrings
     public static string CancelButtonLabel(NewKanizuProjectLanguage language) =>
         Select(language, "Cancel", "キャンセル");
 
+    public static string CloseButtonLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Close", "閉じる");
+
+    public static string ResultStatusPillLabel(NewKanizuProjectLanguage language, bool isReady) =>
+        isReady
+            ? Select(language, "READY", "合格 (READY)")
+            : Select(language, "NEEDS ATTENTION", "要確認");
+
+    public static string ResultSubtitle(NewKanizuProjectLanguage language, bool isReady) =>
+        isReady
+            ? Select(language, "Project initialization completed cleanly.", "プロジェクトの初期化が正常に完了しました。")
+            : Select(language, "Project initialization completed with items to review.", "プロジェクトの初期化が完了しました（確認事項あり）。");
+
+    public static string ResultModelIdLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "ModelId", "ModelId");
+
+    public static string ResultRoleLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Role", "モデル役割");
+
+    public static string ResultKitVersionLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Kit Version", "キットバージョン");
+
+    public static string ResultStandardVersionLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Standard Version", "GIS 標準");
+
+    public static string ResultWorksetsLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Worksets", "ワークセット");
+
+    public static string ResultCreatedViewsLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Created Views", "作成ビュー");
+
+    public static string ResultNoneNonWorksharedLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "None (non-workshared)", "なし（非ワークシェアリング）");
+
+    public static string ResultNoneLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "None", "なし");
+
+    public static string ResultLevelsSectionHeader(NewKanizuProjectLanguage language, int count) =>
+        Select(language, $"Initialized Levels ({count})", $"初期化されたレベル ({count})");
+
+    public static string ResultLevelNameColumn(NewKanizuProjectLanguage language) =>
+        Select(language, "Level", "レベル");
+
+    public static string ResultOrdinalColumn(NewKanizuProjectLanguage language) =>
+        Select(language, "Ordinal", "階層番号");
+
+    public static string ResultElevationColumn(NewKanizuProjectLanguage language) =>
+        Select(language, "Elevation", "高さ");
+
+    public static string ResultLevelIdColumn(NewKanizuProjectLanguage language) =>
+        Select(language, "level_id", "level_id");
+
+    public static string ResultWarningsHeader(NewKanizuProjectLanguage language, int count) =>
+        Select(language, $"Warnings ({count})", $"警告 ({count})");
+
     public static string NonWorksharedFallbackEn =>
         "Worksharing is disabled: zero worksets created. Kanizu discipline worksets (KNZ_GIS_Areas, KNZ_Circulation, KNZ_Structure, KNZ_Fixtures, KNZ_Links) are created on demand when worksharing is enabled and are never baked into the .rte template.";
 
