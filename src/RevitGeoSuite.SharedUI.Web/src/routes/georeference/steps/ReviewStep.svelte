@@ -1,23 +1,36 @@
 <!-- Part of GeoreferenceRoute.svelte. -->
 <script lang="ts">
   import type { GeoreferenceCurrentStateResponse } from '$lib/bridge/contracts.generated'
+  import { formatCrsLabel, sharedMeters } from '$lib/georeference/coordinateFormat'
   import { t } from '$lib/i18n'
   import { Banner, Button } from '$lib/kit'
+  import PointCard from './PointCard.svelte'
 
   interface Props {
     currentState: GeoreferenceCurrentStateResponse | null
     currentStateError: string | null
     currentStateLoading: boolean
-    currentStep: string
     hasUndoSnapshot: boolean
     overrideExistingSetup: boolean
     revertGeoreference: (...args: any[]) => any
     reverting: boolean
+    storedCrsName?: string
     treatAsExistingSetup: any
     undoSummary: string
   }
 
-  let { currentState, currentStateError, currentStateLoading, currentStep = $bindable(), hasUndoSnapshot, overrideExistingSetup = $bindable(), revertGeoreference, reverting, treatAsExistingSetup, undoSummary }: Props = $props()
+  let {
+    currentState,
+    currentStateError,
+    currentStateLoading,
+    hasUndoSnapshot,
+    overrideExistingSetup = $bindable(),
+    revertGeoreference,
+    reverting,
+    storedCrsName,
+    treatAsExistingSetup,
+    undoSummary
+  }: Props = $props()
 
   const choices = $derived([
     {
@@ -34,9 +47,13 @@
     }
   ])
 
-  function formatLatLon(lat?: number | null, lon?: number | null): string {
-    return lat != null && lon != null ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : '-'
-  }
+  const surveyMeters = $derived(sharedMeters(currentState?.surveyPoint))
+  const pbpMeters = $derived(sharedMeters(currentState?.projectBasePoint))
+  const crsDisplay = $derived(
+    currentState?.storedCrsEpsgCode != null
+      ? formatCrsLabel(currentState.storedCrsEpsgCode, $t, storedCrsName)
+      : ''
+  )
 </script>
 
 <div class="flex flex-col gap-3">
@@ -49,9 +66,8 @@
       {currentState.statusMessage || $t('Georef.Wizard.Unsupported.Fallback', 'This document is not supported by the georeference workflow.')}
     </Banner>
   {:else if currentState}
-    <!-- One summary card: the document, whether it already has coordinates, and the points. -->
-    <section class="rounded-card border border-border bg-card">
-      <header class="flex items-start gap-2 border-b border-border px-3 py-2">
+    <section class="rounded-card border border-border bg-card px-3 py-2">
+      <div class="flex items-start gap-2">
         <span class="mt-[7px] h-2 w-2 shrink-0 rounded-full {treatAsExistingSetup ? 'bg-primary' : 'bg-muted-foreground'}" aria-hidden="true"></span>
         <div class="min-w-0">
           <p class="text-body font-medium text-foreground">
@@ -59,34 +75,38 @@
           </p>
           <p class="truncate text-caption text-muted-foreground" title={currentState.documentTitle}>{currentState.documentTitle || $t('Georef.Wizard.Untitled', 'Untitled')}</p>
         </div>
-      </header>
-      {#if treatAsExistingSetup}
-        <dl class="flex flex-col gap-2 px-3 py-2.5 text-small">
-          <div class="flex flex-col gap-0.5">
-            <dt class="flex items-center gap-1.5 text-caption text-muted-foreground"><span class="h-2 w-2 rounded-full bg-primary" aria-hidden="true"></span>{$t('Georef.Wizard.Survey', 'Survey Point')}</dt>
-            <dd class="pl-3.5 font-mono tabular-nums text-foreground">{formatLatLon(currentState.surveyPoint.estimatedLatitudeDegrees, currentState.surveyPoint.estimatedLongitudeDegrees)}</dd>
-          </div>
-          <div class="flex flex-col gap-0.5">
-            <dt class="flex items-center gap-1.5 text-caption text-muted-foreground"><span class="h-2 w-2 rounded-full bg-info" aria-hidden="true"></span>{$t('Georef.Wizard.Pbp', 'Project Base Point')}</dt>
-            <dd class="pl-3.5 font-mono tabular-nums text-foreground">{formatLatLon(currentState.projectBasePoint.estimatedLatitudeDegrees, currentState.projectBasePoint.estimatedLongitudeDegrees)}</dd>
-          </div>
-          {#if currentState.storedCrsEpsgCode != null}
-            <div class="flex flex-col gap-0.5">
-              <dt class="pl-3.5 text-caption text-muted-foreground">{$t('Georef.Wizard.Crs', 'CRS')}</dt>
-              <dd class="pl-3.5 font-mono tabular-nums text-foreground">EPSG:{currentState.storedCrsEpsgCode}</dd>
-            </div>
-          {/if}
-        </dl>
-        <p class="border-t border-border px-3 py-1.5 text-caption text-muted-foreground">{$t('Georef.Wizard.EstimatedNote', 'Positions are estimated from the shared coordinates.')}</p>
-      {/if}
+      </div>
     </section>
+
+    {#if treatAsExistingSetup}
+      <div class="flex flex-col gap-2">
+        <PointCard
+          kind="survey"
+          label={$t('Georef.Wizard.SurveyPoint', 'Survey Point')}
+          eastingMeters={surveyMeters?.easting}
+          northingMeters={surveyMeters?.northing}
+          lat={currentState.surveyPoint.estimatedLatitudeDegrees}
+          lon={currentState.surveyPoint.estimatedLongitudeDegrees}
+        />
+        <PointCard
+          kind="pbp"
+          label={$t('Georef.Wizard.ProjectBasePoint', 'Project Base Point')}
+          eastingMeters={pbpMeters?.easting}
+          northingMeters={pbpMeters?.northing}
+          lat={currentState.projectBasePoint.estimatedLatitudeDegrees}
+          lon={currentState.projectBasePoint.estimatedLongitudeDegrees}
+        />
+        {#if crsDisplay}
+          <PointCard label={$t('Georef.Wizard.Crs', 'CRS')} lines={[crsDisplay]} />
+        {/if}
+      </div>
+    {/if}
 
     {#if currentState.isReadOnly}
       <Banner tone="warning" title={$t('Georef.Wizard.ReadOnly', 'Read-only · preview only')} />
     {/if}
 
     {#if treatAsExistingSetup}
-      <!-- One choice, one button. -->
       <div role="radiogroup" aria-labelledby="georef-existing-choice" class="flex flex-col gap-1">
         <span id="georef-existing-choice" class="text-small font-medium text-foreground">{$t('Georef.Wizard.Existing.Question', 'What do you want to do?')}</span>
         {#each choices as choice (choice.id)}
@@ -108,9 +128,6 @@
           </button>
         {/each}
       </div>
-      <Button variant="primary" class="w-full" iconAfter="arrow-right" onclick={() => (currentStep = overrideExistingSetup ? 'crs' : 'confirm')}>
-        {$t('Common.Continue', 'Continue')}
-      </Button>
 
       {#if hasUndoSnapshot}
         <div class="flex items-center justify-between gap-2 border-t border-border pt-2">
@@ -124,9 +141,6 @@
       <p class="text-body text-muted-foreground">
         {$t('Georef.Wizard.NoExisting', 'No existing coordinate setup was detected on the Survey Point or Project Base Point. You can set up a new georeference.')}
       </p>
-      <Button variant="primary" size="lg" onclick={() => (currentStep = 'crs')}>
-        {$t('Georef.Wizard.SetupNew', 'Set up new coordinates')}
-      </Button>
     {/if}
   {/if}
 </div>

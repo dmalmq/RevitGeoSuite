@@ -1,26 +1,39 @@
 <!-- Part of GeoreferenceRoute.svelte. -->
 <script lang="ts">
   import type { GeoreferenceBasePointResponse, GeoreferenceCurrentStateResponse } from '$lib/bridge/contracts.generated'
+  import { sharedMeters } from '$lib/georeference/coordinateFormat'
   import { t } from '$lib/i18n'
   import { Button, Result } from '$lib/kit'
+  import PointCard from './PointCard.svelte'
 
   interface Props {
-    applyGeoreference: (...args: any[]) => any
     applyResult: { success: boolean; message: string } | null
-    applying: boolean
     basePoint: GeoreferenceBasePointResponse | null
     basePointSource: 'grid' | 'manual' | null
     currentState: GeoreferenceCurrentStateResponse | null
-    currentStep: string
     fmt: (...args: any[]) => any
-    isConfirmExistingSetupMode: any
+    isConfirmExistingSetupMode: boolean
     reset: (...args: any[]) => any
-    selectedCrsName: any
-    selectedMeshCodes: any
+    selectedCrsDisplay: string
+    selectedMeshCodes: string[]
     surveyOrigin: { lat: number; lon: number } | null
   }
 
-  let { applyGeoreference, applyResult, applying, basePoint, basePointSource, currentState, currentStep = $bindable(), fmt, isConfirmExistingSetupMode, reset, selectedCrsName, selectedMeshCodes, surveyOrigin }: Props = $props()
+  let {
+    applyResult,
+    basePoint,
+    basePointSource,
+    currentState,
+    fmt,
+    isConfirmExistingSetupMode,
+    reset,
+    selectedCrsDisplay,
+    selectedMeshCodes,
+    surveyOrigin
+  }: Props = $props()
+
+  const currentSurveyMeters = $derived(sharedMeters(currentState?.surveyPoint))
+  const currentPbpMeters = $derived(sharedMeters(currentState?.projectBasePoint))
 </script>
 
 <div class="flex flex-col gap-3">
@@ -38,50 +51,59 @@
     </Result>
   {:else if isConfirmExistingSetupMode}
     <p class="text-body text-muted-foreground">{$t('Georef.Wizard.SaveMetaIntro', 'This will save the following shared metadata for the existing setup:')}</p>
-    <ul class="ml-4 list-disc space-y-1 text-body text-foreground">
-      <li>{fmt($t('Georef.Wizard.CrsLine', 'CRS: {0}'), selectedCrsName)}</li>
-      {#if currentState?.surveyPoint.estimatedLatitudeDegrees != null && currentState?.surveyPoint.estimatedLongitudeDegrees != null}
-        <li>{fmt($t('Georef.Wizard.SurveyAt', 'Survey Point at ({0}, {1})'), currentState.surveyPoint.estimatedLatitudeDegrees.toFixed(6), currentState.surveyPoint.estimatedLongitudeDegrees.toFixed(6))}</li>
-      {/if}
-      {#if currentState?.projectBasePoint.estimatedLatitudeDegrees != null && currentState?.projectBasePoint.estimatedLongitudeDegrees != null}
-        <li>{fmt($t('Georef.Wizard.PbpAt', 'Project Base Point at ({0}, {1})'), currentState.projectBasePoint.estimatedLatitudeDegrees.toFixed(6), currentState.projectBasePoint.estimatedLongitudeDegrees.toFixed(6))}</li>
-      {/if}
-      <li>{fmt($t('Georef.Wizard.WorkingPbp', 'Working Project Base Point: {0}'), currentState?.projectBasePoint.sharedEastWestFeet != null && currentState?.projectBasePoint.sharedNorthSouthFeet != null ? `E ${(currentState.projectBasePoint.sharedEastWestFeet * 0.3048).toFixed(3)} m, N ${(currentState.projectBasePoint.sharedNorthSouthFeet * 0.3048).toFixed(3)} m` : $t('Georef.Wizard.WorkingPbpFallback', 'current Revit shared coordinates'))}</li>
-    </ul>
+    <div class="flex flex-col gap-2">
+      <PointCard label={$t('Georef.Wizard.Crs', 'CRS')} lines={[selectedCrsDisplay]} />
+      <PointCard
+        kind="survey"
+        label={$t('Georef.Wizard.SurveyPoint', 'Survey Point')}
+        eastingMeters={currentSurveyMeters?.easting}
+        northingMeters={currentSurveyMeters?.northing}
+        lat={currentState?.surveyPoint.estimatedLatitudeDegrees}
+        lon={currentState?.surveyPoint.estimatedLongitudeDegrees}
+      />
+      <PointCard
+        kind="pbp"
+        label={$t('Georef.Wizard.ProjectBasePoint', 'Project Base Point')}
+        eastingMeters={currentPbpMeters?.easting}
+        northingMeters={currentPbpMeters?.northing}
+        lat={currentState?.projectBasePoint.estimatedLatitudeDegrees}
+        lon={currentState?.projectBasePoint.estimatedLongitudeDegrees}
+      />
+    </div>
     <p class="text-small text-muted-foreground">
       {$t('Georef.Wizard.NoModifyPre', "Revit's")} <code>ProjectPosition</code> {$t('Georef.Wizard.NoModifyPost', 'and base points are not modified.')}
     </p>
-    <div class="flex flex-col gap-2">
-      <Button variant="primary" size="lg" class="w-full" onclick={applyGeoreference} busy={applying}>
-        {applying ? $t('Georef.Wizard.Saving', 'Saving…') : $t('Georef.Wizard.SaveMetadata', 'Save Metadata')}
-      </Button>
-      <Button class="w-full" icon="arrow-left" onclick={() => (currentStep = 'confirm')} disabled={applying}>
-        {$t('Georef.Wizard.BackToConfirmBtn', 'Back to Confirm')}
-      </Button>
-    </div>
   {:else}
     <p class="text-body text-muted-foreground">{$t('Georef.Wizard.ApplyIntro', 'This will apply the following to your Revit project:')}</p>
-    <ul class="ml-4 list-disc space-y-1 text-body text-foreground">
-      <li>{fmt($t('Georef.Wizard.SetCrsTo', 'Set CRS to {0}'), selectedCrsName)}</li>
-      {#if surveyOrigin}
-        <li>{fmt($t('Georef.Wizard.SurveyAtOrigin', 'Survey Point at CRS origin ({0}, {1})'), surveyOrigin.lat.toFixed(6), surveyOrigin.lon.toFixed(6))}</li>
-      {/if}
-      {#if basePointSource === 'manual' && basePoint}
-        <li>{fmt($t('Georef.Wizard.PbpAtExact', 'Project Base Point at exact coordinates E {0} m, N {1} m'), basePoint.easting.toFixed(3), basePoint.northing.toFixed(3))}</li>
-      {:else if basePoint}
-        <li>{fmt($t('Georef.Wizard.PbpAtSw', 'Project Base Point at SW corner ({0}, {1})'), basePoint.lat.toFixed(6), basePoint.lon.toFixed(6))}</li>
-      {/if}
-      {#if basePointSource !== 'manual'}
-        <li>{fmt($t('Georef.Wizard.GridsSelectedCount', '{0} PLATEAU grid(s) selected'), selectedMeshCodes.length)}</li>
-      {/if}
-    </ul>
     <div class="flex flex-col gap-2">
-      <Button variant="primary" size="lg" class="w-full" onclick={applyGeoreference} busy={applying}>
-        {applying ? $t('Georef.Wizard.Applying', 'Applying…') : $t('Georef.Wizard.ConfirmApply', 'Confirm Apply')}
-      </Button>
-      <Button class="w-full" icon="arrow-left" onclick={() => (currentStep = 'preview')} disabled={applying}>
-        {$t('Georef.Wizard.BackToPreview', 'Back to Preview')}
-      </Button>
+      <PointCard label={$t('Georef.Wizard.Crs', 'CRS')} lines={[selectedCrsDisplay]} />
+      {#if surveyOrigin}
+        <PointCard
+          kind="survey"
+          label={$t('Georef.Wizard.SurveyCrsOrigin', 'Survey Point (CRS origin)')}
+          eastingMeters={0}
+          northingMeters={0}
+          lat={surveyOrigin.lat}
+          lon={surveyOrigin.lon}
+        />
+      {/if}
+      {#if basePoint}
+        <PointCard
+          kind="pbp"
+          label={basePointSource === 'manual'
+            ? $t('Georef.Wizard.PbpExact', 'Exact Project Base Point')
+            : $t('Georef.Wizard.PbpSwCorner', 'Project Base Point (south-west corner)')}
+          eastingMeters={basePoint.easting}
+          northingMeters={basePoint.northing}
+          lat={basePoint.lat}
+          lon={basePoint.lon}
+        />
+      {/if}
     </div>
+    {#if basePointSource !== 'manual'}
+      <p class="text-small text-muted-foreground">
+        {fmt($t('Georef.Wizard.GridsSelectedCount', '{0} PLATEAU grid(s) selected'), selectedMeshCodes.length)}
+      </p>
+    {/if}
   {/if}
 </div>

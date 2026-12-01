@@ -21,24 +21,51 @@
     handleAreaSearchInput: (...args: any[]) => any
     inputMode: AreaInputMode
     loadAreaSearchCatalog: (...args: any[]) => any
-    loadGridsFromSearch: (...args: any[]) => any
     manualEasting: string
     manualNorthing: string
-    resolveManualBasePoint: (...args: any[]) => any
     selectAreaSearchArea: (...args: any[]) => any
     selectedAreaSearchArea: PlateauOnlineArea | null
     selectedAreaSearchLocation: { lat: number; lon: number; zoom: number } | null
-    selectedCrsName: any
+    selectedCrsDisplay: string
     setInputMode: (...args: any[]) => any
     surveyOrigin: { lat: number; lon: number } | null
   }
 
-  let { areaSearchCatalog, areaSearchCatalogCancel, areaSearchCatalogLoading, areaSearchCatalogProgress, areaSearchLocationLoading, areaSearchResults, areaSearchText, basePoint, basePointSource, fmt, handleAreaSearchInput, inputMode, loadAreaSearchCatalog, loadGridsFromSearch, manualEasting = $bindable(), manualNorthing = $bindable(), resolveManualBasePoint, selectAreaSearchArea, selectedAreaSearchArea, selectedAreaSearchLocation, selectedCrsName, setInputMode, surveyOrigin }: Props = $props()
+  let {
+    areaSearchCatalog,
+    areaSearchCatalogCancel,
+    areaSearchCatalogLoading,
+    areaSearchCatalogProgress,
+    areaSearchLocationLoading,
+    areaSearchResults,
+    areaSearchText,
+    basePoint,
+    basePointSource,
+    fmt,
+    handleAreaSearchInput,
+    inputMode,
+    loadAreaSearchCatalog,
+    manualEasting = $bindable(),
+    manualNorthing = $bindable(),
+    selectAreaSearchArea,
+    selectedAreaSearchArea,
+    selectedAreaSearchLocation,
+    selectedCrsDisplay,
+    setInputMode,
+    surveyOrigin
+  }: Props = $props()
 </script>
 
 <div class="flex flex-col gap-3">
   {#if surveyOrigin}
-    <PointCard kind="survey" label={$t('Georef.Wizard.SurveyCrsOrigin', 'Survey Point (CRS origin)')} lat={surveyOrigin.lat} lon={surveyOrigin.lon} />
+    <PointCard
+      kind="survey"
+      label={$t('Georef.Wizard.SurveyCrsOrigin', 'Survey Point (CRS origin)')}
+      eastingMeters={0}
+      northingMeters={0}
+      lat={surveyOrigin.lat}
+      lon={surveyOrigin.lon}
+    />
   {/if}
 
   <Segmented
@@ -59,7 +86,7 @@
     </p>
   {:else if inputMode === 'manual'}
     <p class="text-body text-muted-foreground">
-      {fmt($t('Georef.Wizard.ManualExactHint', 'Enter exact Project Base Point coordinates as Easting / Northing meters in {0}. Grid selection is skipped.'), selectedCrsName)}
+      {fmt($t('Georef.Wizard.ManualExactHint', 'Enter exact Project Base Point coordinates as Easting / Northing meters in {0}. Grid selection is skipped.'), selectedCrsDisplay)}
     </p>
     <Field label={$t('Georef.Wizard.EastingMeters', 'Easting (m)')} id="manual-easting">
       <Input id="manual-easting" mono inputmode="decimal" bind:value={manualEasting} placeholder="0.000" />
@@ -71,14 +98,12 @@
       <PointCard
         kind="pbp"
         label={$t('Georef.Wizard.PbpExact', 'Exact Project Base Point')}
+        eastingMeters={basePoint.easting}
+        northingMeters={basePoint.northing}
         lat={basePoint.lat}
         lon={basePoint.lon}
-        lines={[`E ${basePoint.easting.toFixed(3)} m · N ${basePoint.northing.toFixed(3)} m`]}
       />
     {/if}
-    <Button variant="primary" size="lg" class="w-full" onclick={resolveManualBasePoint}>
-      {$t('Georef.Wizard.UseExactCoordinates', 'Use Exact Coordinates')}
-    </Button>
   {:else}
     <Field label={$t('Georef.Wizard.AreaSearch.Label', 'Location')} id="area-search">
       <Input
@@ -122,7 +147,7 @@
             <span class="block truncate text-body font-medium {isSelected ? 'text-primary' : 'text-foreground'}">{area.displayLabel || area.label || area.code}</span>
             <span class="block font-mono text-caption tabular-nums text-muted-foreground">
               {#if hasPlateauAreaCoordinates(area)}
-                {area.code} · {area.latitude.toFixed(5)}, {area.longitude.toFixed(5)}
+                {area.code} · {$t('Common.LatShort', 'Lat')} {area.latitude.toFixed(6)} · {$t('Common.LonShort', 'Lon')} {area.longitude.toFixed(6)}
               {:else}
                 {area.code}
               {/if}
@@ -142,15 +167,6 @@
           lon={selectedAreaSearchLocation?.lon}
         />
       {/if}
-      <Button
-        variant="primary"
-        size="lg"
-        class="w-full"
-        onclick={loadGridsFromSearch}
-        disabled={!selectedAreaSearchLocation || areaSearchLocationLoading}
-      >
-        {$t('Georef.Wizard.LoadGrids', 'Load Grids')}
-      </Button>
     {/if}
   {/if}
 </div>

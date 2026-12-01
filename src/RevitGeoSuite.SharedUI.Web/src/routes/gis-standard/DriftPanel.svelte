@@ -4,16 +4,18 @@
   parameter, so the next export agrees. Conflicts (Revit changed the field too) start unticked.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onDestroy, onMount, type Snippet } from 'svelte'
   import { request } from '$lib/bridge/rpc'
   import type { GisDriftInspectResponse, GisStandardApplyResponse } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Checkbox, Chip, Dialog, Table } from '$lib/kit'
-  import { format } from '$lib/shell'
+  import { ContinueBar, format } from '$lib/shell'
   import { canKeepRevit, driftSource, initiallyUnticked, modelMismatch, needsConfirm as confirmFirst, shapesInitiallyUnticked, initialShapeTypes } from '$lib/gisStandard/driftReview'
   import AppliedBanner from './AppliedBanner.svelte'
   import ProblemList from './ProblemList.svelte'
   import ShapeEditList from './ShapeEditList.svelte'
+
+  let { onfooter }: { onfooter?: (snippet: Snippet | null) => void } = $props()
 
   let drift = $state<GisDriftInspectResponse | null>(null)
   let working = $state<'read' | 'apply' | 'keep' | 'shapes' | null>(null)
@@ -152,7 +154,61 @@
   )
   const empty = (value: string) => (value.length ? value : $t('GisStandard.Empty', '(empty)'))
   const none = $derived($t('GisStandard.Drift.NoModel', '(none)'))
+  const hasActions = $derived(!!drift && (drift.changes.length > 0 || drift.shapes.length > 0))
+  const footerSummary = $derived.by(() => {
+    if (!drift) return ''
+    const hasChanges = drift.changes.length > 0
+    const hasShapes = drift.shapes.length > 0
+    const counts =
+      hasChanges && hasShapes
+        ? format($t('GisStandard.Drift.Summary.Both', '{0} value change(s) · {1} shape edit(s)'), ticked.length, tickedShapes.length)
+        : hasChanges
+          ? format($t('GisStandard.Drift.Summary.Values', '{0} value change(s) selected'), ticked.length)
+          : hasShapes
+            ? format($t('GisStandard.Drift.Summary.Shapes', '{0} shape edit(s) selected'), tickedShapes.length)
+            : ''
+    if (!counts) return ''
+    return source?.station ? `${source.station} · ${counts}` : counts
+  })
+
+  $effect(() => {
+    onfooter?.(hasActions ? footerBar : null)
+  })
+  onDestroy(() => onfooter?.(null))
 </script>
+
+{#snippet footerBar()}
+  {#if hasActions && drift}
+    <ContinueBar context={footerSummary}>
+      {#if drift.shapes.length > 0}
+        <Button
+          variant="primary"
+          icon="square-pen"
+          onclick={startShapes}
+          disabled={working !== null || tickedShapes.length === 0 || untypedShapes > 0}
+          busy={working === 'shapes'}
+          title={untypedShapes > 0 ? $t('GisStandard.Shapes.NeedsType', 'Pick a floor type for each ticked hand-drawn unit first.') : undefined}
+        >
+          {format($t('GisStandard.Shapes.Apply', 'Apply {0} shape edit(s)'), tickedShapes.length)}
+        </Button>
+      {/if}
+      {#if drift.changes.length > 0}
+        <Button
+          icon="pin"
+          onclick={startKeep}
+          disabled={working !== null || ticked.length === 0 || !keepAllowed || confirmKeep}
+          busy={working === 'keep'}
+          title={!keepAllowed ? $t('GisStandard.Drift.KeepStationOnly', "Keep Revit's value is only available for this model's own station drift file.") : undefined}
+        >
+          {format($t('GisStandard.Drift.Keep', "Keep Revit's ({0})"), ticked.length)}
+        </Button>
+        <Button variant="primary" icon="check" onclick={start} disabled={working !== null || ticked.length === 0} busy={working === 'apply'}>
+          {applyLabel}
+        </Button>
+      {/if}
+    </ContinueBar>
+  {/if}
+{/snippet}
 
 <div class="flex flex-col gap-3">
   {#if error}<Banner tone="danger" onclose={() => (error = null)}>{error}</Banner>{/if}
@@ -290,27 +346,11 @@
         {$t('GisStandard.Refresh', 'Check again')}
       </Button>
       <Button icon="folder-open" onclick={() => inspect({ path: '', pick: true })} disabled={working !== null}>{$t('GisStandard.Drift.Pick', 'Pick a drift file…')}</Button>
-      {#if drift && drift.shapes.length > 0}
-        <Button variant="primary" icon="square-pen" onclick={startShapes} disabled={working !== null || tickedShapes.length === 0 || untypedShapes > 0} busy={working === 'shapes'} title={untypedShapes > 0 ? $t('GisStandard.Shapes.NeedsType', 'Pick a floor type for each ticked hand-drawn unit first.') : undefined}>
-          {format($t('GisStandard.Shapes.Apply', 'Apply {0} shape edit(s)'), tickedShapes.length)}
-        </Button>
-      {/if}
-      {#if drift && drift.changes.length > 0}
-        <Button
-          icon="pin"
-          onclick={startKeep}
-          disabled={working !== null || ticked.length === 0 || !keepAllowed || confirmKeep}
-          busy={working === 'keep'}
-          title={!keepAllowed ? $t('GisStandard.Drift.KeepStationOnly', "Keep Revit's value is only available for this model's own station drift file.") : undefined}
-        >
-          {format($t('GisStandard.Drift.Keep', "Keep Revit's ({0})"), ticked.length)}
-        </Button>
-        <Button variant="primary" icon="check" onclick={start} disabled={working !== null || ticked.length === 0} busy={working === 'apply'}>
-          {applyLabel}
-        </Button>
-      {/if}
     {/snippet}
   </Card>
+  {#if !onfooter}
+    {@render footerBar()}
+  {/if}
 </div>
 
 <Dialog

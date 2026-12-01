@@ -10,5 +10,6 @@ public enum RibbonIconKind
     WebImport,
     WebExport,
     WebSend,
-    WebNewProject
+    WebNewProject,
+    WebHandoverCheck
 }

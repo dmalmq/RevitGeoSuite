@@ -389,6 +389,35 @@ public static class RuleCatalog
             new[] { "showcase-model-role" },
             titleJa: "ショーケースモデルの役割競合がないこと",
             descriptionJa: "オーサリングモデル自身を gis_model_role = 'showcase' に設定してはならず、Forma Companion ショーケースモデル（gis_model_role = 'showcase'）をオーサリング用フェデレーションにリンクしないでください。"),
+
+        // KZ-HO-*: contractor handover export & 3D budget checks (T11)
+        new RuleCatalogEntry(
+            "KZ-HO-001",
+            "handover",
+            RuleSeverity.Error,
+            "Scratch-copy 2D GeoPackage export verification",
+            "The actual 2D floor-plan GeoPackage exporter must run cleanly against a scratch copy and produce valid non-empty export artifacts without mutating the authoring model.",
+            new[] { "handover-export-2d" },
+            titleJa: "スクラッチコピーでの 2D GeoPackage エクスポート検証",
+            descriptionJa: "オーサリングモデルを変更せずにスクラッチコピー上で実際の 2D 平面図 GeoPackage エクスポータを実行し、空でない有効な出力ファイルが生成される必要があります。"),
+        new RuleCatalogEntry(
+            "KZ-HO-002",
+            "handover",
+            RuleSeverity.Error,
+            "Scratch-copy 3D Tiles export verification",
+            "The actual 3D Tiles exporter must run cleanly at Fine detail (un-decimated) against a scratch copy including loaded non-showcase links, with zero skipped models or elements, and produce valid non-empty 3D tile geometry without mutating the authoring model.",
+            new[] { "handover-export-3d" },
+            titleJa: "スクラッチコピーでの 3D Tiles エクスポート検証",
+            descriptionJa: "オーサリングモデルを変更せずにスクラッチコピー上で実際の 3D Tiles エクスポータ（詳細レベル Fine・間引きなし、ロード済み非ショーケースリンク込み）を実行し、モデルや要素のスキップなく空でない有効な 3D タイルジオメトリが出力される必要があります。"),
+        new RuleCatalogEntry(
+            "KZ-HO-003",
+            "handover",
+            RuleSeverity.Warning,
+            "Host-model 3D triangle budget and Top-10 heaviest host families",
+            "The host model's un-decimated Fine-detail 3D geometry (walls, floors, stairs, imports, and host families; excluding linked models owned by separate handover receipts) must stay within the 500,000-triangle model budget and 600-triangle peak per-instance host family budget; the Top-10 heaviest host families breakdown is included in the handover receipt.",
+            new[] { "handover-heavy-families" },
+            titleJa: "ホストモデルの 3D 三角形ポリゴン上限および上位 10 ファミリ検査",
+            descriptionJa: "ホストモデル全体の 3D ジオメトリ（詳細レベル Fine・間引きなし、壁・床・階段・インポート・ホストファミリを含み別納品のリンクモデルは除外）は合計 500,000 三角形以内、各ホストファミリの最大単体三角形数は 600 以内である必要があり、上位 10 ファミリ内訳が引渡しレシートに記録されます。"),
     };
 
     private static readonly Dictionary<string, RuleCatalogEntry> ByRuleId = BuildById();

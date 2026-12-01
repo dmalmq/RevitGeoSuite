@@ -138,7 +138,9 @@ public sealed class HandoverReceipt
         int scorePercent,
         HandoverReceiptModel model,
         IReadOnlyList<HandoverRuleRow> rules,
-        IReadOnlyDictionary<string, long>? metrics = null)
+        IReadOnlyDictionary<string, long>? metrics = null,
+        HeavyFamilyBreakdown? heavyFamilies = null,
+        IReadOnlyList<HandoverWaiverIssue>? waiverIssues = null)
     {
         KitVersion = VersionsOnly(kitVersion);
         StandardVersion = standardVersion;
@@ -167,9 +169,19 @@ public sealed class HandoverReceipt
             {
                 safeMetrics.Add(entry.Key, entry.Value);
             }
+            else if (entry.Key is "totalTriangles3D" && entry.Value >= 0)
+            {
+                safeMetrics.Add(entry.Key, entry.Value);
+            }
         }
 
         Metrics = new ReadOnlyDictionary<string, long>(safeMetrics);
+        HeavyFamilies = heavyFamilies;
+        WaiverIssues = Array.AsReadOnly(
+            (waiverIssues ?? Array.Empty<HandoverWaiverIssue>())
+                .Where(issue => issue != null)
+                .Select(issue => issue.SanitizeForReceipt())
+                .ToArray());
     }
 
     public string KitVersion { get; }
@@ -194,6 +206,12 @@ public sealed class HandoverReceipt
 
     public IReadOnlyDictionary<string, long> Metrics { get; }
 
+    /// <summary>Optional additive Top-10 heaviest families 3D triangle budget breakdown (T11).</summary>
+    public HeavyFamilyBreakdown? HeavyFamilies { get; }
+
+    /// <summary>Optional sanitized diagnostics for rejected, expired, malformed, or non-waivable waivers (T11).</summary>
+    public IReadOnlyList<HandoverWaiverIssue> WaiverIssues { get; }
+
     /// <summary>Serialise the receipt to canonical UTF-8 JSON (sorted keys, LF endings, SHA-256 last).</summary>
     public string ToJson() => ToJsonInternal(computeHash: true);
 
@@ -203,6 +221,7 @@ public sealed class HandoverReceipt
     /// <summary>Lowercase hex SHA-256 digest of the canonical JSON excluding the <c>sha256</c> property.</summary>
     public string ComputeSha256() => HandoverReceiptHashing.Sha256Hex(ToJsonWithoutHash());
 
+#if !KANIZU_RECEIPT_VERIFIER_STANDALONE
     /// <summary>Build a receipt from a <see cref="ProjectReadinessReport"/> and apply a waiver set.</summary>
     public static HandoverReceipt FromReadinessReport(
         ProjectReadinessReport report,
@@ -213,7 +232,9 @@ public sealed class HandoverReceipt
         DateTime generatedUtc,
         IReadOnlyList<HandoverWaiver>? waivers = null,
         int? standardVersionOverride = null,
-        IReadOnlyDictionary<string, long>? metrics = null)
+        IReadOnlyDictionary<string, long>? metrics = null,
+        HeavyFamilyBreakdown? heavyFamilies = null,
+        IReadOnlyList<HandoverWaiverIssue>? waiverIssues = null)
     {
         if (report is null)
         {
@@ -221,11 +242,23 @@ public sealed class HandoverReceipt
         }
 
         Dictionary<string, HandoverWaiver> waiverIndex = new(StringComparer.Ordinal);
+        List<HandoverWaiverIssue> collectedIssues = new();
+        if (waiverIssues != null)
+        {
+            collectedIssues.AddRange(waiverIssues.Where(i => i != null));
+        }
+
         foreach (HandoverWaiver waiver in waivers ?? Array.Empty<HandoverWaiver>())
         {
             if (waiver == null || !RuleCatalog.TryLookup(waiver.RuleId, out _)
                 || string.IsNullOrWhiteSpace(waiver.ApprovedBy) || string.IsNullOrWhiteSpace(waiver.Reason))
             {
+                continue;
+            }
+
+            if (!HandoverWaiverEvaluator.IsWaivable(waiver.RuleId))
+            {
+                collectedIssues.Add(new HandoverWaiverIssue(waiver.RuleId, HandoverWaiverRejectionReason.NonWaivableRule, expiresUtc: waiver.ExpiresUtc));
                 continue;
             }
 
@@ -251,7 +284,10 @@ public sealed class HandoverReceipt
             HandoverWaiver? waiver = null;
             if (status is HandoverRuleStatus.Fail or HandoverRuleStatus.Warn)
             {
-                if (waiverIndex.TryGetValue(item.RuleId, out HandoverWaiver? foundWaiver) && foundWaiver != null)
+                if (report.HasRunMandatoryChecks
+                    && HandoverWaiverEvaluator.IsWaivable(item.RuleId)
+                    && waiverIndex.TryGetValue(item.RuleId, out HandoverWaiver? foundWaiver)
+                    && foundWaiver != null)
                 {
                     waiver = foundWaiver;
                     anyWaivedFail = true;
@@ -292,8 +328,11 @@ public sealed class HandoverReceipt
             report.ScorePercent,
             model,
             rows,
-            metrics);
+            metrics,
+            heavyFamilies,
+            collectedIssues);
     }
+#endif
 
     // Receipt fields accept a small public vocabulary. Model data and waiver notes can contain
     // arbitrary names or paths, so public summaries come only from the rule catalog.
@@ -333,6 +372,7 @@ public sealed class HandoverReceipt
         return HandoverRuleSeverity.Warning;
     }
 
+#if !KANIZU_RECEIPT_VERIFIER_STANDALONE
     private static HandoverRuleStatus MapStatus(ReadinessCheckStatus status) => status switch
     {
         ReadinessCheckStatus.Pass => HandoverRuleStatus.Pass,
@@ -340,6 +380,7 @@ public sealed class HandoverReceipt
         ReadinessCheckStatus.Fail => HandoverRuleStatus.Fail,
         _ => HandoverRuleStatus.NotApplicable,
     };
+#endif
 
     private string ToJsonInternal(bool computeHash)
     {
@@ -366,6 +407,16 @@ public sealed class HandoverReceipt
             ["metrics"] = MetricsToJson(),
         };
 
+        if (HeavyFamilies != null)
+        {
+            root["heavyFamilies"] = HeavyFamiliesToJson(HeavyFamilies);
+        }
+
+        if (WaiverIssues.Count > 0)
+        {
+            root["waiverIssues"] = new JArray(WaiverIssues.Select(WaiverIssueToJson));
+        }
+
         JObject sorted = (JObject)CanonicalJson.SortKeys(root);
         if (computeHash)
         {
@@ -373,6 +424,61 @@ public sealed class HandoverReceipt
         }
 
         return sorted.ToString(Formatting.None);
+    }
+
+    private static JObject HeavyFamiliesToJson(HeavyFamilyBreakdown breakdown)
+    {
+        return new JObject
+        {
+            ["totalModelTriangles"] = breakdown.TotalModelTriangles,
+            ["totalFamilyCount"] = breakdown.TotalFamilyCount,
+            ["totalInstanceCount"] = breakdown.TotalInstanceCount,
+            ["modelTriangleBudget"] = breakdown.ModelTriangleBudget,
+            ["perInstanceTriangleBudget"] = breakdown.PerInstanceTriangleBudget,
+            ["topFamiliesSharePercent"] = breakdown.TopFamiliesTriangleSharePercent,
+            ["exceedsModelBudget"] = breakdown.ExceedsModelBudget,
+            ["exceedingFamilyCount"] = breakdown.ExceedingFamilyCount,
+            ["measurementFailureCount"] = breakdown.MeasurementFailureCount,
+            ["topFamilies"] = new JArray(breakdown.TopFamilies.Select(entry =>
+            {
+                JObject item = new()
+                {
+                    ["rank"] = entry.Rank,
+                    ["familyName"] = entry.FamilyName,
+                    ["familyId"] = entry.FamilyId,
+                    ["category"] = entry.CategoryName,
+                    ["instanceCount"] = entry.InstanceCount,
+                    ["trianglesPerInstance"] = entry.TrianglesPerInstance,
+                    ["maxTrianglesPerInstance"] = entry.MaxTrianglesPerInstance,
+                    ["totalTriangles"] = entry.TotalTriangles,
+                    ["percentOfTotal"] = entry.PercentOfTotalBudget,
+                    ["exceedsBudget"] = entry.ExceedsPerInstanceBudget,
+                };
+                if (entry.TriangleBudgetPerInstance.HasValue)
+                {
+                    item["triangleBudgetPerInstance"] = entry.TriangleBudgetPerInstance.Value;
+                }
+
+                return item;
+            })),
+        };
+    }
+
+    private static JObject WaiverIssueToJson(HandoverWaiverIssue issue)
+    {
+        JObject obj = new()
+        {
+            ["ruleId"] = issue.RuleId,
+            ["reason"] = HandoverWaiverIssue.ReasonToken(issue.Reason),
+            ["message"] = issue.Message,
+        };
+        if (issue.ExpiresUtc.HasValue)
+        {
+            obj["expiresUtc"] = issue.ExpiresUtc.Value.ToUniversalTime()
+                .ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+        }
+
+        return obj;
     }
 
     private JObject MetricsToJson()
@@ -418,7 +524,7 @@ public sealed class HandoverReceipt
         return rule;
     }
 
-    internal static string VerdictText(HandoverReceiptVerdict verdict) => verdict switch
+    public static string VerdictText(HandoverReceiptVerdict verdict) => verdict switch
     {
         HandoverReceiptVerdict.Pass => "PASS",
         HandoverReceiptVerdict.PassWithWaivers => "PASS_WITH_WAIVERS",

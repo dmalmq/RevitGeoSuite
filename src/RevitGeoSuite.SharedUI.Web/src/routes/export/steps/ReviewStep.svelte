@@ -2,21 +2,19 @@
 <script lang="ts">
   import type { ExportFormat, ExportPreview, ScopeMode } from './types'
   import { t } from '$lib/i18n'
-  import { Banner, Button } from '$lib/kit'
+  import { Banner } from '$lib/kit'
 
   interface Props {
     exportPreview: ExportPreview | null
-    exporting: boolean
     fmt: (template: string, ...args: (string | number)[]) => string
     format: ExportFormat
     formatLabel: string
     formatSignedMeters: (value: number) => string
     outputFolder: string
     scope: ScopeMode
-    startExport: () => void
   }
 
-  let { exportPreview, exporting, fmt, format, formatLabel, formatSignedMeters, outputFolder, scope, startExport }: Props = $props()
+  let { exportPreview, fmt, format, formatLabel, formatSignedMeters, outputFolder, scope }: Props = $props()
 
   const rows = $derived.by(() => {
     if (!exportPreview) return []
@@ -67,8 +65,4 @@
       </ul>
     </Banner>
   {/if}
-
-  <Button variant="primary" class="w-full" icon="download" onclick={startExport} disabled={exporting}>
-    {$t('Export.Action.Export', 'Export')}
-  </Button>
 {/if}

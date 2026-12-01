@@ -925,7 +925,7 @@
           </div>
         </div>
       </div>
-      <ContinueBar onback={closeWindow} backLabel={$t('Common.Cancel', 'Cancel')} context={exportSummary}>
+      <ContinueBar onback={closeWindow} backLabel={$t('Common.Cancel', 'Cancel')} backIcon="x" context={exportSummary}>
         <Button variant="primary" iconAfter="arrow-right" onclick={preparePreview} disabled={busy}>
           {busy ? $t('Preview.Loading', 'Loading preview...') : $t('Exporter.Preview', 'Preview')}
         </Button>

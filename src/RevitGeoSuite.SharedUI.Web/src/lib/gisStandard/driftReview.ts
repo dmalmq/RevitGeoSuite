@@ -48,6 +48,28 @@ export function initialShapeTypes(shapes: Pick<GisShapeEditItem, 'uniqueId' | 'k
   )
 }
 
+/** True when a ticked hand-drawn unit still needs a floor type before shape edits can apply. */
+export function shapeNeedsFloorType(
+  shape: Pick<GisShapeEditItem, 'uniqueId' | 'kind'>,
+  unticked: Set<string>,
+  types: Record<string, string>
+): boolean {
+  return shape.kind === 'create' && !unticked.has(shape.uniqueId) && !types[shape.uniqueId]
+}
+
+/** Sorts shape edits so cards that need a floor type come first, preserving relative order otherwise. */
+export function sortShapeEdits<T extends Pick<GisShapeEditItem, 'uniqueId' | 'kind'>>(
+  shapes: T[],
+  unticked: Set<string>,
+  types: Record<string, string>
+): T[] {
+  return [...shapes].sort((a, b) => {
+    const aNeeds = shapeNeedsFloorType(a, unticked, types) ? 0 : 1
+    const bNeeds = shapeNeedsFloorType(b, unticked, types) ? 0 : 1
+    return aNeeds - bNeeds
+  })
+}
+
 type Rings = number[][][]
 
 /**
