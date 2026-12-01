@@ -119,6 +119,7 @@ public sealed class SharedParameterManager
             if (iterator.Key is InternalDefinition definition &&
                 iterator.Current is InstanceBinding &&
                 names.Contains(definition.Name) &&
+                definition.GetDataType() != SpecTypeId.Int.Integer &&
                 !definition.VariesAcrossGroups)
             {
                 aligned.Add(definition);

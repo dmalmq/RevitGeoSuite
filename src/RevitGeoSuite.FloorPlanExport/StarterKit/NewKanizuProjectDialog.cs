@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -38,6 +37,7 @@ public sealed class NewKanizuProjectDialog : Window
     private readonly CheckBox _createAreaViewsBox;
     private readonly CheckBox _clearStaleIdentityBox;
     private readonly TextBlock _staleBannerText;
+    private readonly ScrollViewer _validationScroll;
     private readonly TextBlock _validationText;
 
     public NewKanizuProjectDialog(
@@ -50,24 +50,41 @@ public sealed class NewKanizuProjectDialog : Window
         _activeDocumentStaleSnapshot = activeDocumentStaleSnapshot;
         _hasEditableActiveDocument = hasEditableActiveDocument;
 
+        Rect workArea = SystemParameters.WorkArea;
+        NewKanizuProjectDialogMetrics metrics = NewKanizuProjectDialogMetrics.ComputeForWorkArea(
+            workArea.Width,
+            workArea.Height);
+
         Title = NewKanizuProjectStrings.CommandTitle(language);
-        Width = 640;
-        Height = 720;
-        MinWidth = 560;
-        MinHeight = 620;
+        Width = metrics.Width;
+        Height = metrics.Height;
+        MinWidth = metrics.MinWidth;
+        MinHeight = metrics.MinHeight;
+        MaxWidth = metrics.MaxWidth;
+        MaxHeight = metrics.MaxHeight;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.CanResize;
         Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
 
-        ScrollViewer scroll = new()
+        SolidColorBrush dividerBrush = new(Color.FromRgb(0xE2, 0xE8, 0xF0));
+
+        // 3-row shell: pinned header (Auto) + scrollable form body (*) + pinned footer (Auto).
+        // Keeping the action buttons in an Auto bottom row guarantees they are never clipped off-screen.
+        Grid rootGrid = new();
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        // Row 0: Pinned header
+        Border headerBorder = new()
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Padding = new Thickness(18),
+            Background = Brushes.White,
+            BorderBrush = dividerBrush,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(18, 14, 18, 12),
         };
-
-        StackPanel root = new() { Orientation = Orientation.Vertical };
-
-        root.Children.Add(new TextBlock
+        StackPanel headerPanel = new() { Orientation = Orientation.Vertical };
+        headerPanel.Children.Add(new TextBlock
         {
             Text = NewKanizuProjectStrings.CommandTitle(language),
             FontSize = 18,
@@ -75,36 +92,51 @@ public sealed class NewKanizuProjectDialog : Window
             Foreground = new SolidColorBrush(Color.FromRgb(0x1D, 0x5E, 0x51)),
             Margin = new Thickness(0, 0, 0, 4),
         });
-        root.Children.Add(new TextBlock
+        headerPanel.Children.Add(new TextBlock
         {
             Text = NewKanizuProjectStrings.DialogSubtitle(language),
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69)),
-            Margin = new Thickness(0, 0, 0, 12),
         });
+        headerBorder.Child = headerPanel;
+        Grid.SetRow(headerBorder, 0);
+        rootGrid.Children.Add(headerBorder);
+
+        // Row 1: Scrollable form body
+        ScrollViewer scroll = new()
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+
+        StackPanel formBody = new()
+        {
+            Orientation = Orientation.Vertical,
+            Margin = new Thickness(18, 12, 18, 14),
+        };
 
         // Initialization mode
-        root.Children.Add(MakeSectionHeader(NewKanizuProjectStrings.ModeSectionLabel(language)));
+        formBody.Children.Add(MakeSectionHeader(NewKanizuProjectStrings.ModeSectionLabel(language)));
         _createFromTemplateRadio = new RadioButton
         {
-            Content = NewKanizuProjectStrings.ModeCreateFromTemplateLabel(language),
+            Content = MakeWrappedText(NewKanizuProjectStrings.ModeCreateFromTemplateLabel(language)),
             Margin = new Thickness(0, 2, 0, 4),
             IsChecked = !hasEditableActiveDocument,
         };
         _initializeOpenDocRadio = new RadioButton
         {
-            Content = NewKanizuProjectStrings.ModeInitializeOpenDocumentLabel(language),
+            Content = MakeWrappedText(NewKanizuProjectStrings.ModeInitializeOpenDocumentLabel(language)),
             Margin = new Thickness(0, 0, 0, 8),
             IsEnabled = hasEditableActiveDocument,
             IsChecked = hasEditableActiveDocument,
         };
         _createFromTemplateRadio.Checked += (_, _) => UpdateControlStates();
         _initializeOpenDocRadio.Checked += (_, _) => UpdateControlStates();
-        root.Children.Add(_createFromTemplateRadio);
-        root.Children.Add(_initializeOpenDocRadio);
+        formBody.Children.Add(_createFromTemplateRadio);
+        formBody.Children.Add(_initializeOpenDocRadio);
 
         // Template path row
-        root.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.TemplatePathLabel(language)));
+        formBody.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.TemplatePathLabel(language)));
         Grid templateRow = new() { Margin = new Thickness(0, 0, 0, 10) };
         templateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         templateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -124,41 +156,23 @@ public sealed class NewKanizuProjectDialog : Window
         Grid.SetColumn(_browseTemplateButton, 1);
         templateRow.Children.Add(_templatePathBox);
         templateRow.Children.Add(_browseTemplateButton);
-        root.Children.Add(templateRow);
+        formBody.Children.Add(templateRow);
 
         // Station metadata
-        root.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.StationNameLabel(language)));
+        formBody.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.StationNameLabel(language)));
         _stationNameBox = MakeTextBox(activeDocumentStaleSnapshot?.DocumentTitle ?? string.Empty);
-        root.Children.Add(_stationNameBox);
+        formBody.Children.Add(_stationNameBox);
 
-        Grid codeSlugGrid = new() { Margin = new Thickness(0, 0, 0, 8) };
-        codeSlugGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        codeSlugGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
-        codeSlugGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        StackPanel codeCol = new();
-        codeCol.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.StationCodeLabel(language)));
-        _stationCodeBox = MakeTextBox(string.Empty);
-        codeCol.Children.Add(_stationCodeBox);
-        Grid.SetColumn(codeCol, 0);
-        codeSlugGrid.Children.Add(codeCol);
-
-        StackPanel slugCol = new();
-        slugCol.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.BuildingSlugLabel(language)));
-        _buildingSlugBox = MakeTextBox(string.Empty);
-        slugCol.Children.Add(_buildingSlugBox);
-        Grid.SetColumn(slugCol, 2);
-        codeSlugGrid.Children.Add(slugCol);
-        root.Children.Add(codeSlugGrid);
+        _stationCodeBox = MakeTextBox(string.Empty, bottomMargin: 0);
+        _buildingSlugBox = MakeTextBox(string.Empty, bottomMargin: 0);
+        formBody.Children.Add(MakeTwoColumnFieldRow(
+            NewKanizuProjectStrings.StationCodeLabel(language),
+            _stationCodeBox,
+            NewKanizuProjectStrings.BuildingSlugLabel(language),
+            _buildingSlugBox,
+            bottomMargin: 8));
 
         // Federation mode + HubModelId
-        Grid fedGrid = new() { Margin = new Thickness(0, 0, 0, 8) };
-        fedGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        fedGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
-        fedGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        StackPanel fedModeCol = new();
-        fedModeCol.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.FederationModeLabel(language)));
         _federationModeCombo = new ComboBox { Padding = new Thickness(6, 4, 6, 4) };
         foreach (KanizuFederationMode mode in Enum.GetValues(typeof(KanizuFederationMode)))
         {
@@ -171,29 +185,26 @@ public sealed class NewKanizuProjectDialog : Window
 
         _federationModeCombo.SelectedIndex = 0;
         _federationModeCombo.SelectionChanged += (_, _) => UpdateControlStates();
-        fedModeCol.Children.Add(_federationModeCombo);
-        Grid.SetColumn(fedModeCol, 0);
-        fedGrid.Children.Add(fedModeCol);
 
-        StackPanel hubCol = new();
-        hubCol.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.HubModelIdLabel(language)));
-        _hubModelIdBox = MakeTextBox(string.Empty);
-        hubCol.Children.Add(_hubModelIdBox);
-        Grid.SetColumn(hubCol, 2);
-        fedGrid.Children.Add(hubCol);
-        root.Children.Add(fedGrid);
+        _hubModelIdBox = MakeTextBox(string.Empty, bottomMargin: 0);
+        formBody.Children.Add(MakeTwoColumnFieldRow(
+            NewKanizuProjectStrings.FederationModeLabel(language),
+            _federationModeCombo,
+            NewKanizuProjectStrings.HubModelIdLabel(language),
+            _hubModelIdBox,
+            bottomMargin: 4));
 
-        root.Children.Add(new TextBlock
+        formBody.Children.Add(new TextBlock
         {
             Text = NewKanizuProjectStrings.FederationPersistenceNote(language),
             TextWrapping = TextWrapping.Wrap,
             FontSize = 11,
             Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B)),
-            Margin = new Thickness(0, -4, 0, 8),
+            Margin = new Thickness(0, 0, 0, 8),
         });
 
         // Levels text area (CSV lines: Name, Ordinal, ElevationM, ShortName)
-        root.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.LevelsSectionLabel(language)));
+        formBody.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.LevelsSectionLabel(language)));
         _levelsBox = new TextBox
         {
             Text = NewKanizuProjectPlanner.FormatLevelsText(NewKanizuProjectOptions.DefaultLevels),
@@ -204,83 +215,105 @@ public sealed class NewKanizuProjectDialog : Window
             Padding = new Thickness(6, 4, 6, 4),
             Margin = new Thickness(0, 0, 0, 10),
         };
-        root.Children.Add(_levelsBox);
+        formBody.Children.Add(_levelsBox);
 
         // Worksets & views checkboxes
         _enableWorksharingBox = new CheckBox
         {
-            Content = new TextBlock { Text = NewKanizuProjectStrings.WorksharingCheckboxLabel(language), TextWrapping = TextWrapping.Wrap },
+            Content = MakeWrappedText(NewKanizuProjectStrings.WorksharingCheckboxLabel(language)),
             Margin = new Thickness(0, 0, 0, 6),
             IsChecked = activeDocumentStaleSnapshot?.IsWorkshared ?? false,
         };
         _createExportViewsBox = new CheckBox
         {
-            Content = NewKanizuProjectStrings.CreateExportViewsCheckboxLabel(language),
+            Content = MakeWrappedText(NewKanizuProjectStrings.CreateExportViewsCheckboxLabel(language)),
             Margin = new Thickness(0, 0, 0, 4),
             IsChecked = true,
         };
         _createWorkingViewsBox = new CheckBox
         {
-            Content = NewKanizuProjectStrings.CreateWorkingViewsCheckboxLabel(language),
+            Content = MakeWrappedText(NewKanizuProjectStrings.CreateWorkingViewsCheckboxLabel(language)),
             Margin = new Thickness(0, 0, 0, 4),
             IsChecked = true,
         };
         _createAreaViewsBox = new CheckBox
         {
-            Content = NewKanizuProjectStrings.CreateAreaViewsCheckboxLabel(language),
-            Margin = new Thickness(0, 0, 0, 10),
+            Content = MakeWrappedText(NewKanizuProjectStrings.CreateAreaViewsCheckboxLabel(language)),
+            Margin = new Thickness(0, 0, 0, 6),
             IsChecked = true,
         };
-        root.Children.Add(_enableWorksharingBox);
-        root.Children.Add(_createExportViewsBox);
-        root.Children.Add(_createWorkingViewsBox);
-        root.Children.Add(_createAreaViewsBox);
+        formBody.Children.Add(_enableWorksharingBox);
+        formBody.Children.Add(_createExportViewsBox);
+        formBody.Children.Add(_createWorkingViewsBox);
+        formBody.Children.Add(_createAreaViewsBox);
 
         // Stale identity banner & explicit opt-in checkbox
         _staleBannerText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x34, 0x12)),
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = new Thickness(0, 6, 0, 6),
             Visibility = Visibility.Collapsed,
         };
         _clearStaleIdentityBox = new CheckBox
         {
-            Content = new TextBlock { Text = NewKanizuProjectStrings.ClearStaleIdentityCheckboxLabel(language), TextWrapping = TextWrapping.Wrap },
-            Margin = new Thickness(0, 0, 0, 10),
+            Content = MakeWrappedText(NewKanizuProjectStrings.ClearStaleIdentityCheckboxLabel(language)),
+            Margin = new Thickness(0, 0, 0, 6),
             Visibility = Visibility.Collapsed,
         };
-        root.Children.Add(_staleBannerText);
-        root.Children.Add(_clearStaleIdentityBox);
+        formBody.Children.Add(_staleBannerText);
+        formBody.Children.Add(_clearStaleIdentityBox);
 
-        // Validation error output
+        scroll.Content = formBody;
+        Grid.SetRow(scroll, 1);
+        rootGrid.Children.Add(scroll);
+
+        // Row 2: Pinned footer (validation summary + action buttons)
+        Border footerBorder = new()
+        {
+            Background = Brushes.White,
+            BorderBrush = dividerBrush,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(18, 12, 18, 14),
+        };
+        StackPanel footerPanel = new() { Orientation = Orientation.Vertical };
+
+        // Validation error output (height-capped and scrollable so it can never push buttons off-screen)
         _validationText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(0xB9, 0x1C, 0x1C)),
-            Margin = new Thickness(0, 0, 0, 12),
+            Margin = new Thickness(0, 0, 4, 0),
+        };
+        _validationScroll = new ScrollViewer
+        {
+            Content = _validationText,
+            MaxHeight = 84,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Margin = new Thickness(0, 0, 0, 10),
             Visibility = Visibility.Collapsed,
         };
-        root.Children.Add(_validationText);
+        footerPanel.Children.Add(_validationScroll);
 
-        // Buttons row
         StackPanel buttons = new()
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 8, 0, 0),
         };
         Button cancelButton = new()
         {
             Content = NewKanizuProjectStrings.CancelButtonLabel(language),
             Padding = new Thickness(16, 6, 16, 6),
             Margin = new Thickness(0, 0, 8, 0),
+            MinWidth = 88,
             IsCancel = true,
         };
         Button okButton = new()
         {
             Content = NewKanizuProjectStrings.InitializeButtonLabel(language),
             Padding = new Thickness(18, 6, 18, 6),
+            MinWidth = 128,
             Background = new SolidColorBrush(Color.FromRgb(0x1D, 0x5E, 0x51)),
             Foreground = Brushes.White,
             FontWeight = FontWeights.SemiBold,
@@ -289,10 +322,13 @@ public sealed class NewKanizuProjectDialog : Window
         okButton.Click += OnSubmit;
         buttons.Children.Add(cancelButton);
         buttons.Children.Add(okButton);
-        root.Children.Add(buttons);
+        footerPanel.Children.Add(buttons);
 
-        scroll.Content = root;
-        Content = scroll;
+        footerBorder.Child = footerPanel;
+        Grid.SetRow(footerBorder, 2);
+        rootGrid.Children.Add(footerBorder);
+
+        Content = rootGrid;
         UpdateControlStates();
     }
 
@@ -306,6 +342,9 @@ public sealed class NewKanizuProjectDialog : Window
 
         KanizuFederationMode fedMode = SelectedFederationMode();
         _hubModelIdBox.IsEnabled = fedMode == KanizuFederationMode.Spoke;
+
+        _validationText.Text = string.Empty;
+        _validationScroll.Visibility = Visibility.Collapsed;
 
         bool showStale = !createFromTemplate && _activeDocumentStaleSnapshot != null;
         if (showStale)
@@ -395,13 +434,51 @@ public sealed class NewKanizuProjectDialog : Window
     private void ShowValidationError(string text)
     {
         _validationText.Text = text;
-        _validationText.Visibility = Visibility.Visible;
+        _validationScroll.Visibility = Visibility.Visible;
+        _validationScroll.ScrollToTop();
     }
 
     private KanizuFederationMode SelectedFederationMode() =>
         _federationModeCombo.SelectedItem is ComboBoxItem { Tag: KanizuFederationMode mode }
             ? mode
             : KanizuFederationMode.Standalone;
+
+    private static Grid MakeTwoColumnFieldRow(
+        string leftLabel,
+        UIElement leftControl,
+        string rightLabel,
+        UIElement rightControl,
+        double bottomMargin)
+    {
+        Grid grid = new() { Margin = new Thickness(0, 0, 0, bottomMargin) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        TextBlock leftHeader = MakeFieldLabel(leftLabel);
+        leftHeader.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetRow(leftHeader, 0);
+        Grid.SetColumn(leftHeader, 0);
+        grid.Children.Add(leftHeader);
+
+        TextBlock rightHeader = MakeFieldLabel(rightLabel);
+        rightHeader.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetRow(rightHeader, 0);
+        Grid.SetColumn(rightHeader, 2);
+        grid.Children.Add(rightHeader);
+
+        Grid.SetRow(leftControl, 1);
+        Grid.SetColumn(leftControl, 0);
+        grid.Children.Add(leftControl);
+
+        Grid.SetRow(rightControl, 1);
+        Grid.SetColumn(rightControl, 2);
+        grid.Children.Add(rightControl);
+
+        return grid;
+    }
 
     private static TextBlock MakeSectionHeader(string text) => new()
     {
@@ -414,14 +491,21 @@ public sealed class NewKanizuProjectDialog : Window
     {
         Text = text,
         FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
         Foreground = new SolidColorBrush(Color.FromRgb(0x33, 0x41, 0x55)),
         Margin = new Thickness(0, 2, 0, 2),
     };
 
-    private static TextBox MakeTextBox(string initialText) => new()
+    private static TextBlock MakeWrappedText(string text) => new()
+    {
+        Text = text,
+        TextWrapping = TextWrapping.Wrap,
+    };
+
+    private static TextBox MakeTextBox(string initialText, double bottomMargin = 8) => new()
     {
         Text = initialText,
         Padding = new Thickness(6, 4, 6, 4),
-        Margin = new Thickness(0, 0, 0, 8),
+        Margin = new Thickness(0, 0, 0, bottomMargin),
     };
 }

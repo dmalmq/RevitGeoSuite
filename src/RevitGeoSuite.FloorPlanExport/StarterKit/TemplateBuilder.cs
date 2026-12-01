@@ -421,6 +421,7 @@ public static class TemplateBuilder
             if (iter.Key is InternalDefinition internalDef &&
                 iter.Current is InstanceBinding &&
                 varyNames.Contains(internalDef.Name) &&
+                internalDef.GetDataType() != SpecTypeId.Int.Integer &&
                 !internalDef.VariesAcrossGroups)
             {
                 toVary.Add(internalDef);
