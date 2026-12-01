@@ -8,9 +8,11 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Structure;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Union;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.UnitFloors;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
 using RevitGeoSuite.PlateauImport;
 using RevitGeoSuite.RevitInterop;
@@ -570,9 +572,9 @@ internal static class VerticalImportWork
 
             // 3. Escalators, moving walkways, elevators, and stairwell void cutouts in a single Transaction.
             bool hasNonStairWork =
-                plan.Escalators.Any(e => IsActionable(e.Action) || ShouldUpgradeFallbackFamily(doc, e.Id, e.FamilyName, previousById)) ||
-                plan.MovingWalkways.Any(m => IsActionable(m.Action) || ShouldUpgradeFallbackFamily(doc, m.Id, m.FamilyName, previousById)) ||
-                plan.Elevators.Any(e => IsActionable(e.Action) || ShouldUpgradeFallbackFamily(doc, e.Id, e.FamilyName, previousById)) ||
+                plan.Escalators.Any(e => IsActionable(e.Action) || ShouldUpgradeFallbackFamily(doc, e.Action, e.Id, e.FamilyName, previousById)) ||
+                plan.MovingWalkways.Any(m => IsActionable(m.Action) || ShouldUpgradeFallbackFamily(doc, m.Action, m.Id, m.FamilyName, previousById)) ||
+                plan.Elevators.Any(e => IsActionable(e.Action) || ShouldUpgradeFallbackFamily(doc, e.Action, e.Id, e.FamilyName, previousById)) ||
                 plan.Voids.Any(v => IsActionable(v.Action));
 
             if (hasNonStairWork)
@@ -582,7 +584,7 @@ internal static class VerticalImportWork
                     // Escalators
                     foreach (EscalatorPlacementPlan esc in plan.Escalators)
                     {
-                        bool upgradeFallback = ShouldUpgradeFallbackFamily(doc, esc.Id, esc.FamilyName, previousById);
+                        bool upgradeFallback = ShouldUpgradeFallbackFamily(doc, esc.Action, esc.Id, esc.FamilyName, previousById);
                         VerticalImportElementAction effectiveAction = upgradeFallback ? VerticalImportElementAction.Update : esc.Action;
                         if (!IsActionable(effectiveAction))
                         {
@@ -613,7 +615,7 @@ internal static class VerticalImportWork
                     // Moving walkways
                     foreach (EscalatorPlacementPlan mw in plan.MovingWalkways)
                     {
-                        bool upgradeFallback = ShouldUpgradeFallbackFamily(doc, mw.Id, mw.FamilyName, previousById);
+                        bool upgradeFallback = ShouldUpgradeFallbackFamily(doc, mw.Action, mw.Id, mw.FamilyName, previousById);
                         VerticalImportElementAction effectiveAction = upgradeFallback ? VerticalImportElementAction.Update : mw.Action;
                         if (!IsActionable(effectiveAction))
                         {
@@ -644,7 +646,7 @@ internal static class VerticalImportWork
                     // Elevators
                     foreach (ElevatorShaftPlan elev in plan.Elevators)
                     {
-                        bool upgradeFallback = ShouldUpgradeFallbackFamily(doc, elev.Id, elev.FamilyName, previousById);
+                        bool upgradeFallback = ShouldUpgradeFallbackFamily(doc, elev.Action, elev.Id, elev.FamilyName, previousById);
                         VerticalImportElementAction effectiveAction = upgradeFallback ? VerticalImportElementAction.Update : elev.Action;
                         if (!IsActionable(effectiveAction))
                         {
@@ -1040,6 +1042,32 @@ internal static class VerticalImportWork
                     }
                 }
 
+                double plannedTreadFeet = stair.Runs
+                    .Where(r => r.ActualTreadDepthFeet > 1e-4d)
+                    .Select(r => r.ActualTreadDepthFeet)
+                    .DefaultIfEmpty(0.0d)
+                    .Min();
+                if (plannedTreadFeet > 1e-4d)
+                {
+                    double targetTreadFeet = Math.Max(stairsType.MinTreadDepth, plannedTreadFeet);
+                    try
+                    {
+                        Parameter? treadParam = stairs.get_Parameter(BuiltInParameter.STAIRS_ACTUAL_TREAD_DEPTH);
+                        if (treadParam is not null && !treadParam.IsReadOnly)
+                        {
+                            treadParam.Set(targetTreadFeet);
+                        }
+                        else
+                        {
+                            stairs.ActualTreadDepth = targetTreadFeet;
+                        }
+                    }
+                    catch
+                    {
+                        // Some stair types lock or clamp actual tread depth; proceed safely with type default.
+                    }
+                }
+
                 foreach (StairRunPlan runPlan in stair.Runs)
                 {
                     double runZ = baseLevel.ProjectElevation + runPlan.BaseOffsetFromStairFeet;
@@ -1363,15 +1391,23 @@ internal static class VerticalImportWork
         Level? baseLevel = plan.BaseLevelMatch?.TargetLevel is not null
             ? doc.GetElement(new ElementId(plan.BaseLevelMatch.TargetLevel.ElementId)) as Level
             : null;
-        if (baseLevel is null)
+        Level? topLevel = plan.TopLevelMatch?.TargetLevel is not null
+            ? doc.GetElement(new ElementId(plan.TopLevelMatch.TargetLevel.ElementId)) as Level
+            : null;
+        Level? hostLevel = baseLevel ?? (plan.TopDownStub ? topLevel : null);
+        if (hostLevel is null)
         {
             return new ElementExecutionOutcome
             {
                 Element = null,
                 ActualBuildMode = "Skipped",
-                Message = "Base level not found in document.",
+                Message = "Host level not found in document.",
             };
         }
+
+        string? stampedLevelId = plan.BaseLevelMatch?.KanizuLevel.LevelId ?? plan.TopLevelMatch?.KanizuLevel.LevelId;
+        bool isTopDownHosted = plan.TopDownStub && baseLevel is null;
+        double placementZFeet = isTopDownHosted ? plan.BaseElevationFeet : hostLevel.ProjectElevation;
 
         FamilySymbol? symbol = FindFamilySymbol(doc, plan.FamilyName, plan.TypeName);
         if (symbol is not null)
@@ -1384,12 +1420,33 @@ internal static class VerticalImportWork
                     doc.Regenerate();
                 }
 
-                XYZ origin = new(plan.PlacementOrigin.XFeet, plan.PlacementOrigin.YFeet, baseLevel.ProjectElevation);
+                XYZ origin = new(plan.PlacementOrigin.XFeet, plan.PlacementOrigin.YFeet, placementZFeet);
                 FamilyInstance instance = doc.Create.NewFamilyInstance(
                     origin,
                     symbol,
-                    baseLevel,
+                    hostLevel,
                     StructuralType.NonStructural);
+
+                if (isTopDownHosted)
+                {
+                    double offsetFeet = plan.BaseElevationFeet - hostLevel.ProjectElevation;
+                    if (Math.Abs(offsetFeet) > 1e-4d)
+                    {
+                        Parameter? offsetParam = instance.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM)
+                            ?? instance.get_Parameter(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM);
+                        if (offsetParam is not null && !offsetParam.IsReadOnly && offsetParam.StorageType == StorageType.Double)
+                        {
+                            try
+                            {
+                                offsetParam.Set(offsetFeet);
+                            }
+                            catch
+                            {
+                                // Keep placement if family elevation offset is read-only.
+                            }
+                        }
+                    }
+                }
 
                 if (Math.Abs(plan.FamilyRotationRadians) > 1e-9d)
                 {
@@ -1398,7 +1455,7 @@ internal static class VerticalImportWork
                 }
 
                 ApplyDimensionParameters(instance, plan.DimensionParametersMm);
-                StampSharedParameters(instance, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
+                StampSharedParameters(instance, plan.Metadata, stampedLevelId);
 
                 return new ElementExecutionOutcome
                 {
@@ -1438,7 +1495,7 @@ internal static class VerticalImportWork
             out string? dsError);
         if (ds is not null)
         {
-            StampSharedParameters(ds, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
+            StampSharedParameters(ds, plan.Metadata, stampedLevelId);
             return new ElementExecutionOutcome
             {
                 Element = ds,
@@ -1830,7 +1887,7 @@ internal static class VerticalImportWork
 
         foreach (EscalatorPlacementPlan e in plan.Escalators)
         {
-            if (e.Action == VerticalImportElementAction.Update || ShouldUpgradeFallbackFamily(doc, e.Id, e.FamilyName, previousById))
+            if (e.Action == VerticalImportElementAction.Update || ShouldUpgradeFallbackFamily(doc, e.Action, e.Id, e.FamilyName, previousById))
             {
                 ids.Add(e.Id);
             }
@@ -1838,7 +1895,7 @@ internal static class VerticalImportWork
 
         foreach (EscalatorPlacementPlan m in plan.MovingWalkways)
         {
-            if (m.Action == VerticalImportElementAction.Update || ShouldUpgradeFallbackFamily(doc, m.Id, m.FamilyName, previousById))
+            if (m.Action == VerticalImportElementAction.Update || ShouldUpgradeFallbackFamily(doc, m.Action, m.Id, m.FamilyName, previousById))
             {
                 ids.Add(m.Id);
             }
@@ -1846,7 +1903,7 @@ internal static class VerticalImportWork
 
         foreach (ElevatorShaftPlan ev in plan.Elevators)
         {
-            if (ev.Action == VerticalImportElementAction.Update || ShouldUpgradeFallbackFamily(doc, ev.Id, ev.FamilyName, previousById))
+            if (ev.Action == VerticalImportElementAction.Update || ShouldUpgradeFallbackFamily(doc, ev.Action, ev.Id, ev.FamilyName, previousById))
             {
                 ids.Add(ev.Id);
             }
@@ -1865,11 +1922,13 @@ internal static class VerticalImportWork
 
     private static bool ShouldUpgradeFallbackFamily(
         Document doc,
+        VerticalImportElementAction action,
         string canonicalId,
         string familyName,
         Dictionary<string, VerticalImportLinkElement> previousById)
     {
-        return previousById.TryGetValue(canonicalId, out VerticalImportLinkElement? prev) &&
+        return action == VerticalImportElementAction.SkipExisting &&
+               previousById.TryGetValue(canonicalId, out VerticalImportLinkElement? prev) &&
                string.Equals(prev.BuildMode, "FallbackDirectShape", StringComparison.Ordinal) &&
                FindFamilySymbol(doc, familyName, null) is not null;
     }
@@ -2404,7 +2463,7 @@ internal static class VerticalImportWork
 
         foreach (Floor floor in floors)
         {
-            List<NtsPolygon> parts = new();
+            List<NtsGeometry> parts = new();
             try
             {
                 foreach (Reference faceRef in HostObjectUtils.GetTopFaces(floor))
@@ -2414,6 +2473,7 @@ internal static class VerticalImportWork
                         continue;
                     }
 
+                    List<LinearRing> rings = new();
                     foreach (CurveLoop loop in face.GetEdgesAsCurveLoops())
                     {
                         List<Coordinate> coords = new();
@@ -2431,16 +2491,25 @@ internal static class VerticalImportWork
                             coords.Add(coords[0].Copy());
                             try
                             {
-                                NtsPolygon poly = NtsFactory.CreatePolygon(coords.ToArray());
-                                if (!poly.IsEmpty && poly.Area > 1e-4d)
+                                LinearRing ring = NtsFactory.CreateLinearRing(coords.ToArray());
+                                if (!ring.IsEmpty)
                                 {
-                                    parts.Add(poly);
+                                    rings.Add(ring);
                                 }
                             }
                             catch
                             {
                                 // Ignore malformed edge loop on a host floor.
                             }
+                        }
+                    }
+
+                    foreach (NtsPolygon facePoly in UnitFloorPlanner.PolygonsFromRings(rings, NtsFactory))
+                    {
+                        NtsGeometry valid = facePoly.IsValid ? facePoly : facePoly.Buffer(0.0d);
+                        if (!valid.IsEmpty && valid.Area > 1e-4d)
+                        {
+                            parts.Add(valid);
                         }
                     }
                 }
@@ -2455,8 +2524,18 @@ internal static class VerticalImportWork
                 continue;
             }
 
-            NtsGeometry outline = parts.Count == 1 ? parts[0] : NtsFactory.CreateMultiPolygon(parts.ToArray());
-            result.Add((floor, outline));
+            try
+            {
+                NtsGeometry outline = parts.Count == 1 ? parts[0] : UnaryUnionOp.Union(parts).Buffer(0.0d);
+                if (!outline.IsEmpty)
+                {
+                    result.Add((floor, outline));
+                }
+            }
+            catch (TopologyException)
+            {
+                result.Add((floor, parts[0]));
+            }
         }
 
         return result;
