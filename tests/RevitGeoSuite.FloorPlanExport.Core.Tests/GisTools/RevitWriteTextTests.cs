@@ -14,9 +14,11 @@ public sealed class RevitWriteTextTests
         string[] vary = GisSharedParameters.VaryByGroupInstance(GisSharedParameters.All).ToArray();
         Assert.Contains(GisSharedParameters.Id, vary);
         Assert.Contains(GisSharedParameters.LevelId, vary);
-        Assert.Contains(GisSharedParameters.Ordinal, vary);
         Assert.Contains(GisSharedParameters.Category, vary);
         Assert.Contains(GisSharedParameters.GisKey, vary);
+
+        // Revit rejects SetAllowVaryBetweenGroups(true) on Integer parameters such as ordinal.
+        Assert.DoesNotContain(GisSharedParameters.Ordinal, vary);
 
         // Type parameters cannot vary by group instance, and Project Information is never in a group.
         Assert.DoesNotContain(vary, name => GisSharedParameters.All.Single(definition => definition.Name == name).Binding == GisParameterBinding.Type);
@@ -30,6 +32,17 @@ public sealed class RevitWriteTextTests
     {
         GisParameterDefinition extra = new("shop_code", Guid.NewGuid(), GisParameterDataType.Text, GisParameterBinding.Instance, new[] { "OST_Floors" }, "A station field.");
         Assert.Equal(new[] { "shop_code" }, GisSharedParameters.VaryByGroupInstance(new[] { extra }));
+    }
+
+    [Fact]
+    public void IntegerInstanceParametersAreExcludedFromVaryByGroupInstance()
+    {
+        GisParameterDefinition customInt = new("gate_count", Guid.NewGuid(), GisParameterDataType.Integer, GisParameterBinding.Instance, new[] { "OST_Floors" }, "An integer station field.");
+        Assert.False(GisSharedParameters.SupportsVaryByGroupInstance(customInt));
+        Assert.Empty(GisSharedParameters.VaryByGroupInstance(new[] { customInt }));
+
+        Assert.True(GisSharedParameters.TryGet(GisSharedParameters.Ordinal, out GisParameterDefinition ordinal));
+        Assert.False(GisSharedParameters.SupportsVaryByGroupInstance(ordinal));
     }
 
     [Fact]

@@ -253,13 +253,26 @@ public static class GisSharedParameters
     };
 
     /// <summary>
-    /// The instance parameters that must hold their own value in each group instance: every one bound
-    /// to a category whose elements can be grouped. Project Information never is.
+    /// Whether Revit allows <c>InternalDefinition.SetAllowVaryBetweenGroups(doc, true)</c> on this
+    /// parameter definition. Revit rejects <see cref="GisParameterDataType.Integer"/> parameters
+    /// (such as <c>ordinal</c>), type parameters, and parameters bound exclusively to
+    /// <c>OST_ProjectInformation</c>.
+    /// </summary>
+    public static bool SupportsVaryByGroupInstance(GisParameterDefinition definition) =>
+        definition != null
+        && definition.Binding == GisParameterBinding.Instance
+        && definition.DataType != GisParameterDataType.Integer
+        && definition.Categories.Any(category => category != "OST_ProjectInformation");
+
+    /// <summary>
+    /// The instance parameters that must hold their own value in each group instance: every supported
+    /// instance parameter bound to a category whose elements can be grouped. Type parameters,
+    /// Project Information, and Integer parameters (which Revit does not allow to vary by group
+    /// instance) are excluded.
     /// </summary>
     public static IEnumerable<string> VaryByGroupInstance(IEnumerable<GisParameterDefinition> definitions) =>
         definitions
-            .Where(definition => definition.Binding == GisParameterBinding.Instance &&
-                definition.Categories.Any(category => category != "OST_ProjectInformation"))
+            .Where(SupportsVaryByGroupInstance)
             .Select(definition => definition.Name);
 
     /// <summary>The warning for an instance parameter that still holds one value per group type.</summary>
