@@ -152,9 +152,21 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
             ? NewKanizuProjectBootstrapper.ReadStaleIdentitySnapshot(activeDoc!)
             : null;
 
+        string revitYear = ResolveRevitYear(app);
+        (string kitVersion, string templateFileName) = ResolveEmbeddedKitMetadata();
+        StarterKitSettingsStore settingsStore = new();
+        string? initialTemplatePath = settingsStore.ResolveExistingTemplatePath(revitYear, kitVersion, templateFileName);
+        string defaultStarterKitOutputDir = settingsStore.GetDefaultOutputDirectory(kitVersion, revitYear);
+
         try
         {
-            NewKanizuProjectDialog dialog = new(language, staleSnapshot, hasEditableActiveDoc);
+            NewKanizuProjectDialog dialog = new(
+                language,
+                staleSnapshot,
+                hasEditableActiveDoc,
+                initialTemplatePath,
+                defaultStarterKitOutputDir,
+                outputDir => GenerateStarterKitInApp(app, language, revitYear, outputDir, settingsStore));
             if (uiApp.MainWindowHandle != IntPtr.Zero)
             {
                 new WindowInteropHelper(dialog).Owner = uiApp.MainWindowHandle;
@@ -197,9 +209,14 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
                     closeAfterSave: true);
                 result = createdResult;
 
+                if (!string.IsNullOrWhiteSpace(options.TemplatePath) && File.Exists(options.TemplatePath))
+                {
+                    TryRememberTemplatePath(settingsStore, revitYear, options.TemplatePath!);
+                }
+
                 if (!string.IsNullOrWhiteSpace(options.SaveAsRvtPath) && File.Exists(options.SaveAsRvtPath))
                 {
-                    uiApp.OpenAndActivateDocument(options.SaveAsRvtPath);
+                    uiApp.OpenAndActivateDocument(options.SaveAsRvtPath!);
                 }
             }
             else
@@ -239,6 +256,121 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
                     $"Could not initialize New Kanizu Project:\n{ex.Message}",
                     $"新規 Kanizu プロジェクトの初期化に失敗しました:\n{ex.Message}"));
             return Result.Failed;
+        }
+    }
+
+    private static StarterKitGenerationResult GenerateStarterKitInApp(
+        Application app,
+        NewKanizuProjectLanguage language,
+        string revitYear,
+        string outputDirectory,
+        StarterKitSettingsStore settingsStore)
+    {
+        try
+        {
+            bool preferJapanese = language == NewKanizuProjectLanguage.Japanese || SafeIsJapaneseRevit(app);
+            StarterKitBuildConfig config = StarterKitInAppBuildConfigResolver.Resolve(new StarterKitInAppBuildInputs
+            {
+                RevitYear = revitYear,
+                OutputDirectory = outputDirectory,
+                RevitFamilyTemplatePath = SafeReadApplicationString(() => app.FamilyTemplatePath),
+                RevitDefaultProjectTemplatePath = SafeReadApplicationString(() => app.DefaultProjectTemplate),
+                ProgramDataDirectory = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                PreferJapaneseSeedTemplates = preferJapanese,
+                IncludeOptionalFamilies = true,
+            });
+
+            StarterKitBuildRunResult runResult = StarterKitBuildEntryPoint.Run(app, config);
+            if (!runResult.Succeeded)
+            {
+                return StarterKitGenerationResult.Failure(
+                    NewKanizuProjectStrings.FormatStarterKitVerificationFailedError(
+                        language,
+                        runResult.VerificationReport.DiffCount,
+                        runResult.VerificationReport.RfaLintErrorCount,
+                        runResult.BuildReportPath));
+            }
+
+            string generatedRtePath = runResult.TemplateResult.OutputRtePath;
+            TryRememberTemplatePath(settingsStore, revitYear, generatedRtePath);
+            return StarterKitGenerationResult.Success(
+                generatedRtePath,
+                runResult.CatalogResult.Results.Count,
+                runResult.OutputDirectory);
+        }
+        catch (Exception ex)
+        {
+            return StarterKitGenerationResult.Failure(
+                NewKanizuProjectStrings.FormatStarterKitGenerationFailedError(language, ex.Message));
+        }
+    }
+
+    private static string ResolveRevitYear(Application app)
+    {
+#if REVIT2027
+        const string fallbackYear = "2027";
+#else
+        const string fallbackYear = "2024";
+#endif
+        return StarterKitInAppBuildConfigResolver.NormalizeRevitYear(
+            SafeReadApplicationString(() => app.VersionNumber),
+            fallbackYear);
+    }
+
+    private static (string KitVersion, string TemplateFileName) ResolveEmbeddedKitMetadata()
+    {
+        try
+        {
+            StarterKitLoadResult loadResult = StarterKitSpecLoader.LoadEmbedded();
+            if (loadResult.Spec != null)
+            {
+                return (
+                    loadResult.Spec.Header.KitVersion,
+                    StarterKitPackagePlanner.GetTemplateFileName(loadResult.Spec));
+            }
+        }
+        catch (Exception)
+        {
+            // Fall back cleanly if embedded metadata lookup fails unexpectedly.
+        }
+
+        return ("1.0.0", StarterKitSettingsStore.DefaultTemplateFileName);
+    }
+
+    private static string? SafeReadApplicationString(Func<string?> reader)
+    {
+        try
+        {
+            string? value = reader();
+            return string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static bool SafeIsJapaneseRevit(Application app)
+    {
+        try
+        {
+            return app.Language == LanguageType.Japanese;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void TryRememberTemplatePath(StarterKitSettingsStore settingsStore, string revitYear, string templatePath)
+    {
+        try
+        {
+            settingsStore.SaveRememberedTemplatePath(revitYear, templatePath);
+        }
+        catch (Exception)
+        {
+            // Best-effort persistence: never fail project initialization or generation due to local settings I/O.
         }
     }
 }

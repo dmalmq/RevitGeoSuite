@@ -18,7 +18,8 @@ public sealed class FamilyBuildOptions
         string? sharedParametersFilePath = null,
         bool overwriteExisting = true,
         bool lintBeforeReturn = true,
-        IReadOnlyDictionary<string, string>? customSeedPaths = null)
+        IReadOnlyDictionary<string, string>? customSeedPaths = null,
+        bool preferJapaneseSeedTemplates = false)
     {
         if (string.IsNullOrWhiteSpace(seedTemplatesDirectory))
         {
@@ -36,6 +37,7 @@ public sealed class FamilyBuildOptions
         OverwriteExisting = overwriteExisting;
         LintBeforeReturn = lintBeforeReturn;
         CustomSeedPaths = customSeedPaths ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        PreferJapaneseSeedTemplates = preferJapaneseSeedTemplates;
     }
 
     /// <summary>Directory containing Revit metric family templates (<c>.rft</c>) or custom starter seeds.</summary>
@@ -53,6 +55,9 @@ public sealed class FamilyBuildOptions
 
     /// <summary>Optional map from family ID or category (e.g. <c>OST_Doors</c>) to an explicit <c>.rft</c> seed path.</summary>
     public IReadOnlyDictionary<string, string> CustomSeedPaths { get; }
+
+    /// <summary>When true, prefers Japanese metric <c>.rft</c> seed templates before English metric candidates.</summary>
+    public bool PreferJapaneseSeedTemplates { get; }
 }
 
 /// <summary>Structured result of building, saving, inspecting, and linting one Starter Kit <c>.rfa</c>.</summary>
@@ -262,7 +267,8 @@ public static class FamilyBuilder
         return StarterKitSeedTemplateResolver.ResolveSeedTemplatePath(
             familySpec,
             options.SeedTemplatesDirectory,
-            options.CustomSeedPaths);
+            options.CustomSeedPaths,
+            options.PreferJapaneseSeedTemplates);
     }
 
     private static void EnsureFamilyCategory(Document familyDoc, FamilyGeometrySpec familySpec, List<string> log)

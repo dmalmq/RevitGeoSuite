@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
+using WinForms = System.Windows.Forms;
 
 namespace RevitGeoSuite.FloorPlanExport.StarterKit;
 
@@ -20,11 +24,15 @@ public sealed class NewKanizuProjectDialog : Window
     private readonly NewKanizuProjectLanguage _language;
     private readonly StaleIdentitySnapshot? _activeDocumentStaleSnapshot;
     private readonly bool _hasEditableActiveDocument;
+    private readonly string? _defaultStarterKitOutputDirectory;
+    private readonly Func<string, StarterKitGenerationResult>? _generateStarterKit;
 
     private readonly RadioButton _createFromTemplateRadio;
     private readonly RadioButton _initializeOpenDocRadio;
     private readonly TextBox _templatePathBox;
     private readonly Button _browseTemplateButton;
+    private readonly Button _generateStarterKitButton;
+    private readonly TextBlock _starterKitStatusText;
     private readonly TextBox _stationNameBox;
     private readonly TextBox _stationCodeBox;
     private readonly TextBox _buildingSlugBox;
@@ -39,16 +47,26 @@ public sealed class NewKanizuProjectDialog : Window
     private readonly TextBlock _staleBannerText;
     private readonly ScrollViewer _validationScroll;
     private readonly TextBlock _validationText;
+    private readonly Button _cancelButton;
+    private readonly Button _okButton;
+
+    private bool _isGenerating;
 
     public NewKanizuProjectDialog(
         NewKanizuProjectLanguage language,
         StaleIdentitySnapshot? activeDocumentStaleSnapshot,
         bool hasEditableActiveDocument,
-        string? defaultTemplatePath = null)
+        string? defaultTemplatePath = null,
+        string? defaultStarterKitOutputDirectory = null,
+        Func<string, StarterKitGenerationResult>? generateStarterKit = null)
     {
         _language = language;
         _activeDocumentStaleSnapshot = activeDocumentStaleSnapshot;
         _hasEditableActiveDocument = hasEditableActiveDocument;
+        _defaultStarterKitOutputDirectory = string.IsNullOrWhiteSpace(defaultStarterKitOutputDirectory)
+            ? null
+            : defaultStarterKitOutputDirectory!.Trim();
+        _generateStarterKit = generateStarterKit;
 
         Rect workArea = SystemParameters.WorkArea;
         NewKanizuProjectDialogMetrics metrics = NewKanizuProjectDialogMetrics.ComputeForWorkArea(
@@ -67,6 +85,7 @@ public sealed class NewKanizuProjectDialog : Window
         Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
 
         SolidColorBrush dividerBrush = new(Color.FromRgb(0xE2, 0xE8, 0xF0));
+        SolidColorBrush accentBrush = new(Color.FromRgb(0x1D, 0x5E, 0x51));
 
         // 3-row shell: pinned header (Auto) + scrollable form body (*) + pinned footer (Auto).
         // Keeping the action buttons in an Auto bottom row guarantees they are never clipped off-screen.
@@ -89,7 +108,7 @@ public sealed class NewKanizuProjectDialog : Window
             Text = NewKanizuProjectStrings.CommandTitle(language),
             FontSize = 18,
             FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Color.FromRgb(0x1D, 0x5E, 0x51)),
+            Foreground = accentBrush,
             Margin = new Thickness(0, 0, 0, 4),
         });
         headerPanel.Children.Add(new TextBlock
@@ -116,47 +135,93 @@ public sealed class NewKanizuProjectDialog : Window
         };
 
         // Initialization mode
+        NewKanizuProjectInitializationMode defaultMode = StarterKitSettingsStore.ResolveDefaultInitializationMode(
+            hasEditableActiveDocument,
+            defaultTemplatePath);
+        bool defaultCreateFromTemplate = defaultMode == NewKanizuProjectInitializationMode.CreateFromTemplate;
+
         formBody.Children.Add(MakeSectionHeader(NewKanizuProjectStrings.ModeSectionLabel(language)));
         _createFromTemplateRadio = new RadioButton
         {
             Content = MakeWrappedText(NewKanizuProjectStrings.ModeCreateFromTemplateLabel(language)),
             Margin = new Thickness(0, 2, 0, 4),
-            IsChecked = !hasEditableActiveDocument,
+            IsChecked = defaultCreateFromTemplate,
         };
         _initializeOpenDocRadio = new RadioButton
         {
             Content = MakeWrappedText(NewKanizuProjectStrings.ModeInitializeOpenDocumentLabel(language)),
             Margin = new Thickness(0, 0, 0, 8),
             IsEnabled = hasEditableActiveDocument,
-            IsChecked = hasEditableActiveDocument,
+            IsChecked = !defaultCreateFromTemplate && hasEditableActiveDocument,
         };
         _createFromTemplateRadio.Checked += (_, _) => UpdateControlStates();
         _initializeOpenDocRadio.Checked += (_, _) => UpdateControlStates();
         formBody.Children.Add(_createFromTemplateRadio);
         formBody.Children.Add(_initializeOpenDocRadio);
 
-        // Template path row
+        // Template path row (responsive 3-column layout: path box * + Browse... + Generate Starter Kit…)
         formBody.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.TemplatePathLabel(language)));
-        Grid templateRow = new() { Margin = new Thickness(0, 0, 0, 10) };
+        Grid templateRow = new() { Margin = new Thickness(0, 0, 0, 6) };
         templateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         templateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        templateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        string initialTemplateText = defaultTemplatePath ?? string.Empty;
         _templatePathBox = new TextBox
         {
-            Text = defaultTemplatePath ?? string.Empty,
+            Text = initialTemplateText,
+            ToolTip = string.IsNullOrWhiteSpace(initialTemplateText) ? null : initialTemplateText,
+            MinWidth = 140,
             Padding = new Thickness(6, 4, 6, 4),
-            Margin = new Thickness(0, 0, 8, 0),
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalContentAlignment = VerticalAlignment.Center,
         };
+        _templatePathBox.TextChanged += (_, _) =>
+        {
+            string current = _templatePathBox.Text?.Trim() ?? string.Empty;
+            _templatePathBox.ToolTip = current.Length > 0 ? current : null;
+        };
+
         _browseTemplateButton = new Button
         {
             Content = NewKanizuProjectStrings.BrowseLabel(language),
-            Padding = new Thickness(12, 4, 12, 4),
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = generateStarterKit != null ? new Thickness(0, 0, 6, 0) : new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         _browseTemplateButton.Click += OnBrowseTemplate;
+
+        _generateStarterKitButton = new Button
+        {
+            Content = NewKanizuProjectStrings.GenerateStarterKitButtonLabel(language),
+            ToolTip = NewKanizuProjectStrings.GenerateStarterKitButtonTooltip(language),
+            Padding = new Thickness(10, 4, 10, 4),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.White,
+            BorderBrush = accentBrush,
+            Foreground = accentBrush,
+            FontWeight = FontWeights.Medium,
+            Visibility = generateStarterKit != null ? Visibility.Visible : Visibility.Collapsed,
+        };
+        _generateStarterKitButton.Click += OnGenerateStarterKit;
+
         Grid.SetColumn(_templatePathBox, 0);
         Grid.SetColumn(_browseTemplateButton, 1);
+        Grid.SetColumn(_generateStarterKitButton, 2);
         templateRow.Children.Add(_templatePathBox);
         templateRow.Children.Add(_browseTemplateButton);
+        templateRow.Children.Add(_generateStarterKitButton);
         formBody.Children.Add(templateRow);
+
+        _starterKitStatusText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x15, 0x80, 0x3D)),
+            Margin = new Thickness(0, 0, 0, 8),
+            Visibility = Visibility.Collapsed,
+        };
+        formBody.Children.Add(_starterKitStatusText);
 
         // Station metadata
         formBody.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.StationNameLabel(language)));
@@ -301,7 +366,7 @@ public sealed class NewKanizuProjectDialog : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
         };
-        Button cancelButton = new()
+        _cancelButton = new Button
         {
             Content = NewKanizuProjectStrings.CancelButtonLabel(language),
             Padding = new Thickness(16, 6, 16, 6),
@@ -309,19 +374,19 @@ public sealed class NewKanizuProjectDialog : Window
             MinWidth = 88,
             IsCancel = true,
         };
-        Button okButton = new()
+        _okButton = new Button
         {
             Content = NewKanizuProjectStrings.InitializeButtonLabel(language),
             Padding = new Thickness(18, 6, 18, 6),
             MinWidth = 128,
-            Background = new SolidColorBrush(Color.FromRgb(0x1D, 0x5E, 0x51)),
+            Background = accentBrush,
             Foreground = Brushes.White,
             FontWeight = FontWeights.SemiBold,
             IsDefault = true,
         };
-        okButton.Click += OnSubmit;
-        buttons.Children.Add(cancelButton);
-        buttons.Children.Add(okButton);
+        _okButton.Click += OnSubmit;
+        buttons.Children.Add(_cancelButton);
+        buttons.Children.Add(_okButton);
         footerPanel.Children.Add(buttons);
 
         footerBorder.Child = footerPanel;
@@ -336,12 +401,19 @@ public sealed class NewKanizuProjectDialog : Window
 
     private void UpdateControlStates()
     {
+        bool busy = _isGenerating;
         bool createFromTemplate = _createFromTemplateRadio.IsChecked == true;
-        _templatePathBox.IsEnabled = createFromTemplate;
-        _browseTemplateButton.IsEnabled = createFromTemplate;
+
+        _createFromTemplateRadio.IsEnabled = !busy;
+        _initializeOpenDocRadio.IsEnabled = !busy && _hasEditableActiveDocument;
+        _templatePathBox.IsEnabled = !busy && createFromTemplate;
+        _browseTemplateButton.IsEnabled = !busy && createFromTemplate;
+        _generateStarterKitButton.IsEnabled = !busy && _generateStarterKit != null;
+        _okButton.IsEnabled = !busy;
+        _cancelButton.IsEnabled = !busy;
 
         KanizuFederationMode fedMode = SelectedFederationMode();
-        _hubModelIdBox.IsEnabled = fedMode == KanizuFederationMode.Spoke;
+        _hubModelIdBox.IsEnabled = !busy && fedMode == KanizuFederationMode.Spoke;
 
         _validationText.Text = string.Empty;
         _validationScroll.Visibility = Visibility.Collapsed;
@@ -365,20 +437,242 @@ public sealed class NewKanizuProjectDialog : Window
 
     private void OnBrowseTemplate(object sender, RoutedEventArgs e)
     {
+        if (_isGenerating)
+        {
+            return;
+        }
+
         OpenFileDialog dlg = new()
         {
             Title = NewKanizuProjectStrings.TemplatePathLabel(_language),
             Filter = "Revit Project Template (*.rte)|*.rte|All files (*.*)|*.*",
             CheckFileExists = true,
         };
+
+        string? initialDir = ResolveExistingBrowseInitialDirectory();
+        if (!string.IsNullOrWhiteSpace(initialDir))
+        {
+            dlg.InitialDirectory = initialDir!;
+        }
+
         if (dlg.ShowDialog(this) == true)
         {
             _templatePathBox.Text = dlg.FileName;
+            _starterKitStatusText.Visibility = Visibility.Collapsed;
+            _starterKitStatusText.Text = string.Empty;
+        }
+    }
+
+    private void OnGenerateStarterKit(object sender, RoutedEventArgs e)
+    {
+        if (_isGenerating || _generateStarterKit is null)
+        {
+            return;
+        }
+
+        string? outputDirectory = PickStarterKitOutputDirectory(_defaultStarterKitOutputDirectory);
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            return;
+        }
+
+        Cursor? previousCursor = Mouse.OverrideCursor;
+        StarterKitGenerationResult result;
+        try
+        {
+            _isGenerating = true;
+            UpdateControlStates();
+            _starterKitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69));
+            _starterKitStatusText.Text = NewKanizuProjectStrings.GenerateStarterKitInProgressNote(_language);
+            _starterKitStatusText.Visibility = Visibility.Visible;
+            UpdateLayout();
+            Mouse.OverrideCursor = Cursors.Wait;
+
+            result = _generateStarterKit(outputDirectory!)
+                ?? StarterKitGenerationResult.Failure(
+                    NewKanizuProjectStrings.FormatStarterKitGenerationFailedError(_language, "No result returned."));
+        }
+        catch (Exception ex)
+        {
+            result = StarterKitGenerationResult.Failure(
+                NewKanizuProjectStrings.FormatStarterKitGenerationFailedError(_language, ex.Message));
+        }
+        finally
+        {
+            Mouse.OverrideCursor = previousCursor;
+            _isGenerating = false;
+        }
+
+        if (result.Succeeded && !string.IsNullOrWhiteSpace(result.TemplatePath))
+        {
+            _templatePathBox.Text = result.TemplatePath!;
+            _createFromTemplateRadio.IsChecked = true;
+            UpdateControlStates();
+            _starterKitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x15, 0x80, 0x3D));
+            _starterKitStatusText.Text = NewKanizuProjectStrings.FormatStarterKitGeneratedNote(
+                _language,
+                result.TemplateFileName,
+                result.FamilyCount);
+            _starterKitStatusText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _starterKitStatusText.Visibility = Visibility.Collapsed;
+        _starterKitStatusText.Text = string.Empty;
+        UpdateControlStates();
+        ShowValidationError(
+            result.ErrorMessage
+            ?? NewKanizuProjectStrings.FormatStarterKitGenerationFailedError(_language, "Unknown error."));
+    }
+
+    private string? PickStarterKitOutputDirectory(string? defaultDirectory)
+    {
+        List<string> createdDefaultDirectories = new();
+        string initialPath = string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(defaultDirectory))
+        {
+            try
+            {
+                string fullDefault = Path.GetFullPath(defaultDirectory!.Trim());
+                if (!Directory.Exists(fullDefault))
+                {
+                    CollectMissingDirectoryChain(fullDefault, createdDefaultDirectories);
+                    Directory.CreateDirectory(fullDefault);
+                }
+
+                initialPath = fullDefault;
+            }
+            catch (Exception)
+            {
+                createdDefaultDirectories.Clear();
+                initialPath = FindNearestExistingDirectory(defaultDirectory) ?? string.Empty;
+            }
+        }
+
+        using WinForms.FolderBrowserDialog folderDialog = new()
+        {
+            Description = NewKanizuProjectStrings.GenerateStarterKitFolderPrompt(_language),
+            ShowNewFolderButton = true,
+            SelectedPath = initialPath,
+        };
+
+        IntPtr ownerHandle = new WindowInteropHelper(this).Handle;
+        WinForms.DialogResult dialogResult = ownerHandle != IntPtr.Zero
+            ? folderDialog.ShowDialog(new Win32WindowOwner(ownerHandle))
+            : folderDialog.ShowDialog();
+
+        if (dialogResult != WinForms.DialogResult.OK || string.IsNullOrWhiteSpace(folderDialog.SelectedPath))
+        {
+            CleanupEmptyDirectories(createdDefaultDirectories);
+            return null;
+        }
+
+        string chosenPath = Path.GetFullPath(folderDialog.SelectedPath.Trim());
+        if (createdDefaultDirectories.Count > 0 &&
+            !string.Equals(chosenPath, initialPath, StringComparison.OrdinalIgnoreCase))
+        {
+            CleanupEmptyDirectories(createdDefaultDirectories);
+        }
+
+        return chosenPath;
+    }
+
+    private string? ResolveExistingBrowseInitialDirectory()
+    {
+        string currentPath = _templatePathBox.Text?.Trim() ?? string.Empty;
+        if (currentPath.Length > 0)
+        {
+            string? currentDir = FindNearestExistingDirectory(currentPath);
+            if (!string.IsNullOrWhiteSpace(currentDir))
+            {
+                return currentDir;
+            }
+        }
+
+        return FindNearestExistingDirectory(_defaultStarterKitOutputDirectory);
+    }
+
+    private static string? FindNearestExistingDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            string current = Path.GetFullPath(path!.Trim());
+            if (File.Exists(current))
+            {
+                current = Path.GetDirectoryName(current) ?? string.Empty;
+            }
+
+            while (!string.IsNullOrWhiteSpace(current))
+            {
+                if (Directory.Exists(current))
+                {
+                    return current;
+                }
+
+                string? parent = Path.GetDirectoryName(current);
+                if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = parent ?? string.Empty;
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static void CollectMissingDirectoryChain(string targetDirectory, List<string> missingDirs)
+    {
+        string? current = targetDirectory;
+        while (!string.IsNullOrWhiteSpace(current) && !Directory.Exists(current))
+        {
+            missingDirs.Add(current!);
+            string? parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            current = parent;
+        }
+    }
+
+    private static void CleanupEmptyDirectories(IReadOnlyList<string> directories)
+    {
+        foreach (string dir in directories)
+        {
+            try
+            {
+                if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                {
+                    Directory.Delete(dir);
+                }
+            }
+            catch (Exception)
+            {
+                // Best-effort cleanup of empty pre-created directories.
+            }
         }
     }
 
     private void OnSubmit(object sender, RoutedEventArgs e)
     {
+        if (_isGenerating)
+        {
+            return;
+        }
+
         if (!NewKanizuProjectPlanner.TryParseLevelsText(_levelsBox.Text, _language, out List<NewKanizuLevelSpec> levels, out string? parseError))
         {
             ShowValidationError(parseError!);
@@ -508,4 +802,14 @@ public sealed class NewKanizuProjectDialog : Window
         Padding = new Thickness(6, 4, 6, 4),
         Margin = new Thickness(0, 0, 0, bottomMargin),
     };
+
+    private sealed class Win32WindowOwner : WinForms.IWin32Window
+    {
+        public Win32WindowOwner(IntPtr handle)
+        {
+            Handle = handle;
+        }
+
+        public IntPtr Handle { get; }
+    }
 }
