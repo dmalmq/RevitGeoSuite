@@ -153,4 +153,32 @@ public sealed class ImportTemplateReadinessEvaluatorTests
         Assert.False(summary.CanPrepareTemplate);
         Assert.Equal(0, summary.PrepareStepCount);
     }
+
+    [Fact]
+    public void NewerStandardVersionModelDoesNotOfferPrepareTemplate()
+    {
+        GisToolStandard standard = GisToolStandard.LoadEmbedded();
+        ReadinessCheckSnapshot snapshot = ReadyProjectSnapshot();
+        snapshot.StandardVersionText = (standard.Version + 1).ToString();
+        ProjectReadinessReport report = ProjectReadinessEvaluator.Evaluate(snapshot);
+
+        // SetupPlanner would stamp standard.Version if run, so report.CanPrepareTemplate is true,
+        // but ImportTemplateReadinessEvaluator must NOT offer Prepare current model when nothing
+        // in missingItems is FixableByPrepare (preventing a silent standard downgrade).
+        Assert.True(report.CanPrepareTemplate);
+
+        ImportTemplateReadinessSummary summary = ImportTemplateReadinessEvaluator.Summarize(
+            snapshot,
+            report,
+            "path:D:\\PROJECTS\\NEWERMODEL.RVT");
+
+        Assert.Equal(ImportTemplateReadinessStatus.NeedsAttention, summary.Status);
+        Assert.False(summary.IsReady);
+        Assert.False(summary.CanPrepareTemplate);
+        Assert.Equal(0, summary.PrepareStepCount);
+
+        ImportTemplateReadinessItem versionItem = Assert.Single(summary.MissingItems);
+        Assert.Equal(ImportTemplateReadinessEvaluator.ItemStandardVersion, versionItem.Id);
+        Assert.False(versionItem.FixableByPrepare);
+    }
 }

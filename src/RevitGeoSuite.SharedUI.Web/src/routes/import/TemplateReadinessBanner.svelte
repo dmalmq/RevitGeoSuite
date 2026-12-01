@@ -51,7 +51,7 @@
 
   onMount(() => {
     void checkReadiness()
-    return on('document.changed', () => {
+    const offDocumentChanged = on('document.changed', () => {
       documentGeneration += 1
       checkGeneration += 1
       lastDocumentKey = ''
@@ -63,6 +63,11 @@
       error = null
       void checkReadiness()
     })
+    return () => {
+      documentGeneration += 1
+      checkGeneration += 1
+      offDocumentChanged()
+    }
   })
 
   async function checkReadiness(options?: { preserveError?: boolean; afterPrepare?: boolean }) {

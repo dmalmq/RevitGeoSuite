@@ -227,7 +227,7 @@ public static class ImportTemplateReadinessEvaluator
                 ? ImportTemplateReadinessStatus.NeedsAttention
                 : ImportTemplateReadinessStatus.Ready;
 
-        bool canPrepareTemplate = !isReadOnly && report.CanPrepareTemplate;
+        bool canPrepareTemplate = !isReadOnly && report.CanPrepareTemplate && missingItems.Any(item => item.FixableByPrepare);
         int prepareStepCount = canPrepareTemplate
             ? (report.CanSetupModel ? 1 : 0) + TemplateStandardPlanner.Describe(report.TemplatePlan).Count
             : 0;

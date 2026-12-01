@@ -458,4 +458,155 @@ describe('TemplateReadinessBanner', () => {
     expect(browseBtn).toBeDefined()
     expect(browseBtn!.disabled).toBe(false)
   })
+
+  it('does not invoke onprepared or follow-up templateReadiness when unmounted while prepareTemplate is in flight', async () => {
+    const onprepared = vi.fn()
+    const { target, flush } = await mountBanner(onprepared)
+
+    reply(sent('gisStandard.templateReadiness')[0], missingTemplateResponse('path:D:\\MODELS\\A.RVT', false))
+    await flush()
+
+    const prepareButton = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Prepare current model')
+    )!
+    prepareButton.click()
+    await flush()
+
+    const prepReq = sent('gisStandard.prepareTemplate')[0]
+    expect(prepReq).toBeDefined()
+
+    // Unmount before prepareTemplate resolves.
+    cleanupInstance?.()
+    cleanupInstance = undefined
+    flushSyncIfAvailable: {
+      reply(prepReq, { log: ['Prepared'], skipped: [] })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      break flushSyncIfAvailable
+    }
+
+    expect(onprepared).not.toHaveBeenCalled()
+    expect(sent('gisStandard.templateReadiness')).toHaveLength(1)
+  })
+
+  it('preserves UnitFloorsTool selections across refreshAfterPrepare and skips refresh while previewing', async () => {
+    const { flushSync, mount, unmount } = await import('svelte')
+    const { default: UnitFloorsTool } = await import('../unitfloors/UnitFloorsTool.svelte')
+
+    const flush = async () => {
+      await Promise.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      flushSync()
+    }
+
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const instance = mount(UnitFloorsTool, {
+      target,
+      props: { onhome: () => {} }
+    }) as { refreshAfterPrepare: () => void }
+    cleanupInstance = () => unmount(instance)
+    flushSync()
+
+    // Browse and pick a .gpkg file.
+    const browseBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Browse')
+    )!
+    browseBtn.click()
+    await flush()
+    reply(sent('dialog.openFile')[0], { paths: ['D:\\GIS\\station_units.gpkg'] })
+    await flush()
+
+    const inspectPayload = {
+      tables: [
+        { name: '1f_unit', columns: ['id', 'unit_code', 'category'], featureCount: 12, epsg: 6677 },
+        { name: '2f_unit', columns: ['id', 'unit_code', 'category'], featureCount: 8, epsg: 6677 }
+      ],
+      levels: [
+        { id: 10, name: '1F', elevationFeet: 0 },
+        { id: 20, name: '2F', elevationFeet: 13.12 }
+      ],
+      defaultLevelId: 10,
+      floorTypes: [{ id: 100, name: 'Existing Floor' }]
+    }
+    reply(sent('unitFloors.inspect')[0], inspectPayload)
+    await flush()
+
+    // User picks non-default table, level, key column, filter column/value, and fallback type.
+    const tableSelect = target.querySelector<HTMLSelectElement>('#unit-floors-table')!
+    const levelSelect = target.querySelector<HTMLSelectElement>('#unit-floors-level')!
+    const keySelect = target.querySelector<HTMLSelectElement>('#unit-floors-key')!
+    const fallbackSelect = target.querySelector<HTMLSelectElement>('#unit-floors-fallback')!
+    const filterSelect = target.querySelector<HTMLSelectElement>('#unit-floors-filter')!
+    const filterInput = target.querySelector<HTMLInputElement>('#unit-floors-filter-value')!
+
+    tableSelect.value = '2f_unit'
+    tableSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+
+    levelSelect.value = '10'
+    levelSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    keySelect.value = 'unit_code'
+    keySelect.dispatchEvent(new Event('change', { bubbles: true }))
+    fallbackSelect.value = '100'
+    fallbackSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    filterSelect.value = 'category'
+    filterSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    filterInput.value = 'retail'
+    filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    // Start a preview and verify refreshAfterPrepare() does NOT fire while previewing is in flight.
+    const previewBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Preview')
+    )!
+    previewBtn.click()
+    await flush()
+    expect(sent('unitFloors.preview')).toHaveLength(1)
+
+    instance.refreshAfterPrepare()
+    await flush()
+    expect(sent('unitFloors.inspect')).toHaveLength(1)
+
+    // Complete the preview, then trigger refreshAfterPrepare().
+    reply(sent('unitFloors.preview')[0], {
+      units: 8,
+      matched: 8,
+      noHost: 0,
+      notPolygon: 0,
+      duplicateKey: 0,
+      hosts: [],
+      unplaced: [],
+      warnings: [],
+      created: 0,
+      deleted: 0,
+      failed: 0,
+      linkFile: ''
+    })
+    await flush()
+
+    instance.refreshAfterPrepare()
+    await flush()
+    expect(sent('unitFloors.inspect')).toHaveLength(2)
+
+    reply(sent('unitFloors.inspect')[1], {
+      ...inspectPayload,
+      floorTypes: [
+        { id: 100, name: 'Existing Floor' },
+        { id: 200, name: 'j ラチ内コンコース_床' }
+      ]
+    })
+    await flush()
+
+    // All user selections survive and newly added standard floor type is available.
+    expect(target.querySelector<HTMLSelectElement>('#unit-floors-table')!.value).toBe('2f_unit')
+    expect(target.querySelector<HTMLSelectElement>('#unit-floors-level')!.value).toBe('10')
+    expect(target.querySelector<HTMLSelectElement>('#unit-floors-key')!.value).toBe('unit_code')
+    expect(target.querySelector<HTMLSelectElement>('#unit-floors-fallback')!.value).toBe('100')
+    expect(target.querySelector<HTMLSelectElement>('#unit-floors-filter')!.value).toBe('category')
+    expect(target.querySelector<HTMLInputElement>('#unit-floors-filter-value')!.value).toBe('retail')
+    expect(target.querySelector<HTMLSelectElement>('#unit-floors-fallback')!.textContent).toContain(
+      'j ラチ内コンコース_床'
+    )
+  })
 })
