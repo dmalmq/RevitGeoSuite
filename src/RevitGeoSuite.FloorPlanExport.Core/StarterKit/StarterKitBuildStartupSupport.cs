@@ -11,6 +11,7 @@ namespace RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 /// </summary>
 public static class StarterKitBuildStartupSupport
 {
+    public const string AutoRunEnvironmentVariable = "KANIZU_STARTER_KIT_AUTORUN";
     public const string ErrorSummaryFileName = "starter-kit-build-error.txt";
 
     /// <summary>
@@ -19,6 +20,32 @@ public static class StarterKitBuildStartupSupport
     /// </summary>
     public static string? NormalizeConfigPath(string? rawEnvValue) =>
         string.IsNullOrWhiteSpace(rawEnvValue) ? null : rawEnvValue!.Trim();
+
+    /// <summary>
+    /// Returns <c>true</c> only when <see cref="AutoRunEnvironmentVariable"/> is explicitly opted in
+    /// (<c>1</c>, <c>true</c>, or <c>yes</c>, case-insensitive). Keeping auto-run opt-in prevents
+    /// journal-driven runs (<c>-JournalPath</c>) from colliding with the <c>ApplicationInitialized</c> hook.
+    /// </summary>
+    public static bool IsAutoRunEnabled(string? rawAutoRunValue)
+    {
+        if (string.IsNullOrWhiteSpace(rawAutoRunValue))
+        {
+            return false;
+        }
+
+        string trimmed = rawAutoRunValue!.Trim();
+        return string.Equals(trimmed, "1", StringComparison.Ordinal)
+            || string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Resolves the Starter Kit config path for unattended startup auto-execution.
+    /// Returns <c>null</c> unless BOTH <see cref="AutoRunEnvironmentVariable"/> is enabled AND
+    /// <see cref="StarterKitBuildConfig.DefaultConfigEnvironmentVariable"/> is non-empty.
+    /// </summary>
+    public static string? ResolveAutoRunConfigPath(string? rawConfigEnvValue, string? rawAutoRunEnvValue) =>
+        IsAutoRunEnabled(rawAutoRunEnvValue) ? NormalizeConfigPath(rawConfigEnvValue) : null;
 
     /// <summary>
     /// Resolves the sibling <c>starter-kit-build-error.txt</c> path beside <paramref name="configPath"/>.

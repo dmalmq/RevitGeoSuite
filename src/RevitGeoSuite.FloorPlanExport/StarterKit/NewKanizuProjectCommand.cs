@@ -35,7 +35,7 @@ public sealed class ZeroDocumentCommandAvailability : IExternalCommandAvailabili
 /// <summary>
 /// Revit <see cref="IExternalCommand"/> entry point for T9 ("New Kanizu Project").
 /// Supports BOTH interactive UI execution (via <see cref="NewKanizuProjectDialog"/> + bilingual
-/// EN/JA summary <see cref="TaskDialog"/>) and headless/batch automation via the
+/// EN/JA <see cref="NewKanizuProjectResultDialog"/>) and headless/batch automation via the
 /// <see cref="NewKanizuProjectOptions.DefaultConfigEnvironmentVariable"/> JSON configuration path.
 /// </summary>
 [Transaction(TransactionMode.Manual)]

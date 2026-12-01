@@ -19,7 +19,6 @@ public sealed class App : IExternalApplication
     internal const string TabName = "Kanizu Revit";
     private const int MaxExitIdlingAttempts = 10;
 
-    private UIControlledApplication? _uiControlledApplication;
     private string? _pendingStarterKitConfigPath;
     private int? _pendingUnattendedExitCode;
     private int _pendingExitIdlingAttempts;
@@ -36,11 +35,11 @@ public sealed class App : IExternalApplication
         PushButton? standardButton = AddWebShellButtons(application);
         GisStandardNotifier.Instance.Attach(application, standardButton);
 
-        string? starterKitConfigPath = StarterKitBuildStartupSupport.NormalizeConfigPath(
-            Environment.GetEnvironmentVariable(StarterKitBuildConfig.DefaultConfigEnvironmentVariable));
+        string? starterKitConfigPath = StarterKitBuildStartupSupport.ResolveAutoRunConfigPath(
+            Environment.GetEnvironmentVariable(StarterKitBuildConfig.DefaultConfigEnvironmentVariable),
+            Environment.GetEnvironmentVariable(StarterKitBuildStartupSupport.AutoRunEnvironmentVariable));
         if (starterKitConfigPath != null)
         {
-            _uiControlledApplication = application;
             _pendingStarterKitConfigPath = starterKitConfigPath;
             application.ControlledApplication.ApplicationInitialized += OnStarterKitBuildApplicationInitialized;
         }
@@ -58,29 +57,39 @@ public sealed class App : IExternalApplication
 
     private void OnStarterKitBuildApplicationInitialized(object? sender, ApplicationInitializedEventArgs e)
     {
-        if (_uiControlledApplication != null)
-        {
-            _uiControlledApplication.ControlledApplication.ApplicationInitialized -= OnStarterKitBuildApplicationInitialized;
-        }
-
         string? configPath = _pendingStarterKitConfigPath;
         _pendingStarterKitConfigPath = null;
-        if (string.IsNullOrWhiteSpace(configPath))
-        {
-            return;
-        }
 
         if (sender is not Autodesk.Revit.ApplicationServices.Application revitApp)
         {
-            RecordStarterKitFailure(
-                configPath!,
-                new InvalidOperationException("ApplicationInitialized sender was not an Autodesk.Revit.ApplicationServices.Application instance."));
+            if (!string.IsNullOrWhiteSpace(configPath))
+            {
+                RecordStarterKitFailure(
+                    configPath!,
+                    new InvalidOperationException("ApplicationInitialized sender was not an Autodesk.Revit.ApplicationServices.Application instance."));
+            }
+
             Environment.ExitCode = 1;
             Environment.Exit(1);
             return;
         }
 
+        try
+        {
+            revitApp.ApplicationInitialized -= OnStarterKitBuildApplicationInitialized;
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Failed to detach ApplicationInitialized handler: {ex}");
+        }
+
+        if (string.IsNullOrWhiteSpace(configPath))
+        {
+            return;
+        }
+
         int exitCode = 0;
+        bool wroteErrorSummary = true;
         try
         {
             Trace.WriteLine($"Kanizu Starter Kit unattended build starting from config '{configPath}'.");
@@ -92,7 +101,7 @@ public sealed class App : IExternalApplication
                     configPath!,
                     result.VerificationReport,
                     result.BuildReportPath);
-                TryWriteStarterKitErrorSummary(configPath!, summary);
+                wroteErrorSummary = TryWriteStarterKitErrorSummary(configPath!, summary);
                 Trace.WriteLine(summary);
             }
             else
@@ -103,36 +112,62 @@ public sealed class App : IExternalApplication
         catch (Exception ex)
         {
             exitCode = 1;
-            RecordStarterKitFailure(configPath!, ex);
+            wroteErrorSummary = RecordStarterKitFailure(configPath!, ex);
         }
 
-        RequestUnattendedRevitExit(revitApp, exitCode);
+        RequestUnattendedRevitExit(revitApp, exitCode, requireNonZeroProcessExit: exitCode != 0 && !wroteErrorSummary);
     }
 
-    private void RequestUnattendedRevitExit(Autodesk.Revit.ApplicationServices.Application revitApp, int exitCode)
+    private void RequestUnattendedRevitExit(
+        Autodesk.Revit.ApplicationServices.Application revitApp,
+        int exitCode,
+        bool requireNonZeroProcessExit)
     {
         Environment.ExitCode = exitCode;
 
-        UIApplication uiApp = new(revitApp);
-        if (TryPostExitRevit(uiApp))
+        // If a failed build could not write starter-kit-build-error.txt, exit non-zero directly
+        // so Build-StarterKit.ps1 still fails fast instead of seeing a clean exit code 0 with no error file.
+        if (requireNonZeroProcessExit)
         {
+            Trace.WriteLine($"Starter Kit build error summary could not be written; terminating immediately with exit code {exitCode}.");
+            Environment.Exit(exitCode);
             return;
+        }
+
+        UIApplication? uiApp = null;
+        try
+        {
+            uiApp = new UIApplication(revitApp);
+            if (TryPostExitRevit(uiApp))
+            {
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Could not create UIApplication or post ExitRevit during ApplicationInitialized: {ex}");
         }
 
         // PostCommand can be refused before Revit reaches its first Idling tick.
-        // Defer ExitRevit to a one-shot Idling handler so Revit closes cleanly instead of idling at Home.
-        if (_uiControlledApplication != null)
+        // Defer ExitRevit to a one-shot Idling handler on the fresh UIApplication so Revit closes cleanly.
+        if (uiApp != null)
         {
-            _pendingUnattendedExitCode = exitCode;
-            _pendingExitIdlingAttempts = 0;
-            _uiControlledApplication.Idling += OnPendingStarterKitExitIdling;
-            return;
+            try
+            {
+                _pendingUnattendedExitCode = exitCode;
+                _pendingExitIdlingAttempts = 0;
+                uiApp.Idling += OnPendingStarterKitExitIdling;
+                return;
+            }
+            catch (Exception ex)
+            {
+                _pendingUnattendedExitCode = null;
+                Trace.WriteLine($"Failed to attach Idling exit fallback handler: {ex}");
+            }
         }
 
-        if (exitCode != 0)
-        {
-            Environment.Exit(exitCode);
-        }
+        Trace.WriteLine($"Could not schedule clean Revit exit; terminating directly with exit code {exitCode}.");
+        Environment.Exit(exitCode);
     }
 
     private void OnPendingStarterKitExitIdling(object? sender, IdlingEventArgs e)
@@ -142,25 +177,36 @@ public sealed class App : IExternalApplication
 
         if (sender is UIApplication uiApp && TryPostExitRevit(uiApp))
         {
-            DetachPendingStarterKitExitIdling();
+            DetachPendingStarterKitExitIdling(uiApp);
             return;
         }
 
-        if (_pendingExitIdlingAttempts >= MaxExitIdlingAttempts)
+        if (_pendingExitIdlingAttempts < MaxExitIdlingAttempts)
         {
-            DetachPendingStarterKitExitIdling();
-            Trace.WriteLine(
-                $"PostCommand(ExitRevit) stayed unavailable after {_pendingExitIdlingAttempts} Idling tick(s); exiting with code {exitCode}.");
-            Environment.Exit(exitCode);
+            // Keep Revit firing Idling ticks without waiting for user input until PostCommand is accepted.
+            e.SetRaiseWithoutDelay();
+            return;
         }
+
+        DetachPendingStarterKitExitIdling(sender as UIApplication);
+        Trace.WriteLine(
+            $"PostCommand(ExitRevit) stayed unavailable after {_pendingExitIdlingAttempts} Idling tick(s); exiting with code {exitCode}.");
+        Environment.Exit(exitCode);
     }
 
-    private void DetachPendingStarterKitExitIdling()
+    private void DetachPendingStarterKitExitIdling(UIApplication? uiApp)
     {
         _pendingUnattendedExitCode = null;
-        if (_uiControlledApplication != null)
+        if (uiApp != null)
         {
-            _uiControlledApplication.Idling -= OnPendingStarterKitExitIdling;
+            try
+            {
+                uiApp.Idling -= OnPendingStarterKitExitIdling;
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"Failed to detach Idling exit fallback handler: {ex}");
+            }
         }
     }
 
@@ -184,22 +230,25 @@ public sealed class App : IExternalApplication
         }
     }
 
-    private static void RecordStarterKitFailure(string configPath, Exception ex)
+    private static bool RecordStarterKitFailure(string configPath, Exception ex)
     {
         string summary = StarterKitBuildStartupSupport.FormatExceptionFailure(configPath, ex);
-        TryWriteStarterKitErrorSummary(configPath, summary);
+        bool wrote = TryWriteStarterKitErrorSummary(configPath, summary);
         Trace.WriteLine(summary);
+        return wrote;
     }
 
-    private static void TryWriteStarterKitErrorSummary(string configPath, string summary)
+    private static bool TryWriteStarterKitErrorSummary(string configPath, string summary)
     {
         try
         {
             StarterKitBuildStartupSupport.WriteErrorSummary(configPath, summary);
+            return true;
         }
         catch (Exception writeEx)
         {
             Trace.WriteLine($"Failed to write Starter Kit build error summary: {writeEx}");
+            return false;
         }
     }
 

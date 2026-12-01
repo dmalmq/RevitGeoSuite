@@ -935,6 +935,20 @@ public sealed class T8TemplateBuilderManifestTests
             "starter-kit-build-config-Revit2024.json",
             StarterKitBuildStartupSupport.NormalizeConfigPath("  starter-kit-build-config-Revit2024.json  "));
 
+        // Auto-run opt-in gate prevents journal-driven runs (-JournalPath) from double-running.
+        Assert.False(StarterKitBuildStartupSupport.IsAutoRunEnabled(null));
+        Assert.False(StarterKitBuildStartupSupport.IsAutoRunEnabled(""));
+        Assert.False(StarterKitBuildStartupSupport.IsAutoRunEnabled("0"));
+        Assert.False(StarterKitBuildStartupSupport.IsAutoRunEnabled("false"));
+        Assert.True(StarterKitBuildStartupSupport.IsAutoRunEnabled("1"));
+        Assert.True(StarterKitBuildStartupSupport.IsAutoRunEnabled(" true "));
+        Assert.True(StarterKitBuildStartupSupport.IsAutoRunEnabled("YES"));
+
+        Assert.Null(StarterKitBuildStartupSupport.ResolveAutoRunConfigPath("config.json", null));
+        Assert.Null(StarterKitBuildStartupSupport.ResolveAutoRunConfigPath("config.json", "0"));
+        Assert.Null(StarterKitBuildStartupSupport.ResolveAutoRunConfigPath("   ", "1"));
+        Assert.Equal("config.json", StarterKitBuildStartupSupport.ResolveAutoRunConfigPath("  config.json  ", "1"));
+
         string tempDir = Path.Combine(Path.GetTempPath(), "kanizu-sk-startup-" + Guid.NewGuid().ToString("N"));
         try
         {

@@ -312,9 +312,11 @@ function Invoke-RevitStarterKitBuild {
     }
 
     $previousConfigEnv = $env:KANIZU_STARTER_KIT_BUILD_CONFIG
+    $previousAutoRunEnv = $env:KANIZU_STARTER_KIT_AUTORUN
     try {
         $env:KANIZU_STARTER_KIT_BUILD_CONFIG = $configPath
         if (-not [string]::IsNullOrWhiteSpace($JournalPath)) {
+            $env:KANIZU_STARTER_KIT_AUTORUN = $null
             $journalFull = [System.IO.Path]::GetFullPath($JournalPath)
             if (-not (Test-Path -LiteralPath $journalFull)) {
                 throw "Configured Revit journal file was not found at '$journalFull'."
@@ -323,6 +325,7 @@ function Invoke-RevitStarterKitBuild {
             $proc = Start-Process -FilePath $revitExe -ArgumentList @("`"$journalFull`"") -PassThru -Wait
         }
         else {
+            $env:KANIZU_STARTER_KIT_AUTORUN = "1"
             Write-Host "Launching Revit $Year Starter Kit build (auto-runs once Revit finishes initializing; config: $configPath)..." -ForegroundColor Cyan
             $proc = Start-Process -FilePath $revitExe -PassThru -Wait
         }
@@ -344,6 +347,7 @@ function Invoke-RevitStarterKitBuild {
     }
     finally {
         $env:KANIZU_STARTER_KIT_BUILD_CONFIG = $previousConfigEnv
+        $env:KANIZU_STARTER_KIT_AUTORUN = $previousAutoRunEnv
     }
 }
 
