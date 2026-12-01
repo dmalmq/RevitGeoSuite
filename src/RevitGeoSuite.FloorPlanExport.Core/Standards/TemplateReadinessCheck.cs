@@ -283,6 +283,12 @@ public sealed class ReadinessCheckSnapshot
     public IReadOnlyList<ShowcaseElementFinding> ShowcaseElements { get; set; } = Array.Empty<ShowcaseElementFinding>();
 
     /// <summary>
+    /// Whether the active document contains the canonical <c>GIS Area</c> <c>AreaScheme</c>.
+    /// <c>null</c> when not inspected (for backwards compatibility with snapshots that do not populate it).
+    /// </summary>
+    public bool? HasGisAreaScheme { get; set; }
+
+    /// <summary>
     /// Optional full multi-model federation snapshot (host + linked Revit models + station folder).
     /// When populated in Project mode, <see cref="ProjectReadinessEvaluator"/> evaluates all
     /// <c>KZ-FED-001..009</c> rules via <see cref="FederationChecker"/> without duplicating rule IDs.

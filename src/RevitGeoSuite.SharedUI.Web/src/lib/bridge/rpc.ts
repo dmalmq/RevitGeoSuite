@@ -72,6 +72,7 @@ function resolveTimeoutMs(method: string): number | null {
     method.startsWith('floorplan.') ||
     method.startsWith('unitFloors.') ||
     method === 'gisStandard.inspect' ||
+    method === 'gisStandard.templateReadiness' ||
     method === 'gisStandard.validateRfaFolder' ||
     method === 'gisDrift.waiting' ||
     method === 'gisNetwork.inspect'

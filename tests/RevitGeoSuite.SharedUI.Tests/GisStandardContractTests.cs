@@ -81,15 +81,58 @@ public sealed class GisStandardContractTests
 
     private sealed class PrepareTemplateHandler : IRpcHandler
     {
+        public string? ReceivedDocumentKey { get; private set; }
+
         public string Method => "gisStandard.prepareTemplate";
 
-        public Task<object?> HandleAsync(object? payload) =>
-            Task.FromResult<object?>(new GisStandardApplyResponse
+        public Task<object?> HandleAsync(object? payload)
+        {
+            ReceivedDocumentKey = ((payload as JObject)?.ToObject<GisStandardPrepareTemplateRequest>() ?? new GisStandardPrepareTemplateRequest()).DocumentKey;
+            return Task.FromResult<object?>(new GisStandardApplyResponse
             {
                 Log = new[]
                 {
                     "Created QA schedule Kanizu GIS - Floors (gis_category, gis_restriction, category)",
                     "Created view template GIS Export",
+                },
+            });
+        }
+    }
+
+    private sealed class TemplateReadinessHandler : IRpcHandler
+    {
+        public string Method => "gisStandard.templateReadiness";
+
+        public Task<object?> HandleAsync(object? payload) =>
+            Task.FromResult<object?>(new GisTemplateReadinessResponse
+            {
+                DocumentKey = "path:D:\\PROJECTS\\STATION.RVT",
+                DocumentTitle = "Station.rvt",
+                Status = "not_prepared",
+                IsReady = false,
+                CanPrepareTemplate = true,
+                IsReadOnly = false,
+                HasGisAreaScheme = false,
+                MissingGisAreaScheme = true,
+                PrepareStepCount = 5,
+                MissingItems = new[]
+                {
+                    new GisTemplateReadinessItem
+                    {
+                        Id = "shared-parameters",
+                        Label = "Shared parameters",
+                        Detail = "Missing shared parameters.",
+                        Severity = "fail",
+                        FixableByPrepare = true,
+                    },
+                    new GisTemplateReadinessItem
+                    {
+                        Id = "gis-area-scheme",
+                        Label = "AreaScheme 'GIS Area'",
+                        Detail = "AreaScheme 'GIS Area' is missing.",
+                        Severity = "warn",
+                        FixableByPrepare = false,
+                    },
                 },
             });
     }
@@ -131,11 +174,24 @@ public sealed class GisStandardContractTests
     public async Task PrepareTemplateAndValidateRfaFolderRoundTripThroughBridge()
     {
         WebRpcBridge bridge = new();
+        PrepareTemplateHandler prepHandler = new();
         ValidateRfaFolderHandler rfaHandler = new();
-        bridge.RegisterHandler(new PrepareTemplateHandler());
+        bridge.RegisterHandler(prepHandler);
         bridge.RegisterHandler(rfaHandler);
+        bridge.RegisterHandler(new TemplateReadinessHandler());
 
-        JObject prepResponse = await Dispatch(bridge, "gisStandard.prepareTemplate", new JObject());
+        JObject readinessResponse = await Dispatch(bridge, "gisStandard.templateReadiness", new JObject());
+        Assert.Equal("path:D:\\PROJECTS\\STATION.RVT", (string)readinessResponse["payload"]!["documentKey"]!);
+        Assert.Equal("not_prepared", (string)readinessResponse["payload"]!["status"]!);
+        Assert.True((bool)readinessResponse["payload"]!["canPrepareTemplate"]!);
+        Assert.True((bool)readinessResponse["payload"]!["missingGisAreaScheme"]!);
+        Assert.Equal("shared-parameters", (string)readinessResponse["payload"]!["missingItems"]![0]!["id"]!);
+
+        JObject prepResponse = await Dispatch(bridge, "gisStandard.prepareTemplate", new JObject
+        {
+            ["documentKey"] = "path:D:\\PROJECTS\\STATION.RVT",
+        });
+        Assert.Equal("path:D:\\PROJECTS\\STATION.RVT", prepHandler.ReceivedDocumentKey);
         Assert.Contains(
             "Created view template GIS Export",
             prepResponse["payload"]!["log"]!.Values<string>());

@@ -9,6 +9,7 @@ using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.GisTools;
+using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Shell.Standards;
@@ -31,6 +32,15 @@ public sealed class GisStandardInspectHandler : IRpcHandler
             return (object?)GisStandardWork.Inspect(doc, mode);
         });
     }
+}
+
+/// <summary>Compact pre-flight Kanizu template readiness summary for GIS/GDB import workflows. Reads only.</summary>
+public sealed class GisStandardTemplateReadinessHandler : IRpcHandler
+{
+    public string Method => "gisStandard.templateReadiness";
+
+    public Task<object?> HandleAsync(object? payload) =>
+        RevitContext.Instance.InvokeWithDocumentAsync(doc => (object?)GisStandardWork.ReadTemplateReadiness(doc));
 }
 
 /// <summary>Set up model: plans again from the model as it is now and applies the plan in one transaction.</summary>
@@ -59,14 +69,19 @@ public sealed class GisStandardPrepareTemplateHandler : IRpcHandler
 {
     public string Method => "gisStandard.prepareTemplate";
 
-    public Task<object?> HandleAsync(object? payload) =>
-        RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+    public Task<object?> HandleAsync(object? payload)
+    {
+        GisStandardPrepareTemplateRequest request = (payload as JObject)?.ToObject<GisStandardPrepareTemplateRequest>()
+            ?? new GisStandardPrepareTemplateRequest();
+        string expectedDocumentKey = (request.DocumentKey ?? string.Empty).Trim();
+        return RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
+            GisStandardWork.RequireDocumentKey(doc, expectedDocumentKey);
             GisStandardWork.RequireEditable(doc);
             GisToolStandard standard = GisToolStandard.LoadEmbedded();
             ModelSnapshot snapshot = ModelSnapshotReader.Read(doc);
             SetupPlan plan = SetupPlanner.Plan(snapshot, standard);
-            ReadinessCheckSnapshot readiness = GisStandardStateReader.ReadReadiness(doc, snapshot);
+            ReadinessCheckSnapshot readiness = GisStandardStateReader.ReadReadiness(doc, snapshot, includeFederation: false);
             ExportViewPlan views = ExportViewPlanner.Plan(
                 ExportViewSetup.Read(doc),
                 assignLevelIds: readiness.SuggestedMode == ReadinessMode.Project);
@@ -79,6 +94,7 @@ public sealed class GisStandardPrepareTemplateHandler : IRpcHandler
             GisStandardNotifier.Instance.Refresh(doc, force: true);
             return (object?)new GisStandardApplyResponse { Log = log.ToArray() };
         });
+    }
 }
 
 /// <summary>Validates a folder of .rfa family files against standards/families.json and door opening parameter rules.</summary>
@@ -235,6 +251,7 @@ internal static class GisStandardWork
         }
         return new GisStandardInspectResponse
         {
+            DocumentKey = DocumentProjectKeyBuilder.Create(document),
             DocumentTitle = document.Title ?? string.Empty,
             StandardVersion = standard.Version,
             ModelVersion = snapshot.StandardVersion,
@@ -351,6 +368,57 @@ internal static class GisStandardWork
             }).ToArray(),
         }).ToArray(),
     };
+
+    public static GisTemplateReadinessResponse ReadTemplateReadiness(Document document)
+    {
+        RequireProject(document);
+        GisToolStandard standard = GisToolStandard.LoadEmbedded();
+        ModelSnapshot snapshot = ModelSnapshotReader.Read(document);
+        ReadinessCheckSnapshot readinessSnapshot = GisStandardStateReader.ReadReadiness(
+            document,
+            snapshot,
+            modeOverride: null,
+            includeFederation: false);
+        ProjectReadinessReport readinessReport = ProjectReadinessEvaluator.Evaluate(
+            readinessSnapshot,
+            modeOverride: null,
+            standard);
+        ImportTemplateReadinessSummary summary = ImportTemplateReadinessEvaluator.Summarize(
+            readinessSnapshot,
+            readinessReport,
+            DocumentProjectKeyBuilder.Create(document),
+            isReadOnly: document.IsReadOnly);
+
+        return new GisTemplateReadinessResponse
+        {
+            DocumentKey = summary.DocumentKey,
+            DocumentTitle = summary.DocumentTitle,
+            Status = ImportTemplateReadinessSummary.StatusToken(summary.Status),
+            IsReady = summary.IsReady,
+            CanPrepareTemplate = summary.CanPrepareTemplate,
+            IsReadOnly = summary.IsReadOnly,
+            HasGisAreaScheme = summary.HasGisAreaScheme,
+            MissingGisAreaScheme = summary.MissingGisAreaScheme,
+            PrepareStepCount = summary.PrepareStepCount,
+            MissingItems = summary.MissingItems.Select(item => new GisTemplateReadinessItem
+            {
+                Id = item.Id,
+                Label = item.Label,
+                Detail = item.Detail,
+                Severity = StatusToken(item.Severity),
+                FixableByPrepare = item.FixableByPrepare,
+            }).ToArray(),
+        };
+    }
+
+    public static void RequireDocumentKey(Document document, string expectedDocumentKey)
+    {
+        if (expectedDocumentKey.Length > 0 &&
+            !string.Equals(DocumentProjectKeyBuilder.Create(document), expectedDocumentKey, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(UiLocalizer.Instance.Get("GisStandard.PrepareTemplate.OtherModel"));
+        }
+    }
 
     public static void RequireProject(Document document)
     {

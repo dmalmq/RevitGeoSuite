@@ -113,28 +113,72 @@
     }
   }
 
-  async function inspect(picked: string) {
+  async function inspect(picked: string, options?: { preserveSelection?: boolean }) {
     if (!picked.toLowerCase().endsWith('.gpkg')) {
       error = $t('UnitFloors.Error.NotGpkg', 'Choose a GeoPackage (.gpkg) file.')
       return
     }
 
+    const preserveSelection = options?.preserveSelection === true
+    const prevTableName = tableName
+    const prevLevelId = levelId
+    const prevKeyColumn = keyColumn
+    const prevFilterColumn = filterColumn
+    const prevFilterValue = filterValue
+    const prevFallbackTypeId = fallbackTypeId
+
     inspecting = true
     error = null
     preview = null
+    previewKey = ''
     try {
       const response: UnitFloorsInspectResponse = await request('unitFloors.inspect', { path: picked })
       path = picked
       tables = response.tables
       levels = response.levels
       floorTypes = response.floorTypes
-      levelId = response.defaultLevelId != null ? String(response.defaultLevelId) : ''
-      const preferred =
-        tables.find((candidate) => /_unit$/i.test(candidate.name)) ??
-        tables.find((candidate) => /unit/i.test(candidate.name)) ??
-        tables[0]
-      if (preferred) pickTable(preferred.name)
-      else error = $t('UnitFloors.Error.NoTables', 'The GeoPackage has no feature tables.')
+
+      const defaultLevel = response.defaultLevelId != null ? String(response.defaultLevelId) : ''
+      const preservedLevel = preserveSelection && prevLevelId && levels.some((level) => String(level.id) === prevLevelId)
+        ? prevLevelId
+        : ''
+      levelId = preservedLevel || defaultLevel
+
+      if (preserveSelection) {
+        fallbackTypeId =
+          prevFallbackTypeId === LEAVE_OUT || floorTypes.some((type) => String(type.id) === prevFallbackTypeId)
+            ? prevFallbackTypeId
+            : LEAVE_OUT
+      }
+
+      const existingTable = preserveSelection
+        ? tables.find((candidate) => candidate.name === prevTableName)
+        : undefined
+      if (existingTable) {
+        tableName = existingTable.name
+        const columns = existingTable.columns ?? []
+        keyColumn = prevKeyColumn === FID || columns.includes(prevKeyColumn)
+          ? prevKeyColumn
+          : (columns.find((column) => column.toLowerCase() === 'id') ?? FID)
+        if (prevFilterColumn === NO_FILTER || columns.includes(prevFilterColumn)) {
+          filterColumn = prevFilterColumn
+          filterValue = prevFilterColumn === NO_FILTER ? '' : prevFilterValue
+        } else {
+          filterColumn = NO_FILTER
+          filterValue = ''
+        }
+      } else {
+        const preferred =
+          tables.find((candidate) => /_unit$/i.test(candidate.name)) ??
+          tables.find((candidate) => /unit/i.test(candidate.name)) ??
+          tables[0]
+        if (preferred) {
+          pickTable(preferred.name)
+          if (preservedLevel) levelId = preservedLevel
+        } else {
+          error = $t('UnitFloors.Error.NoTables', 'The GeoPackage has no feature tables.')
+        }
+      }
     } catch (err: any) {
       error = err.message || $t('UnitFloors.Error.Read', 'Could not read the GeoPackage.')
     } finally {
@@ -169,6 +213,12 @@
     } catch (err: any) {
       error = err.message || $t('UnitFloors.Failed', 'Could not create the floors')
       phase = 'failed'
+    }
+  }
+
+  export function refreshAfterPrepare() {
+    if (path && !inspecting && !previewing && phase === 'options') {
+      void inspect(path, { preserveSelection: true })
     }
   }
 
