@@ -112,6 +112,38 @@ public sealed class Tiles3DExportCoordinatorTests
         Assert.Equal(37.5, state.LastGeoidHeightOffsetMeters);
     }
 
+    [Theory]
+    [InlineData("TP", true)]
+    [InlineData("notTp", false)]
+    public void Build_updated_state_preserves_last_height_datum_and_keep_versions(string heightDatum, bool keepVersions)
+    {
+        Tiles3DExportState existingState = new Tiles3DExportState
+        {
+            LastHeightDatum = heightDatum,
+            LastKeepVersions = keepVersions
+        };
+        Tiles3DExportPackage package = new Tiles3DExportPackage
+        {
+            LevelOfDetail = Tiles3DLevelOfDetail.Fine,
+            ElementCount = 2,
+            TriangleCount = 6
+        };
+        Tiles3DExportScopeSelection scope = new Tiles3DExportScopeSelection
+        {
+            ScopeMode = Tiles3DExportScopeMode.WholeModel
+        };
+
+        Tiles3DExportState state = Tiles3DExportCoordinator.BuildUpdatedState(
+            existingState,
+            @"C:\\exports\\tiles",
+            package,
+            Tiles3DExportReferenceSource.WorkingProjectBasePoint,
+            scope);
+
+        Assert.Equal(heightDatum, state.LastHeightDatum);
+        Assert.Equal(keepVersions, state.LastKeepVersions);
+    }
+
     [Fact]
     public void Build_package_applies_geoid_height_offset_to_package_context_only()
     {

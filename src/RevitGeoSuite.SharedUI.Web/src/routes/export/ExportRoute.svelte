@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { request } from '$lib/bridge/rpc'
+  import { datumAnswer, type DatumAnswer } from './heightDatum'
+  import { on, request } from '$lib/bridge/rpc'
   import { startJob } from '$lib/bridge/jobs'
   import type {
     CesiumExportRunResponse,
@@ -108,33 +109,64 @@
   let cesiumPush = $state(true)
   let cesiumLod = $state('fine')
   let cesiumPreciseCrs = $state(true)
-  let cesiumHeightDatum = $state('unknown')
+  // '' until the model's survey point question is answered; then 'TP' or 'notTp'.
+  let cesiumHeightDatum = $state<DatumAnswer>('')
   let cesiumKeepVersions = $state(false)
   let cesiumRunning = $state(false)
   let cesiumProgress = $state<any>(null)
   let cesiumResult = $state<CesiumExportRunResponse | null>(null)
   let cesiumError = $state<string | null>(null)
+  let cesiumDocumentChanged = $state(false)
+  let cesiumStateToken = 0
+  let cesiumDocumentKey = ''
+
+  $effect(() => {
+    if (!cesiumDocumentChanged || cesiumRunning || !cesiumOpen) return
+    cesiumDocumentChanged = false
+    void loadCesiumState()
+  })
+
+  async function loadCesiumState() {
+    const token = ++cesiumStateToken
+    // Clear the previous model's state immediately so its survey point answer never stays
+    // selected while getState is in flight or if getState fails. Keep cesiumResult and
+    // cesiumError intact so a finished export's outcome stays visible across document.changed.
+    cesiumState = null
+    cesiumHeightDatum = ''
+    try {
+      const state = await request<CesiumExportStateResponse>('cesium.export.getState', {})
+      if (token !== cesiumStateToken || !cesiumOpen) return
+      const sameDocument = cesiumDocumentKey !== '' && state.documentKey === cesiumDocumentKey
+      cesiumDocumentKey = state.documentKey
+      cesiumState = state
+      if (!sameDocument || !cesiumProfile || !state.floorPlanProfiles.includes(cesiumProfile)) {
+        cesiumProfile = state.floorPlanProfiles[0] ?? ''
+      }
+      if (!sameDocument || !cesiumOutputFolder) {
+        cesiumOutputFolder = state.lastOutputFolder
+      }
+      cesiumViewerUrl = state.viewerUrl
+      cesiumHeightDatum = datumAnswer(state.lastHeightDatum)
+      cesiumKeepVersions = state.lastKeepVersions
+    } catch (err: any) {
+      if (token !== cesiumStateToken || !cesiumOpen) return
+      cesiumError ??= err?.message ?? 'Failed to load Cesium export state'
+    }
+  }
 
   async function openCesiumExport() {
     cesiumOpen = true
     cesiumError = null
     cesiumResult = null
-    try {
-      const state = await request<CesiumExportStateResponse>('cesium.export.getState', {})
-      cesiumState = state
-      if (!cesiumProfile) cesiumProfile = state.floorPlanProfiles[0] ?? ''
-      if (!cesiumOutputFolder) cesiumOutputFolder = state.lastOutputFolder
-      cesiumViewerUrl = state.viewerUrl
-      cesiumHeightDatum = state.lastHeightDatum === 'TP' ? 'TP' : 'unknown'
-      cesiumKeepVersions = state.lastKeepVersions
-    } catch (err: any) {
-      cesiumError = err?.message ?? 'Failed to load Cesium export state'
-    }
+    cesiumDocumentChanged = false
+    await loadCesiumState()
   }
 
   function closeCesiumExport() {
     if (cesiumRunning) return
+    cesiumStateToken++
     cesiumOpen = false
+    cesiumDocumentChanged = false
   }
 
   async function pickCesiumOutputFolder() {
@@ -169,6 +201,8 @@
       cesiumError = $t('Export.Cesium.ProfileRequired', 'Choose a floor-plan export profile')
       return
     }
+    // Export stays disabled until the model's state is loaded and the question is answered.
+    if (!cesiumHeightDatum || !cesiumState) return
 
     cesiumRunning = true
     cesiumError = null
@@ -179,6 +213,7 @@
     const job = startJob<CesiumExportRunResponse>('cesium.export.run', {
       outputFolder: cesiumOutputFolder.trim(),
       floorPlanProfileName: cesiumProfile,
+      documentKey: cesiumState.documentKey,
       push: cesiumPush,
       scope: 'whole',
       lod: cesiumLod,
@@ -205,8 +240,8 @@
     codelistOverrides: {} as Record<string, string>
   })
 
-  onMount(async () => {
-    const lastFormat = localStorage.getItem('export.lastFormat')
+  onMount(() => {
+    const lastFormat = typeof localStorage !== 'undefined' ? localStorage?.getItem('export.lastFormat') : null
     // CityGML is hidden in Kanizu Revit v1, so do not restore it from legacy localStorage state.
     if (lastFormat === 'plateau' || lastFormat === 'tiles3d') {
       format = lastFormat
@@ -214,6 +249,19 @@
     if (format === 'tiles3d') {
       void loadTiles3dExportOptions()
     }
+    // The Cesium dialog's survey point answer and document key belong to the active model.
+    return on('document.changed', () => {
+      if (!cesiumOpen) {
+        cesiumState = null
+        cesiumHeightDatum = ''
+        return
+      }
+      if (cesiumRunning) {
+        cesiumDocumentChanged = true
+        return
+      }
+      void loadCesiumState()
+    })
   })
 
   function selectFormat(f: ExportFormat) {

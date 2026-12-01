@@ -9,6 +9,7 @@ export interface AvailableCrsResponse {
 }
 
 export interface CesiumExportRunRequest {
+  documentKey: string
   floorPlanProfileName: string
   geoidOffset?: number
   heightDatum: string
@@ -37,6 +38,7 @@ export interface CesiumExportStateRequest {
 }
 
 export interface CesiumExportStateResponse {
+  documentKey: string
   firstRun: boolean
   floorPlanProfiles: string[]
   hasToken: boolean

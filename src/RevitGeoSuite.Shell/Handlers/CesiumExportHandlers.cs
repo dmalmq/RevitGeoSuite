@@ -183,8 +183,9 @@ public sealed class CesiumExportStateHandler : IRpcHandler
                 ViewerUrl = viewerSettings.ViewerUrl,
                 HasToken = !string.IsNullOrEmpty(viewerSettings.Token),
                 FirstRun = profiles.Count == 0,
-                LastHeightDatum = CesiumHeightDatums.Normalize(tilesState?.LastHeightDatum),
+                LastHeightDatum = CesiumHeightDatums.Answer(tilesState?.LastHeightDatum),
                 LastKeepVersions = tilesState?.LastKeepVersions ?? false,
+                DocumentKey = projectKey,
             };
         });
     }
@@ -221,6 +222,15 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             throw new InvalidOperationException("Floor plan profile is required.");
         }
 
+        // The survey point question has no default: a wrong "T.P." shifts every floor height in
+        // Kanizu, so an export without an answer is refused, whoever calls it.
+        if (CesiumHeightDatums.Answer(request.HeightDatum) == CesiumHeightDatums.Unknown)
+        {
+            return Task.FromResult<object?>(new { error = UiLocalizer.Instance.Get("Export.Cesium.HeightDatum.Required") });
+        }
+
+        string expectedDocumentKey = request.DocumentKey?.Trim() ?? string.Empty;
+
         string jobId = jobs.Start(async (ct, progress) =>
         {
             var builder = new CesiumPackageLayoutBuilder();
@@ -231,19 +241,29 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             try
             {
                 var warnings = new List<string>();
+                Document? bound = null;
 
                 progress.Report(new JobProgress { Phase = "tiles", Percent = 5, Message = "Exporting 3D Tiles…" });
             ct.ThrowIfCancellationRequested();
 
             Tiles3DStepResult tiles = await RevitContext.Instance
-                .InvokeWithDocumentAsync(document => RunTilesExport(document, request, layout, warnings))
+                .InvokeWithDocumentAsync(document =>
+                {
+                    RequireDocument(document, expectedDocumentKey, bound);
+                    bound = document;
+                    return RunTilesExport(document, request, layout, warnings);
+                })
                 .ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "gis", Percent = 45, Message = "Exporting floor plans…" });
             ct.ThrowIfCancellationRequested();
 
             GisStepResult gis = await RevitContext.Instance
-                .InvokeWithDocumentAsync(document => RunGisExport(document, request, layout, warnings, ct))
+                .InvokeWithDocumentAsync(document =>
+                {
+                    RequireDocument(document, expectedDocumentKey, bound);
+                    return RunGisExport(document, request, layout, warnings, ct);
+                })
                 .ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "manifest", Percent = 85, Message = "Writing package manifest…" });
@@ -288,7 +308,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                     .ToList();
                 tiles.State.LastExportPath = layout.TilesDirectory;
                 await RevitContext.Instance
-                    .InvokeWithDocumentAsync(document => PersistTilesState(document, tiles.State))
+                    .InvokeWithDocumentAsync(document => PersistTilesState(document, tiles.State, expectedDocumentKey, bound, warnings))
                     .ConfigureAwait(false);
                 gis.ExportResult.CommitPendingBaseline(stagedRoot, layout.RootDirectory);
 
@@ -395,7 +415,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
 
         warnings.AddRange(Tiles3DExportSupport.ScopeWarnings(request.Scope));
         warnings.AddRange(prep.Warnings);
-        exportResult.UpdatedState.LastHeightDatum = CesiumHeightDatums.Normalize(request.HeightDatum);
+        exportResult.UpdatedState.LastHeightDatum = CesiumHeightDatums.Answer(request.HeightDatum);
         exportResult.UpdatedState.LastKeepVersions = request.KeepVersions;
         string? modelId = new ModelIdentityService().GetOrCreate(document, warnings);
 
@@ -418,8 +438,31 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         };
     }
 
-    private static object? PersistTilesState(Document document, Tiles3DExportState state)
+    private static bool IsDocument(Document document, string expectedDocumentKey, Document? bound) =>
+        (bound is null || DocumentIdentity.IsSameDocument(document, bound))
+        && string.Equals(DocumentProjectKeyBuilder.Create(document), expectedDocumentKey, StringComparison.Ordinal);
+
+    private static void RequireDocument(Document document, string expectedDocumentKey, Document? bound = null)
     {
+        if (!IsDocument(document, expectedDocumentKey, bound))
+        {
+            throw new InvalidOperationException(UiLocalizer.Instance.Get("Export.Cesium.OtherModel"));
+        }
+    }
+
+    private static object? PersistTilesState(
+        Document document,
+        Tiles3DExportState state,
+        string expectedDocumentKey,
+        Document? bound,
+        List<string> warnings)
+    {
+        if (!IsDocument(document, expectedDocumentKey, bound))
+        {
+            warnings.Add(UiLocalizer.Instance.Get("Export.Cesium.OtherModel"));
+            return null;
+        }
+
         var (handle, _, _) = ExportHandlerSupport.ReadContext(document);
         new Tiles3DExportCoordinator().PersistState(handle, state);
         return null;

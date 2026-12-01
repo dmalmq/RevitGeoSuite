@@ -282,6 +282,7 @@ const gisOptions: GisExportOptionsResponse = {
 }
 
 const cesiumState: CesiumExportStateResponse = {
+  documentKey: 'mock:station',
   firstRun: false,
   floorPlanProfiles: ['station'],
   hasToken: false,
