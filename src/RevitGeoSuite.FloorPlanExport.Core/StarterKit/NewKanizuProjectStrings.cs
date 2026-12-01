@@ -44,6 +44,61 @@ public static class NewKanizuProjectStrings
     public static string BrowseLabel(NewKanizuProjectLanguage language) =>
         Select(language, "Browse...", "参照...");
 
+    public static string GenerateStarterKitButtonLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Generate Starter Kit…", "スターターキット生成…");
+
+    public static string GenerateStarterKitButtonTooltip(NewKanizuProjectLanguage language) =>
+        Select(
+            language,
+            "Build KanizuStationStarter.rte and KNZ_* families locally from embedded Kanizu standards for this Revit version.",
+            "内蔵された Kanizu 標準仕様から、この Revit バージョン用の KanizuStationStarter.rte と KNZ_* ファミリを生成します。");
+
+    public static string GenerateStarterKitFolderPrompt(NewKanizuProjectLanguage language) =>
+        Select(
+            language,
+            "Choose the output folder for the Kanizu Starter Kit (.rte template and KNZ_* families).",
+            "Kanizu スターターキット（.rte テンプレートと KNZ_* ファミリ）の出力先フォルダーを選択してください。");
+
+    public static string GenerateStarterKitInProgressNote(NewKanizuProjectLanguage language) =>
+        Select(
+            language,
+            "Generating Starter Kit (.rte template and KNZ_* families)…",
+            "スターターキット（.rte テンプレートと KNZ_* ファミリ）を生成中…");
+
+    public static string FormatStarterKitGeneratedNote(
+        NewKanizuProjectLanguage language,
+        string? templateFileName,
+        int familyCount)
+    {
+        string fileName = string.IsNullOrWhiteSpace(templateFileName)
+            ? StarterKitSettingsStore.DefaultTemplateFileName
+            : templateFileName!.Trim();
+        int count = Math.Max(0, familyCount);
+
+        return Select(
+            language,
+            $"Generated {fileName} and {count} KNZ_* families — ready to use.",
+            $"{fileName} と {count} 個の KNZ_* ファミリを生成しました。このまま使用できます。");
+    }
+
+    public static string FormatStarterKitVerificationFailedError(
+        NewKanizuProjectLanguage language,
+        int diffCount,
+        int lintErrorCount,
+        string buildReportPath) =>
+        Select(
+            language,
+            $"Starter Kit generation completed with verification errors ({diffCount} manifest diff(s), {lintErrorCount} family lint error(s)). See '{buildReportPath}'.",
+            $"スターターキットの検証でエラーが検出されました（マニフェスト差分 {diffCount} 件、ファミリ検証エラー {lintErrorCount} 件）。詳細は '{buildReportPath}' を確認してください。");
+
+    public static string FormatStarterKitGenerationFailedError(
+        NewKanizuProjectLanguage language,
+        string detail) =>
+        Select(
+            language,
+            $"Could not generate Starter Kit: {detail}",
+            $"スターターキットを生成できませんでした: {detail}");
+
     public static string StationNameLabel(NewKanizuProjectLanguage language) =>
         Select(language, "Station Name (required)", "駅名（必須）");
 

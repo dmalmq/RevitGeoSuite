@@ -17,6 +17,8 @@ public static class StarterKitProjectTemplateResolver
     private static readonly string[] EnglishMetricCandidates =
     {
         "DefaultMetric.rte",
+        "Default-Multi-Discipline_Metric.rte",
+        "Default_M_ENU.rte",
         "Architectural-DefaultMetric.rte",
         "Default-Metric.rte",
         "Metric Default.rte",
@@ -30,6 +32,7 @@ public static class StarterKitProjectTemplateResolver
         "意匠(メートル単位).rte",
         "建築(メートル単位).rte",
         "意匠テンプレート(メートル単位).rte",
+        "Default_M_JPN.rte",
         "DefaultJPNJPN.rte",
         "デフォルト(メートル単位).rte",
         "施工(メートル単位).rte",

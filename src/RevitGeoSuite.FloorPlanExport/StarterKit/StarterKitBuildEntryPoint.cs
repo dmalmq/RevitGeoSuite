@@ -133,7 +133,8 @@ public static class StarterKitBuildEntryPoint
             familiesDir,
             config.SharedParametersFilePath,
             config.OverwriteExisting,
-            lintBeforeReturn: true);
+            lintBeforeReturn: true,
+            preferJapaneseSeedTemplates: config.PreferJapaneseSeedTemplates);
 
         StarterKitCatalogBuildOptions catalogOptions = new()
         {
