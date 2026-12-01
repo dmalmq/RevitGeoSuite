@@ -193,33 +193,49 @@ public static class VerticalImportPlanner
         double sourceRiseM = Math.Max(0.0d, flight.Z1Meters - flight.Z0Meters);
         double baseElevM;
         double topElevM;
+        double baseElevFt;
+        double topElevFt;
 
         if (flight.TopDownStub)
         {
-            topElevM = topLevelMatch != null && topLevelMatch.IsMatched
-                ? topLevelMatch.TargetLevel!.ElevationMeters
-                : flight.Z1Meters;
-            baseElevM = topElevM - sourceRiseM;
+            if (topLevelMatch != null && topLevelMatch.IsMatched)
+            {
+                topElevM = topLevelMatch.TargetLevel!.ElevationMeters;
+                topElevFt = topLevelMatch.TargetLevel!.ElevationFeet;
+                baseElevM = topElevM - sourceRiseM;
+                baseElevFt = topElevFt - (sourceRiseM * VerticalImportReferenceFrame.MetersToFeet);
+            }
+            else
+            {
+                topElevM = flight.Z1Meters;
+                baseElevM = topElevM - sourceRiseM;
+                topElevFt = projector.ToLocalElevationFeet(topElevM);
+                baseElevFt = topElevFt - (sourceRiseM * VerticalImportReferenceFrame.MetersToFeet);
+            }
         }
         else if (baseLevelMatch != null && baseLevelMatch.IsMatched &&
                  topLevelMatch != null && topLevelMatch.IsMatched)
         {
             baseElevM = baseLevelMatch.TargetLevel!.ElevationMeters;
             topElevM = topLevelMatch.TargetLevel!.ElevationMeters;
+            baseElevFt = baseLevelMatch.TargetLevel!.ElevationFeet;
+            topElevFt = topLevelMatch.TargetLevel!.ElevationFeet;
         }
         else if (baseLevelMatch != null && baseLevelMatch.IsMatched)
         {
             baseElevM = baseLevelMatch.TargetLevel!.ElevationMeters;
+            baseElevFt = baseLevelMatch.TargetLevel!.ElevationFeet;
             topElevM = baseElevM + sourceRiseM;
+            topElevFt = baseElevFt + (sourceRiseM * VerticalImportReferenceFrame.MetersToFeet);
         }
         else
         {
             baseElevM = flight.Z0Meters;
             topElevM = flight.Z1Meters;
+            baseElevFt = projector.ToLocalElevationFeet(baseElevM);
+            topElevFt = baseElevFt + (sourceRiseM * VerticalImportReferenceFrame.MetersToFeet);
         }
 
-        double baseElevFt = baseLevelMatch?.TargetLevel?.ElevationFeet ?? projector.ToLocalElevationFeet(baseElevM);
-        double topElevFt = topLevelMatch?.TargetLevel?.ElevationFeet ?? projector.ToLocalElevationFeet(topElevM);
         double totalRiseM = topElevM - baseElevM;
 
         if (!options.IncludeStairs)
@@ -310,6 +326,7 @@ public static class VerticalImportPlanner
                 baseElevM,
                 topElevM,
                 baseElevM,
+                baseElevFt,
                 projector,
                 options);
             runs.Add(stubRun);
@@ -331,12 +348,14 @@ public static class VerticalImportPlanner
                 baseElevM,
                 topElevM,
                 baseElevM,
+                baseElevFt,
                 projector,
                 options);
             runs.Add(refRun);
             totalRisers = refRun.DesiredRisers;
         }
-        else if (flight.Shape == VerticalFlightShape.Irregular || flight.Complex)
+        else if (flight.Shape == VerticalFlightShape.Irregular ||
+                 (flight.Shape == VerticalFlightShape.Straight && flight.Complex))
         {
             buildMode = StairBuildMode.FallbackSteppedDirectShape;
             AddWarn(
@@ -352,6 +371,7 @@ public static class VerticalImportPlanner
                 baseElevM,
                 topElevM,
                 baseElevM,
+                baseElevFt,
                 projector,
                 options);
             runs.Add(refRun);
@@ -367,6 +387,7 @@ public static class VerticalImportPlanner
                 baseElevM,
                 topElevM,
                 baseElevM,
+                baseElevFt,
                 projector,
                 options);
             runs.Add(run);
@@ -374,7 +395,7 @@ public static class VerticalImportPlanner
 
             if (flight.UpperBridgeSMeters > 0.05d)
             {
-                StairLandingPlan? bridge = BuildUpperBridgeLanding(flight.Obb, flight.UpperBridgeSMeters, topElevM, baseElevM, projector, options);
+                StairLandingPlan? bridge = BuildUpperBridgeLanding(flight.Obb, flight.UpperBridgeSMeters, topElevM, baseElevM, baseElevFt, projector, options);
                 if (bridge != null)
                 {
                     landings.Add(bridge);
@@ -402,7 +423,7 @@ public static class VerticalImportPlanner
         }
         else if (flight.Shape == VerticalFlightShape.LShaped)
         {
-            if (TryDecomposeLShaped(flight, baseElevM, topElevM, projector, options, out List<StairRunPlan> lRuns, out StairLandingPlan? lLanding, out int lTotalRisers, out bool lFits, out string? lFailReason))
+            if (TryDecomposeLShaped(flight, baseElevM, topElevM, baseElevFt, projector, options, out List<StairRunPlan> lRuns, out StairLandingPlan? lLanding, out int lTotalRisers, out bool lFits, out string? lFailReason))
             {
                 runs.AddRange(lRuns);
                 if (lLanding != null)
@@ -439,7 +460,7 @@ public static class VerticalImportPlanner
         }
         else // UTurn
         {
-            if (TryDecomposeUTurn(flight, baseElevM, topElevM, projector, options, out List<StairRunPlan> uRuns, out StairLandingPlan? uLanding, out int uTotalRisers, out bool uFits, out string? uFailReason))
+            if (TryDecomposeUTurn(flight, baseElevM, topElevM, baseElevFt, projector, options, out List<StairRunPlan> uRuns, out StairLandingPlan? uLanding, out int uTotalRisers, out bool uFits, out string? uFailReason))
             {
                 runs.AddRange(uRuns);
                 if (uLanding != null)
@@ -522,6 +543,7 @@ public static class VerticalImportPlanner
         VerticalCirculationFlight flight,
         double baseElevM,
         double topElevM,
+        double baseElevFt,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options,
         out List<StairRunPlan> runs,
@@ -561,6 +583,7 @@ public static class VerticalImportPlanner
         (int r1, int r2, double riserHeight, bool pairFits) = SolveTwoRunRisers(totalRiseM, spec.Len1Meters, spec.Len2Meters, options);
         totalRisers = r1 + r2;
         double midElevM = baseElevM + (r1 * riserHeight);
+        double midElevFt = baseElevFt + ((midElevM - baseElevM) * VerticalImportReferenceFrame.MetersToFeet);
 
         // Run 1 climbs along +u1 into corner landing from -w2/2 - len1 to -w2/2.
         Vec2D start1Enu = spec.CornerCenter + ((-0.5d * spec.W2Meters) - spec.Len1Meters) * u1;
@@ -570,8 +593,8 @@ public static class VerticalImportPlanner
         Vec2D start2Enu = spec.CornerCenter + (0.5d * spec.W1Meters) * u2;
         Vec2D end2Enu = spec.CornerCenter + ((0.5d * spec.W1Meters) + spec.Len2Meters) * u2;
 
-        StairRunPlan run1 = BuildStraightRunWithFixedRisers(0, start1Enu, end1Enu, spec.W1Meters, baseElevM, midElevM, baseElevM, r1, projector, options);
-        StairRunPlan run2 = BuildStraightRunWithFixedRisers(1, start2Enu, end2Enu, spec.W2Meters, midElevM, topElevM, baseElevM, r2, projector, options);
+        StairRunPlan run1 = BuildStraightRunWithFixedRisers(0, start1Enu, end1Enu, spec.W1Meters, baseElevM, midElevM, baseElevM, baseElevFt, r1, projector, options);
+        StairRunPlan run2 = BuildStraightRunWithFixedRisers(1, start2Enu, end2Enu, spec.W2Meters, midElevM, topElevM, baseElevM, baseElevFt, r2, projector, options);
 
         // Corner landing rectangle spanning [-w2/2, +w2/2] along u1 and [-w1/2, +w1/2] along u2.
         double hw2 = 0.5d * spec.W2Meters;
@@ -596,7 +619,7 @@ public static class VerticalImportPlanner
         landing = new StairLandingPlan(
             0,
             midElevM,
-            projector.ToLocalElevationFeet(midElevM),
+            midElevFt,
             midElevM - baseElevM,
             landingRing,
             isUpperBridge: false);
@@ -617,6 +640,7 @@ public static class VerticalImportPlanner
         VerticalCirculationFlight flight,
         double baseElevM,
         double topElevM,
+        double baseElevFt,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options,
         out List<StairRunPlan> runs,
@@ -660,6 +684,7 @@ public static class VerticalImportPlanner
         (int r1, int r2, double riserHeight, bool pairFits) = SolveTwoRunRisers(totalRiseM, runLen, runLen, options);
         totalRisers = r1 + r2;
         double midElevM = baseElevM + (r1 * riserHeight);
+        double midElevFt = baseElevFt + ((midElevM - baseElevM) * VerticalImportReferenceFrame.MetersToFeet);
 
         double t1Center = 0.5d * (-hv + tLo);
         double t2Center = 0.5d * (tHi + hv);
@@ -672,8 +697,8 @@ public static class VerticalImportPlanner
         Vec2D start2Enu = obb.PointAt(sLanding, t2Center);
         Vec2D end2Enu = obb.PointAt(-hu, t2Center);
 
-        StairRunPlan run1 = BuildStraightRunWithFixedRisers(0, start1Enu, end1Enu, w1, baseElevM, midElevM, baseElevM, r1, projector, options);
-        StairRunPlan run2 = BuildStraightRunWithFixedRisers(1, start2Enu, end2Enu, w2, midElevM, topElevM, baseElevM, r2, projector, options);
+        StairRunPlan run1 = BuildStraightRunWithFixedRisers(0, start1Enu, end1Enu, w1, baseElevM, midElevM, baseElevM, baseElevFt, r1, projector, options);
+        StairRunPlan run2 = BuildStraightRunWithFixedRisers(1, start2Enu, end2Enu, w2, midElevM, topElevM, baseElevM, baseElevFt, r2, projector, options);
 
         // Mid-landing across s in [s_landing_start, +hu], t in [-hv, +hv].
         VerticalImportPoint2D[] landingCorners =
@@ -696,7 +721,7 @@ public static class VerticalImportPlanner
         landing = new StairLandingPlan(
             0,
             midElevM,
-            projector.ToLocalElevationFeet(midElevM),
+            midElevFt,
             midElevM - baseElevM,
             landingRing,
             isUpperBridge: false);
@@ -718,6 +743,7 @@ public static class VerticalImportPlanner
         double bridgeLenM,
         double topElevM,
         double stairBaseElevM,
+        double stairBaseElevFt,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options)
     {
@@ -738,10 +764,11 @@ public static class VerticalImportPlanner
             return null;
         }
 
+        double topElevFt = stairBaseElevFt + ((topElevM - stairBaseElevM) * VerticalImportReferenceFrame.MetersToFeet);
         return new StairLandingPlan(
             0,
             topElevM,
-            projector.ToLocalElevationFeet(topElevM),
+            topElevFt,
             topElevM - stairBaseElevM,
             ring,
             isUpperBridge: true);
@@ -770,28 +797,69 @@ public static class VerticalImportPlanner
         string gisKind = isMovingWalkway ? "moving_walkway" : "escalator";
         string gisCategory = isMovingWalkway ? VerticalCirculation.MovingWalkwayCategory : VerticalCirculation.EscalatorCategory;
 
-        matchByKanizuId.TryGetValue(flight.LowerLevelId, out VerticalImportLevelMatch? baseMatch);
-        VerticalImportLevelMatch? topMatch = null;
+        matchByKanizuId.TryGetValue(flight.LowerLevelId, out VerticalImportLevelMatch? lowerMatch);
+        VerticalImportLevelMatch? upperMatch = null;
         if (!string.IsNullOrWhiteSpace(flight.UpperLevelId))
         {
-            matchByKanizuId.TryGetValue(flight.UpperLevelId!, out topMatch);
+            matchByKanizuId.TryGetValue(flight.UpperLevelId!, out upperMatch);
         }
 
-        double sourceRiseM = Math.Max(0.0d, flight.Z1Meters - flight.Z0Meters);
-        double baseElevM = baseMatch != null && baseMatch.IsMatched
-            ? baseMatch.TargetLevel!.ElevationMeters
-            : flight.Z0Meters;
-        double topElevM = topMatch != null && topMatch.IsMatched
-            ? topMatch.TargetLevel!.ElevationMeters
-            : (isMovingWalkway ? baseElevM : baseElevM + sourceRiseM);
+        // For an unpaired top-down stub escalator, lower_level_id holds the top-floor host level at z1_m.
+        bool isTopDownStub = !isMovingWalkway && flight.TopDownStub;
+        VerticalImportLevelMatch? baseMatch = isTopDownStub ? null : lowerMatch;
+        VerticalImportLevelMatch? topMatch = isTopDownStub ? lowerMatch : upperMatch;
 
-        double riseM = isMovingWalkway ? Math.Max(0.0d, topElevM - baseElevM) : Math.Max(0.0d, topElevM - baseElevM);
+        double sourceRiseM = Math.Max(0.0d, flight.Z1Meters - flight.Z0Meters);
+        double baseElevM;
+        double topElevM;
+        double baseElevFt;
+        double topElevFt;
+
+        if (isTopDownStub)
+        {
+            if (topMatch != null && topMatch.IsMatched)
+            {
+                topElevM = topMatch.TargetLevel!.ElevationMeters;
+                topElevFt = topMatch.TargetLevel!.ElevationFeet;
+                baseElevM = topElevM - sourceRiseM;
+                baseElevFt = topElevFt - (sourceRiseM * VerticalImportReferenceFrame.MetersToFeet);
+            }
+            else
+            {
+                topElevM = flight.Z1Meters;
+                baseElevM = topElevM - sourceRiseM;
+                topElevFt = projector.ToLocalElevationFeet(topElevM);
+                baseElevFt = topElevFt - (sourceRiseM * VerticalImportReferenceFrame.MetersToFeet);
+            }
+        }
+        else if (baseMatch != null && baseMatch.IsMatched &&
+                 topMatch != null && topMatch.IsMatched)
+        {
+            baseElevM = baseMatch.TargetLevel!.ElevationMeters;
+            baseElevFt = baseMatch.TargetLevel!.ElevationFeet;
+            topElevM = topMatch.TargetLevel!.ElevationMeters;
+            topElevFt = topMatch.TargetLevel!.ElevationFeet;
+        }
+        else if (baseMatch != null && baseMatch.IsMatched)
+        {
+            baseElevM = baseMatch.TargetLevel!.ElevationMeters;
+            baseElevFt = baseMatch.TargetLevel!.ElevationFeet;
+            double deltaM = isMovingWalkway ? 0.0d : sourceRiseM;
+            topElevM = baseElevM + deltaM;
+            topElevFt = baseElevFt + (deltaM * VerticalImportReferenceFrame.MetersToFeet);
+        }
+        else
+        {
+            baseElevM = flight.Z0Meters;
+            topElevM = isMovingWalkway ? baseElevM : flight.Z1Meters;
+            baseElevFt = projector.ToLocalElevationFeet(baseElevM);
+            topElevFt = baseElevFt + ((topElevM - baseElevM) * VerticalImportReferenceFrame.MetersToFeet);
+        }
+
+        double riseM = Math.Max(0.0d, topElevM - baseElevM);
         double heightM = isMovingWalkway
             ? DefaultMovingWalkwayHeightMeters
             : (riseM > 0.1d ? riseM : DefaultEscalatorFallbackRiseMeters);
-
-        double baseElevFt = baseMatch?.TargetLevel?.ElevationFeet ?? projector.ToLocalElevationFeet(baseElevM);
-        double topElevFt = topMatch?.TargetLevel?.ElevationFeet ?? projector.ToLocalElevationFeet(topElevM);
 
         double widthM = Math.Max(0.1d, flight.Obb.TotalWidthMeters);
         double lengthM = Math.Max(0.1d, flight.Obb.TotalLengthMeters);
@@ -836,7 +904,7 @@ public static class VerticalImportPlanner
 
         string hash = ComputeHash(
             gisCategory, flight.Id, familyName, placementOrigin.EastingMeters, placementOrigin.NorthingMeters,
-            familyRotationRad, widthM, lengthM, riseM, baseElevM, direction);
+            familyRotationRad, widthM, lengthM, riseM, baseElevM, direction, isTopDownStub);
 
         VerticalImportMetadata metadata = BuildMetadata(
             flight.Id,
@@ -857,6 +925,30 @@ public static class VerticalImportPlanner
         if (!enabled)
         {
             action = VerticalImportElementAction.SkipDisabled;
+        }
+        else if (isTopDownStub)
+        {
+            if (topMatch is null || !topMatch.IsMatched)
+            {
+                action = VerticalImportElementAction.SkipUnmatchedLevel;
+                AddWarn(
+                    "VI-ESC-002",
+                    "verticalImport.warn.escalatorBaseLevelUnmatched",
+                    VerticalImportWarningSeverity.Warning,
+                    $"Escalator '{flight.Id}' skipped because top host level '{flight.LowerLevelId}' is unmatched.");
+            }
+            else
+            {
+                AddWarn(
+                    "VI-ESC-003",
+                    "verticalImport.warn.escalatorUpperLevelUnmatched",
+                    VerticalImportWarningSeverity.Warning,
+                    string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Escalator '{0}' is a top-down stub anchored at top level '{1}'; using source rise {2:0.00} m.",
+                        flight.Id, topMatch.TargetLevel!.Name, riseM));
+                (action, existingUid) = ResolveIdempotentAction(flight.Id, hash, existingById, options);
+            }
         }
         else if (baseMatch is null || !baseMatch.IsMatched)
         {
@@ -908,7 +1000,8 @@ public static class VerticalImportPlanner
             action,
             existingUid,
             Array.AsReadOnly(warningKeys.ToArray()),
-            Array.AsReadOnly(warnings.ToArray()));
+            Array.AsReadOnly(warnings.ToArray()),
+            topDownStub: isTopDownStub);
     }
 
     private static ElevatorShaftPlan PlanElevator(
@@ -1013,10 +1106,32 @@ public static class VerticalImportPlanner
         VerticalImportLevelMatch? baseMatch = matchedStops.Count > 0 ? matchedStops[0].LevelMatch : null;
         VerticalImportLevelMatch? topMatch = matchedStops.Count > 0 ? matchedStops[matchedStops.Count - 1].LevelMatch : null;
 
-        double baseElevM = baseMatch?.TargetLevel?.ElevationMeters ?? shaft.MinZMeters;
-        double topElevM = topMatch?.TargetLevel?.ElevationMeters ?? shaft.MaxZMeters;
-        double baseElevFt = baseMatch?.TargetLevel?.ElevationFeet ?? projector.ToLocalElevationFeet(baseElevM);
-        double topElevFt = topMatch?.TargetLevel?.ElevationFeet ?? projector.ToLocalElevationFeet(topElevM);
+        double baseElevM;
+        double topElevM;
+        double baseElevFt;
+        double topElevFt;
+        if (baseMatch != null && baseMatch.IsMatched && topMatch != null && topMatch.IsMatched)
+        {
+            baseElevM = baseMatch.TargetLevel!.ElevationMeters;
+            baseElevFt = baseMatch.TargetLevel!.ElevationFeet;
+            topElevM = topMatch.TargetLevel!.ElevationMeters;
+            topElevFt = topMatch.TargetLevel!.ElevationFeet;
+        }
+        else if (baseMatch != null && baseMatch.IsMatched)
+        {
+            baseElevM = baseMatch.TargetLevel!.ElevationMeters;
+            baseElevFt = baseMatch.TargetLevel!.ElevationFeet;
+            double spanM = Math.Max(0.0d, shaft.MaxZMeters - shaft.MinZMeters);
+            topElevM = baseElevM + spanM;
+            topElevFt = baseElevFt + (spanM * VerticalImportReferenceFrame.MetersToFeet);
+        }
+        else
+        {
+            baseElevM = shaft.MinZMeters;
+            topElevM = shaft.MaxZMeters;
+            baseElevFt = projector.ToLocalElevationFeet(baseElevM);
+            topElevFt = baseElevFt + ((topElevM - baseElevM) * VerticalImportReferenceFrame.MetersToFeet);
+        }
         // Include full car headroom above the highest stop so FloorPlanExport's ElevatorCar.StopsAt(topElevM)
         // (which checks Top - MinimumCarHeightMeters >= levelElevation) round-trips cleanly.
         double heightM = Math.Max(DefaultElevatorMinHeightMeters, Math.Max(0.0d, topElevM - baseElevM) + DefaultElevatorMinHeightMeters);
@@ -1237,13 +1352,14 @@ public static class VerticalImportPlanner
         double runBaseElevM,
         double runTopElevM,
         double stairBaseElevM,
+        double stairBaseElevFt,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options)
     {
         double rise = Math.Max(0.0d, runTopElevM - runBaseElevM);
         double runLen = (endEnu - startEnu).Length;
         int risers = SolveRunRiserCount(rise, runLen, options);
-        return BuildStraightRunWithFixedRisers(runIndex, startEnu, endEnu, widthMeters, runBaseElevM, runTopElevM, stairBaseElevM, risers, projector, options);
+        return BuildStraightRunWithFixedRisers(runIndex, startEnu, endEnu, widthMeters, runBaseElevM, runTopElevM, stairBaseElevM, stairBaseElevFt, risers, projector, options);
     }
 
     private static StairRunPlan BuildStraightRunWithFixedRisers(
@@ -1254,6 +1370,7 @@ public static class VerticalImportPlanner
         double runBaseElevM,
         double runTopElevM,
         double stairBaseElevM,
+        double stairBaseElevFt,
         int desiredRisers,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options)
@@ -1277,6 +1394,8 @@ public static class VerticalImportPlanner
             rawTreadDepthM >= options.MinTreadDepthMeters - 1e-4;
 
         Vec2D dirLocal = new Vec2D(end.XFeet - start.XFeet, end.YFeet - start.YFeet).Normalized();
+        double runBaseElevFt = stairBaseElevFt + ((runBaseElevM - stairBaseElevM) * VerticalImportReferenceFrame.MetersToFeet);
+        double runTopElevFt = stairBaseElevFt + ((runTopElevM - stairBaseElevM) * VerticalImportReferenceFrame.MetersToFeet);
 
         return new StairRunPlan(
             runIndex,
@@ -1286,8 +1405,8 @@ public static class VerticalImportPlanner
             widthMeters,
             runBaseElevM,
             runTopElevM,
-            projector.ToLocalElevationFeet(runBaseElevM),
-            projector.ToLocalElevationFeet(runTopElevM),
+            runBaseElevFt,
+            runTopElevFt,
             runBaseElevM - stairBaseElevM,
             runTopElevM - stairBaseElevM,
             risers,

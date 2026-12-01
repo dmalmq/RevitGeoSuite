@@ -113,7 +113,7 @@ public sealed class VerticalImportPlannerTests
             sourceUnitIds: new[] { "st_l" },
             sourceRevitKeys: Array.Empty<string>(),
             orientationSource: "jigsaw",
-            complex: false);
+            complex: true);
 
         VerticalImportPlan plan = VerticalImportPlanner.Plan(MakeDoc(flights: new[] { lStair }), StandardTargetLevels());
 
@@ -166,7 +166,7 @@ public sealed class VerticalImportPlannerTests
             sourceUnitIds: new[] { "st_u_lo", "st_u_hi" },
             sourceRevitKeys: Array.Empty<string>(),
             orientationSource: "breakline",
-            complex: false);
+            complex: true);
 
         VerticalImportPlan plan = VerticalImportPlanner.Plan(MakeDoc(flights: new[] { uStair }), StandardTargetLevels());
 
@@ -467,6 +467,146 @@ public sealed class VerticalImportPlannerTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void NonZeroAnchorElevation_KeepsDerivedFeetConsistentWithMatchedTargetLevels()
+    {
+        VerticalImportReferenceFrame frame = new()
+        {
+            ProjectEpsg = 0,
+            AnchorElevationMeters = 10.0,
+            AnchorZFeet = 0.0,
+        };
+
+        VerticalCirculationLSpec lSpec = new(
+            cornerCenter: new Vec2D(10.0, 10.0),
+            cornerCenterWgs84: null,
+            u1: new Vec2D(1.0, 0.0),
+            len1Meters: 3.4,
+            w1Meters: 1.6,
+            u2: new Vec2D(0.0, 1.0),
+            len2Meters: 3.4,
+            w2Meters: 1.8);
+
+        VerticalCirculationFlight lStair = new(
+            "flight:stairs:b1f:st_l:to:1f", "main", "Corner Stair",
+            VerticalFlightRecipe.Stairs, VerticalFlightShape.LShaped,
+            "b1f", "1f", -4.0, 0.0,
+            new VerticalCirculationObb(new Vec2D(10.0, 10.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 4.0, 4.0),
+            lSpec, null, Array.Empty<Vec2D>(), Array.Empty<Vec2D>(),
+            VerticalTravelDirection.Bidirectional, 0.0, false, new[] { "st_l" }, Array.Empty<string>(), "jigsaw", true);
+
+        VerticalCirculationFlight topStub = new(
+            "flight:stairs:1f:stub", "main", "Stub Stair",
+            VerticalFlightRecipe.Stairs, VerticalFlightShape.Straight,
+            "1f", null, -3.5, 0.0,
+            new VerticalCirculationObb(new Vec2D(20.0, 0.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 2.5, 1.0),
+            null, null, Rect(17.5, -1.0, 22.5, 1.0), Array.Empty<Vec2D>(),
+            VerticalTravelDirection.Bidirectional, 0.0, topDownStub: true, new[] { "st_stub" }, Array.Empty<string>(), "geometry", false);
+
+        VerticalCirculationFlight escUnmatchedUpper = new(
+            "flight:escalator:1f:esc_unmatched", "main", "ESC Unmatched Upper",
+            VerticalFlightRecipe.Escalator, VerticalFlightShape.Straight,
+            "1f", "missing_3f", 0.0, 4.2,
+            new VerticalCirculationObb(new Vec2D(30.0, 0.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 4.5, 0.6),
+            null, null, Rect(25.5, -0.6, 34.5, 0.6), Array.Empty<Vec2D>(),
+            VerticalTravelDirection.Up, 0.0, false, new[] { "esc_u" }, Array.Empty<string>(), "network", false);
+
+        VerticalCirculationShaft evSingleStop = new(
+            "shaft:elevator:1f:ev_single", "main", "EV Single",
+            new[] { "1f", "missing_3f" }, 0.0, 4.0,
+            new VerticalCirculationObb(new Vec2D(40.0, 0.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 1.0, 1.0),
+            Rect(39.0, -1.0, 41.0, 1.0), Array.Empty<Vec2D>(),
+            new Vec2D(-1.0, 0.0), Array.Empty<VerticalCirculationStopDoor>(),
+            new[] { "ev_s" }, Array.Empty<string>());
+
+        VerticalImportTargetLevel[] targets = StandardTargetLevels();
+        VerticalImportPlan plan = VerticalImportPlanner.Plan(
+            MakeDoc(flights: new[] { lStair, topStub, escUnmatchedUpper }, shafts: new[] { evSingleStop }),
+            targets,
+            referenceFrame: frame);
+
+        double m2ft = VerticalImportReferenceFrame.MetersToFeet;
+
+        // L-shaped stair: TargetLevel B1F = -4 m (-13.123 ft), 1F = 0 m (0 ft) — NOT shifted by -10 m (-32.8 ft).
+        StairPlan plannedL = plan.Stairs[0];
+        Assert.Equal(StairBuildMode.NativeStraightRuns, plannedL.BuildMode);
+        Assert.Equal(-4.0 * m2ft, plannedL.BaseElevationFeet, 5);
+        Assert.Equal(0.0, plannedL.TopElevationFeet, 5);
+        Assert.Equal(-4.0 * m2ft, plannedL.Runs[0].BaseElevationFeet, 5);
+        Assert.Equal(plannedL.Landings[0].ElevationFeet, plannedL.Runs[0].TopElevationFeet, 5);
+        Assert.Equal(plannedL.Landings[0].ElevationFeet, plannedL.Runs[1].BaseElevationFeet, 5);
+        Assert.Equal(0.0, plannedL.Runs[1].TopElevationFeet, 5);
+        Assert.Equal(plannedL.BaseElevationFeet + (plannedL.Landings[0].OffsetFromStairMeters * m2ft), plannedL.Landings[0].ElevationFeet, 5);
+
+        // Top-down stub anchored at 1F (0 ft) extending down by 3.5 m.
+        StairPlan plannedStub = plan.Stairs[1];
+        Assert.Equal(0.0, plannedStub.TopElevationFeet, 5);
+        Assert.Equal(-3.5 * m2ft, plannedStub.BaseElevationFeet, 5);
+        Assert.Equal(3.5 * m2ft, plannedStub.TopElevationFeet - plannedStub.BaseElevationFeet, 5);
+        Assert.Equal(-3.5 * m2ft, plannedStub.Runs[0].BaseElevationFeet, 5);
+        Assert.Equal(0.0, plannedStub.Runs[0].TopElevationFeet, 5);
+
+        // Escalator with unmatched upper level anchored at 1F (0 ft) + 4.2 m rise.
+        EscalatorPlacementPlan plannedEsc = Assert.Single(plan.Escalators);
+        Assert.Equal(0.0, plannedEsc.BaseElevationFeet, 5);
+        Assert.Equal(4.2 * m2ft, plannedEsc.TopElevationFeet, 5);
+
+        // Elevator with 1 matched stop anchored at 1F (0 ft).
+        ElevatorShaftPlan plannedEv = Assert.Single(plan.Elevators);
+        Assert.Equal(0.0, plannedEv.BaseElevationFeet, 5);
+        Assert.Equal(0.0, plannedEv.TopElevationFeet, 5);
+    }
+
+    [Fact]
+    public void TopDownStubEscalator_AnchorsToTopHostLevelAndPlansBelowIt()
+    {
+        VerticalImportReferenceFrame frame = new()
+        {
+            ProjectEpsg = 0,
+            AnchorElevationMeters = 10.0,
+            AnchorZFeet = 0.0,
+        };
+
+        VerticalCirculationFlight stubEsc = new(
+            "flight:escalator:1f:esc_stub", "main", "ESC Top Stub",
+            VerticalFlightRecipe.Escalator, VerticalFlightShape.Straight,
+            lowerLevelId: "1f",
+            upperLevelId: null,
+            z0Meters: -4.0,
+            z1Meters: 0.0,
+            obb: new VerticalCirculationObb(new Vec2D(10.0, 5.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 4.8, 0.6),
+            lSpec: null,
+            uSpec: null,
+            outlineRingXy: Rect(5.2, 4.4, 14.8, 5.6),
+            outlineRingWgs84: Array.Empty<Vec2D>(),
+            direction: VerticalTravelDirection.Down,
+            upperBridgeSMeters: 0.0,
+            topDownStub: true,
+            sourceUnitIds: new[] { "esc_stub_hi" },
+            sourceRevitKeys: Array.Empty<string>(),
+            orientationSource: "geometry",
+            complex: false);
+
+        VerticalImportPlan plan = VerticalImportPlanner.Plan(
+            MakeDoc(flights: new[] { stubEsc }),
+            StandardTargetLevels(),
+            referenceFrame: frame);
+
+        EscalatorPlacementPlan esc = Assert.Single(plan.Escalators);
+        Assert.True(esc.TopDownStub);
+        Assert.Equal(VerticalImportElementAction.Create, esc.Action);
+        Assert.Null(esc.BaseLevelMatch);
+        Assert.NotNull(esc.TopLevelMatch);
+        Assert.Equal("1F", esc.TopLevelMatch!.TargetLevel!.Name);
+        Assert.Equal(0.0, esc.TopElevationMeters, 6);
+        Assert.Equal(-4.0, esc.BaseElevationMeters, 6);
+        Assert.Equal(0.0, esc.TopElevationFeet, 5);
+        Assert.Equal(-4.0 * VerticalImportReferenceFrame.MetersToFeet, esc.BaseElevationFeet, 5);
+        Assert.Equal(4.0, esc.RiseMeters, 6);
+        Assert.Equal(4000.0, esc.DimensionParametersMm["Rise"], 1);
+        Assert.Equal("down", esc.Direction);
     }
 
     private static VerticalCirculationDocument MakeDoc(

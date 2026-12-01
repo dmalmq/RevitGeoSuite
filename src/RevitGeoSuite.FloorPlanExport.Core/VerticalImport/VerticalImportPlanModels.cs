@@ -474,7 +474,8 @@ public sealed class EscalatorPlacementPlan
         VerticalImportElementAction action,
         string? existingElementUniqueId,
         IReadOnlyList<string> warningKeys,
-        IReadOnlyList<string> warnings)
+        IReadOnlyList<string> warnings,
+        bool topDownStub = false)
     {
         Id = id ?? throw new ArgumentNullException(nameof(id));
         Name = name ?? string.Empty;
@@ -503,6 +504,7 @@ public sealed class EscalatorPlacementPlan
         ExistingElementUniqueId = existingElementUniqueId;
         WarningKeys = warningKeys ?? Array.Empty<string>();
         Warnings = warnings ?? Array.Empty<string>();
+        TopDownStub = topDownStub;
     }
 
     public string Id { get; }
@@ -510,6 +512,8 @@ public sealed class EscalatorPlacementPlan
     public string Name { get; }
 
     public bool IsMovingWalkway { get; }
+
+    public bool TopDownStub { get; }
 
     public string FamilyName { get; }
 
