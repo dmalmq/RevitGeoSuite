@@ -108,7 +108,9 @@ export interface CrsOptionGroup {
 }
 
 export interface DialogOpenFileRequest {
+  filter?: string
   initialPath?: string
+  multiSelect?: boolean
   title?: string
 }
 
@@ -1410,6 +1412,161 @@ export interface UnitFloorsUnit {
   status: string
 }
 
+export interface VerticalImportApplyResponse {
+  created: number
+  elevatorsCreated: number
+  escalatorsCreated: number
+  failed: number
+  linkFilePath?: string
+  movingWalkwaysCreated: number
+  results: VerticalImportApplyResultItem[]
+  skipped: number
+  stairsCreated: number
+  updated: number
+  voidsCreated: number
+  warnings: VerticalImportWarningItem[]
+}
+
+export interface VerticalImportApplyResultItem {
+  action: string
+  buildMode: string
+  elementId?: number
+  id: string
+  kind: string
+  message: string
+  status: string
+  uniqueId: string
+}
+
+export interface VerticalImportInspectRequest {
+  path: string
+}
+
+export interface VerticalImportInspectResponse {
+  circulationFamilies: VerticalImportTypeOption[]
+  defaultStairTypeId?: number
+  elevatorCount: number
+  escalatorCount: number
+  existingLinkFilePath?: string
+  flightCount: number
+  hasExistingLinkFile: boolean
+  levels: VerticalImportLevelMappingItem[]
+  modelLevels: GisLevelOption[]
+  movingWalkwayCount: number
+  originLat: number
+  originLon: number
+  originTpMeters: number
+  schemaVersion: number
+  stairCount: number
+  stairTypes: VerticalImportTypeOption[]
+  stationName: string
+  voidCount: number
+  warnings: VerticalImportWarningItem[]
+}
+
+export interface VerticalImportLevelMappingItem {
+  buildingKey: string
+  elevationDeltaMeters: number
+  kanizuElevationMeters: number
+  kanizuLevelId: string
+  kanizuLevelName: string
+  matchedElevationMeters?: number
+  matchedLevelId?: number
+  matchedLevelName: string
+  matchKind: string
+  ordinal: number
+}
+
+export interface VerticalImportLevelOverride {
+  kanizuLevelId: string
+  revitLevelId: number
+}
+
+export interface VerticalImportPlanRequest {
+  elevatorFamilyName: string
+  escalatorFamilyName: string
+  includeElevators: boolean
+  includeEscalators: boolean
+  includeMovingWalkways: boolean
+  includeStairs: boolean
+  includeVoidCutouts: boolean
+  levelOverrides: VerticalImportLevelOverride[]
+  maxRiserHeightMeters?: number
+  minTreadDepthMeters?: number
+  movingWalkwayFamilyName: string
+  path: string
+  stairTypeId?: number
+  updateExistingOnChange: boolean
+}
+
+export interface VerticalImportPreviewItem {
+  action: string
+  baseLevelName: string
+  buildMode: string
+  desiredRisers: number
+  direction: string
+  familyOrTypeName: string
+  gisId: string
+  id: string
+  kind: string
+  landingCount: number
+  lengthMeters: number
+  name: string
+  riseMeters: number
+  runCount: number
+  shape: string
+  topLevelName: string
+  warningKeys: string[]
+  warnings: string[]
+  widthMeters: number
+}
+
+export interface VerticalImportPreviewResponse {
+  createCount: number
+  elevatorCount: number
+  escalatorCount: number
+  fallbackStairCount: number
+  items: VerticalImportPreviewItem[]
+  levelMappings: VerticalImportLevelMappingItem[]
+  movingWalkwayCount: number
+  nativeStairCount: number
+  skipCount: number
+  stationName: string
+  totalItems: number
+  unmatchedLevelCount: number
+  updateCount: number
+  voidCount: number
+  voids: VerticalImportVoidPreviewItem[]
+  warnings: VerticalImportWarningItem[]
+}
+
+export interface VerticalImportTypeOption {
+  familyName: string
+  id: number
+  isStarterKit: boolean
+  name: string
+}
+
+export interface VerticalImportVoidPreviewItem {
+  action: string
+  areaSquareMeters: number
+  id: string
+  levelName: string
+  reason: string
+  sourceFlightId?: string
+  sourceShaftId?: string
+  warningKeys: string[]
+  warnings: string[]
+}
+
+export interface VerticalImportWarningItem {
+  code: string
+  itemId: string
+  localizationKey: string
+  message: string
+  severity: string
+}
+
 export interface RpcMethods {
   'cesium.export.getState': { request: CesiumExportStateRequest; response: CesiumExportStateResponse }
   'cesium.export.run': { request: CesiumExportRunRequest; response: JobStarted }
@@ -1488,6 +1645,9 @@ export interface RpcMethods {
   'unitFloors.create': { request: UnitFloorsRequest; response: UnitFloorsResponse }
   'unitFloors.inspect': { request: UnitFloorsInspectRequest; response: UnitFloorsInspectResponse }
   'unitFloors.preview': { request: UnitFloorsRequest; response: UnitFloorsResponse }
+  'verticalImport.apply': { request: VerticalImportPlanRequest; response: VerticalImportApplyResponse }
+  'verticalImport.inspect': { request: VerticalImportInspectRequest; response: VerticalImportInspectResponse }
+  'verticalImport.preview': { request: VerticalImportPlanRequest; response: VerticalImportPreviewResponse }
   'window.navigate': { request: NavigateRequest; response: void }
 }
 

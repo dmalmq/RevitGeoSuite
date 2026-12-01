@@ -751,7 +751,96 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     'tiles3d.export.prepare': { crs: 'JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)', elementCount: 4_812, triangleCount: 1_284_330, geoidOffsetMeters: 36.71, warnings: ['3 elements have no geometry in the 3D view and are skipped.'] },
     'citygml.export.prepare': { crs: 'JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)', featureCount: 1_206, warnings: [] },
     'dialog.openFolder': { path: 'C:\\Data\\PLATEAU\\13100_tokyo23-ku_2023' },
-    'dialog.openFile': { paths: ['C:\\Data\\GIS\\concourse_units.gpkg'] },
+    'dialog.openFile': (payload: { filter?: string }) =>
+      payload?.filter === 'json'
+        ? { path: 'C:\\Data\\Kanizu\\vertical_circulation.json', paths: ['C:\\Data\\Kanizu\\vertical_circulation.json'] }
+        : { paths: ['C:\\Data\\GIS\\concourse_units.gpkg'] },
+    'verticalImport.inspect': () => ({
+      stationName: 'Demo Station',
+      schemaVersion: 1,
+      originLon: 139.7671,
+      originLat: 35.6812,
+      originTpMeters: 3.5,
+      levels: [
+        { kanizuLevelId: 'b1f', kanizuLevelName: 'B1F', buildingKey: 'main', ordinal: -1, kanizuElevationMeters: -5.0, matchedLevelId: 30, matchedLevelName: 'B1', matchedElevationMeters: -5.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 },
+        { kanizuLevelId: '1f', kanizuLevelName: '1F', buildingKey: 'main', ordinal: 0, kanizuElevationMeters: 0.0, matchedLevelId: 31, matchedLevelName: '1F', matchedElevationMeters: 0.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 },
+        { kanizuLevelId: '2f', kanizuLevelName: '2F', buildingKey: 'main', ordinal: 1, kanizuElevationMeters: 6.0, matchedLevelId: 32, matchedLevelName: '2F', matchedElevationMeters: 6.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 }
+      ],
+      modelLevels: gisOptions.levels,
+      stairTypes: [
+        { id: 801, name: 'KNZ_Stair_Monolithic', familyName: 'Cast-In-Place Stair', isStarterKit: true },
+        { id: 802, name: 'Monolithic Stair', familyName: 'Cast-In-Place Stair', isStarterKit: false }
+      ],
+      circulationFamilies: [
+        { id: 811, name: 'KNZ_CIRC_Escalator', familyName: 'KNZ_CIRC_Escalator', isStarterKit: true },
+        { id: 812, name: 'KNZ_CIRC_MovingWalkway', familyName: 'KNZ_CIRC_MovingWalkway', isStarterKit: true },
+        { id: 813, name: 'KNZ_CIRC_Elevator', familyName: 'KNZ_CIRC_Elevator', isStarterKit: true }
+      ],
+      defaultStairTypeId: 801,
+      flightCount: 4,
+      stairCount: 2,
+      escalatorCount: 1,
+      movingWalkwayCount: 1,
+      elevatorCount: 1,
+      voidCount: 2,
+      hasExistingLinkFile: false,
+      existingLinkFilePath: undefined,
+      warnings: []
+    }),
+    'verticalImport.preview': () => ({
+      stationName: 'Demo Station',
+      totalItems: 5,
+      createCount: 7,
+      updateCount: 0,
+      skipCount: 0,
+      nativeStairCount: 1,
+      fallbackStairCount: 1,
+      escalatorCount: 1,
+      movingWalkwayCount: 1,
+      elevatorCount: 1,
+      voidCount: 2,
+      unmatchedLevelCount: 0,
+      levelMappings: [
+        { kanizuLevelId: 'b1f', kanizuLevelName: 'B1F', buildingKey: 'main', ordinal: -1, kanizuElevationMeters: -5.0, matchedLevelId: 30, matchedLevelName: 'B1', matchedElevationMeters: -5.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 },
+        { kanizuLevelId: '1f', kanizuLevelName: '1F', buildingKey: 'main', ordinal: 0, kanizuElevationMeters: 0.0, matchedLevelId: 31, matchedLevelName: '1F', matchedElevationMeters: 0.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 }
+      ],
+      items: [
+        { id: 'flight:stairs:b1f:st1:to:1f', name: 'Central Stair', kind: 'stairs', shape: 'straight', buildMode: 'NativeStraightRuns', action: 'Create', baseLevelName: 'B1', topLevelName: '1F', riseMeters: 5.0, widthMeters: 2.4, lengthMeters: 8.5, runCount: 1, landingCount: 0, desiredRisers: 28, direction: '', familyOrTypeName: 'KNZ_Stair_Monolithic', gisId: 'st-001', warningKeys: [], warnings: [] },
+        { id: 'flight:stairs:1f:st2:to:2f', name: 'North Stair', kind: 'stairs', shape: 'u_turn', buildMode: 'FallbackSteppedDirectShape', action: 'Create', baseLevelName: '1F', topLevelName: '2F', riseMeters: 6.0, widthMeters: 3.2, lengthMeters: 5.2, runCount: 2, landingCount: 1, desiredRisers: 34, direction: '', familyOrTypeName: 'KNZ_Stair_Monolithic', gisId: 'st-002', warningKeys: ['verticalImport.warn.stairTightGeometryFallback'], warnings: ['Tight geometry fallback'] },
+        { id: 'flight:escalator:b1f:esc1:to:1f', name: 'Up Escalator', kind: 'escalator', shape: 'straight', buildMode: 'FamilyInstance', action: 'Create', baseLevelName: 'B1', topLevelName: '1F', riseMeters: 5.0, widthMeters: 1.2, lengthMeters: 9.8, runCount: 1, landingCount: 0, desiredRisers: 0, direction: 'up', familyOrTypeName: 'KNZ_CIRC_Escalator', gisId: 'esc-001', warningKeys: [], warnings: [] },
+        { id: 'flight:movingwalkway:1f:mw1', name: 'Concourse Walkway', kind: 'movingwalkway', shape: 'straight', buildMode: 'FamilyInstance', action: 'Create', baseLevelName: '1F', topLevelName: '1F', riseMeters: 0.0, widthMeters: 1.4, lengthMeters: 22.0, runCount: 1, landingCount: 0, desiredRisers: 0, direction: 'both', familyOrTypeName: 'KNZ_CIRC_MovingWalkway', gisId: 'mw-001', warningKeys: [], warnings: [] },
+        { id: 'shaft:ev1', name: 'Central Elevator', kind: 'elevator', shape: 'shaft', buildMode: 'FamilyInstance', action: 'Create', baseLevelName: 'B1', topLevelName: '2F', riseMeters: 11.0, widthMeters: 2.2, lengthMeters: 2.2, runCount: 0, landingCount: 0, desiredRisers: 0, direction: '', familyOrTypeName: 'KNZ_CIRC_Elevator', gisId: 'ev-001', warningKeys: [], warnings: [] }
+      ],
+      voids: [
+        { id: 'void:1f:st1', reason: 'flight_upper', levelName: '1F', areaSquareMeters: 20.4, action: 'Create', sourceFlightId: 'flight:stairs:b1f:st1:to:1f', sourceShaftId: undefined, warningKeys: [], warnings: [] },
+        { id: 'void:1f:ev1', reason: 'elevator_shaft', levelName: '1F', areaSquareMeters: 4.84, action: 'Create', sourceFlightId: undefined, sourceShaftId: 'shaft:ev1', warningKeys: [], warnings: [] }
+      ],
+      warnings: [
+        { code: 'VI-ST-005', localizationKey: 'verticalImport.warn.stairTightGeometryFallback', itemId: 'flight:stairs:1f:st2:to:2f', severity: 'Warning', message: 'Tight stair geometry fell back to stepped DirectShape.' }
+      ]
+    }),
+    'verticalImport.apply': () => ({
+      created: 7,
+      updated: 0,
+      skipped: 0,
+      failed: 0,
+      stairsCreated: 2,
+      escalatorsCreated: 1,
+      movingWalkwaysCreated: 1,
+      elevatorsCreated: 1,
+      voidsCreated: 2,
+      linkFilePath: 'C:\\Data\\Kanizu\\vertical_circulation.vertical-import.json',
+      results: [
+        { id: 'flight:stairs:b1f:st1:to:1f', kind: 'stairs', action: 'Create', status: 'Created', elementId: 9001, uniqueId: 'u-st-1', buildMode: 'NativeStraightRuns', message: '' },
+        { id: 'flight:stairs:1f:st2:to:2f', kind: 'stairs', action: 'Create', status: 'Created', elementId: 9002, uniqueId: 'u-st-2', buildMode: 'FallbackSteppedDirectShape', message: '' },
+        { id: 'flight:escalator:b1f:esc1:to:1f', kind: 'escalator', action: 'Create', status: 'Created', elementId: 9003, uniqueId: 'u-esc-1', buildMode: 'FamilyInstance', message: '' },
+        { id: 'flight:movingwalkway:1f:mw1', kind: 'movingwalkway', action: 'Create', status: 'Created', elementId: 9004, uniqueId: 'u-mw-1', buildMode: 'FamilyInstance', message: '' },
+        { id: 'shaft:ev1', kind: 'elevator', action: 'Create', status: 'Created', elementId: 9005, uniqueId: 'u-ev-1', buildMode: 'FamilyInstance', message: '' },
+        { id: 'void:1f:st1', kind: 'void', action: 'Create', status: 'Created', elementId: 9006, uniqueId: 'u-void-1', buildMode: 'Opening', message: '' },
+        { id: 'void:1f:ev1', kind: 'void', action: 'Create', status: 'Created', elementId: 9007, uniqueId: 'u-void-2', buildMode: 'Opening', message: '' }
+      ],
+      warnings: []
+    }),
     'window.minimize': {},
     'window.maximize': {},
     'window.resize': {},

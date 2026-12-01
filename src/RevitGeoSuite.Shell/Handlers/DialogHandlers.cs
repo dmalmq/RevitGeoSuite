@@ -262,7 +262,9 @@ public sealed class DialogOpenFileHandler : IRpcHandler
             JObject? request = payload as JObject;
             string title = request?.Value<string>("title")?.Trim() ?? "Select GIS File";
             string? initialPath = request?.Value<string>("initialPath");
-            string[] paths = ExplorerFileDialog.Show(title, initialPath);
+            string? filter = request?.Value<string>("filter")?.Trim();
+            bool multiSelect = request?.Value<bool?>("multiSelect") ?? true;
+            string[] paths = ExplorerFileDialog.Show(title, initialPath, filter, multiSelect);
 
             if (paths.Length > 0)
             {
@@ -280,28 +282,37 @@ public sealed class DialogOpenFileHandler : IRpcHandler
     private static class ExplorerFileDialog
     {
         private const int ErrorCancelled = unchecked((int)0x800704C7);
-        private const int GisFilterCount = 3;
         private static readonly Guid FileOpenDialogClsid = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
 
-        public static string[] Show(string title, string? initialPath)
+        public static string[] Show(string title, string? initialPath, string? filter = null, bool multiSelect = true)
         {
             IFileOpenDialog? dialog = null;
             IShellItem? folder = null;
             IShellItemArray? results = null;
             IntPtr filtersPtr = IntPtr.Zero;
+            int filterCount = 0;
 
             try
             {
                 Type dialogType = Type.GetTypeFromCLSID(FileOpenDialogClsid, throwOnError: true)!;
                 dialog = (IFileOpenDialog)Activator.CreateInstance(dialogType)!;
                 dialog.GetOptions(out FileOpenOptions options);
-                dialog.SetOptions(options
+                FileOpenOptions targetOptions = options
                     | FileOpenOptions.ForceFileSystem
                     | FileOpenOptions.PathMustExist
-                    | FileOpenOptions.FileMustExist
-                    | FileOpenOptions.AllowMultiSelect);
-                dialog.SetTitle(string.IsNullOrWhiteSpace(title) ? "Select GIS File" : title);
-                SetGisFilters(dialog, out filtersPtr);
+                    | FileOpenOptions.FileMustExist;
+                if (multiSelect)
+                {
+                    targetOptions |= FileOpenOptions.AllowMultiSelect;
+                }
+                else
+                {
+                    targetOptions &= ~FileOpenOptions.AllowMultiSelect;
+                }
+
+                dialog.SetOptions(targetOptions);
+                dialog.SetTitle(string.IsNullOrWhiteSpace(title) ? "Select File" : title);
+                SetFilters(dialog, filter, out filtersPtr, out filterCount);
 
                 string? initialFileName = null;
                 if (TryCreateInitialFolder(initialPath, out folder, out initialFileName) && folder is not null)
@@ -324,6 +335,21 @@ public sealed class DialogOpenFileHandler : IRpcHandler
                 if (hr < 0)
                 {
                     Marshal.ThrowExceptionForHR(hr);
+                }
+
+                if (!multiSelect)
+                {
+                    IShellItem? single = null;
+                    try
+                    {
+                        dialog.GetResult(out single);
+                        string? singlePath = single is not null ? GetFileSystemPath(single) : null;
+                        return !string.IsNullOrWhiteSpace(singlePath) ? new[] { singlePath! } : Array.Empty<string>();
+                    }
+                    finally
+                    {
+                        ReleaseComObject(single);
+                    }
                 }
 
                 dialog.GetResults(out results);
@@ -364,7 +390,7 @@ public sealed class DialogOpenFileHandler : IRpcHandler
             {
                 if (filtersPtr != IntPtr.Zero)
                 {
-                    DestroyGisFilters(filtersPtr);
+                    DestroyFilters(filtersPtr, filterCount);
                     Marshal.FreeCoTaskMem(filtersPtr);
                 }
 
@@ -374,20 +400,23 @@ public sealed class DialogOpenFileHandler : IRpcHandler
             }
         }
 
-        private static void SetGisFilters(IFileOpenDialog dialog, out IntPtr filtersPtr)
+        private static void SetFilters(IFileOpenDialog dialog, string? filter, out IntPtr filtersPtr, out int filterCount)
         {
-            FileDialogFilterSpec[] filters =
-            {
-                new FileDialogFilterSpec("GIS files (*.shp;*.gpkg)", "*.shp;*.gpkg"),
-                new FileDialogFilterSpec("Shapefile (*.shp)", "*.shp"),
-                new FileDialogFilterSpec("GeoPackage (*.gpkg)", "*.gpkg"),
-            };
+            bool isJson = string.Equals(filter, "json", StringComparison.OrdinalIgnoreCase);
+            FileDialogFilterSpec[] filters = isJson
+                ? new[]
+                {
+                    new FileDialogFilterSpec("Kanizu vertical circulation (*.json)", "*.json"),
+                    new FileDialogFilterSpec("All files (*.*)", "*.*"),
+                }
+                : new[]
+                {
+                    new FileDialogFilterSpec("GIS files (*.shp;*.gpkg)", "*.shp;*.gpkg"),
+                    new FileDialogFilterSpec("Shapefile (*.shp)", "*.shp"),
+                    new FileDialogFilterSpec("GeoPackage (*.gpkg)", "*.gpkg"),
+                };
 
-            if (filters.Length != GisFilterCount)
-            {
-                throw new InvalidOperationException("GIS file dialog filter count is out of sync.");
-            }
-
+            filterCount = filters.Length;
             int structSize = Marshal.SizeOf(typeof(FileDialogFilterSpec));
             filtersPtr = Marshal.AllocCoTaskMem(structSize * filters.Length);
             for (int i = 0; i < filters.Length; i++)
@@ -397,13 +426,13 @@ public sealed class DialogOpenFileHandler : IRpcHandler
 
             dialog.SetFileTypes((uint)filters.Length, filtersPtr);
             dialog.SetFileTypeIndex(1);
-            dialog.SetDefaultExtension("gpkg");
+            dialog.SetDefaultExtension(isJson ? "json" : "gpkg");
         }
 
-        private static void DestroyGisFilters(IntPtr filtersPtr)
+        private static void DestroyFilters(IntPtr filtersPtr, int filterCount)
         {
             int structSize = Marshal.SizeOf(typeof(FileDialogFilterSpec));
-            for (int i = 0; i < GisFilterCount; i++)
+            for (int i = 0; i < filterCount; i++)
             {
                 Marshal.DestroyStructure(filtersPtr + (i * structSize), typeof(FileDialogFilterSpec));
             }
