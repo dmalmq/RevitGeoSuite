@@ -342,6 +342,7 @@ internal sealed partial class GisStandardRun
             {
                 outputFolder = station,
                 floorPlanProfileName = profile,
+                documentKey = state?["documentKey"]?.GetValue<string>() ?? string.Empty,
                 push = false,
                 scope = "whole",
                 lod = "coarse",

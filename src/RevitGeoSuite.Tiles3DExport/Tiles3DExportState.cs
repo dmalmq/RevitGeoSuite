@@ -35,7 +35,7 @@ public sealed class Tiles3DExportState
 
     public double LastGeoidHeightOffsetMeters { get; set; }
 
-    /// <summary>The height datum chosen on the last package export: "TP" or "unknown".</summary>
+    /// <summary>The survey point answer from the last package export: "TP", "notTp", or "unknown" when never answered.</summary>
     public string LastHeightDatum { get; set; } = "unknown";
 
     public bool LastKeepVersions { get; set; }

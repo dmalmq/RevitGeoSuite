@@ -311,6 +311,8 @@ public sealed class Tiles3DExportCoordinator
             LastExportedLevelCount = 0,
             LastUsedPreciseCrsProjection = package.UsedPreciseCrsProjection,
             LastGeoidHeightOffsetMeters = package.GeoidHeightOffsetMeters,
+            LastHeightDatum = string.IsNullOrWhiteSpace(existingState?.LastHeightDatum) ? "unknown" : existingState!.LastHeightDatum,
+            LastKeepVersions = existingState?.LastKeepVersions ?? false,
             LastMaterialPalette = package.MaterialPalette
         };
     }

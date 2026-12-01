@@ -1,6 +1,6 @@
 <script lang="ts">
   import { datumAnswer, type DatumAnswer } from './heightDatum'
-  import { request } from '$lib/bridge/rpc'
+  import { on, request } from '$lib/bridge/rpc'
   import { startJob } from '$lib/bridge/jobs'
   import type {
     CesiumExportRunResponse,
@@ -116,27 +116,52 @@
   let cesiumProgress = $state<any>(null)
   let cesiumResult = $state<CesiumExportRunResponse | null>(null)
   let cesiumError = $state<string | null>(null)
+  let cesiumDocumentChanged = $state(false)
+  let cesiumStateToken = 0
 
-  async function openCesiumExport() {
-    cesiumOpen = true
-    cesiumError = null
+  $effect(() => {
+    if (!cesiumDocumentChanged || cesiumRunning || !cesiumOpen) return
+    cesiumDocumentChanged = false
     cesiumResult = null
+    void loadCesiumState()
+  })
+
+  async function loadCesiumState() {
+    const token = ++cesiumStateToken
+    // Clear the previous model's state immediately so its survey point answer never stays
+    // selected while getState is in flight or if getState fails.
+    cesiumState = null
+    cesiumHeightDatum = ''
+    cesiumProfile = ''
+    cesiumOutputFolder = ''
+    cesiumError = null
     try {
       const state = await request<CesiumExportStateResponse>('cesium.export.getState', {})
+      if (token !== cesiumStateToken || !cesiumOpen) return
       cesiumState = state
-      if (!cesiumProfile) cesiumProfile = state.floorPlanProfiles[0] ?? ''
-      if (!cesiumOutputFolder) cesiumOutputFolder = state.lastOutputFolder
+      cesiumProfile = state.floorPlanProfiles[0] ?? ''
+      cesiumOutputFolder = state.lastOutputFolder
       cesiumViewerUrl = state.viewerUrl
       cesiumHeightDatum = datumAnswer(state.lastHeightDatum)
       cesiumKeepVersions = state.lastKeepVersions
     } catch (err: any) {
+      if (token !== cesiumStateToken || !cesiumOpen) return
       cesiumError = err?.message ?? 'Failed to load Cesium export state'
     }
   }
 
+  async function openCesiumExport() {
+    cesiumOpen = true
+    cesiumResult = null
+    cesiumDocumentChanged = false
+    await loadCesiumState()
+  }
+
   function closeCesiumExport() {
     if (cesiumRunning) return
+    cesiumStateToken++
     cesiumOpen = false
+    cesiumDocumentChanged = false
   }
 
   async function pickCesiumOutputFolder() {
@@ -171,8 +196,8 @@
       cesiumError = $t('Export.Cesium.ProfileRequired', 'Choose a floor-plan export profile')
       return
     }
-    // Export stays disabled until the question is answered, and the dialog says so under it.
-    if (!cesiumHeightDatum) return
+    // Export stays disabled until the model's state is loaded and the question is answered.
+    if (!cesiumHeightDatum || !cesiumState) return
 
     cesiumRunning = true
     cesiumError = null
@@ -183,6 +208,7 @@
     const job = startJob<CesiumExportRunResponse>('cesium.export.run', {
       outputFolder: cesiumOutputFolder.trim(),
       floorPlanProfileName: cesiumProfile,
+      documentKey: cesiumState.documentKey,
       push: cesiumPush,
       scope: 'whole',
       lod: cesiumLod,
@@ -209,8 +235,8 @@
     codelistOverrides: {} as Record<string, string>
   })
 
-  onMount(async () => {
-    const lastFormat = localStorage.getItem('export.lastFormat')
+  onMount(() => {
+    const lastFormat = typeof localStorage !== 'undefined' ? localStorage?.getItem('export.lastFormat') : null
     // CityGML is hidden in Kanizu Revit v1, so do not restore it from legacy localStorage state.
     if (lastFormat === 'plateau' || lastFormat === 'tiles3d') {
       format = lastFormat
@@ -218,6 +244,20 @@
     if (format === 'tiles3d') {
       void loadTiles3dExportOptions()
     }
+    // The Cesium dialog's survey point answer and document key belong to the active model.
+    return on('document.changed', () => {
+      if (!cesiumOpen) {
+        cesiumState = null
+        cesiumHeightDatum = ''
+        return
+      }
+      if (cesiumRunning) {
+        cesiumDocumentChanged = true
+        return
+      }
+      cesiumResult = null
+      void loadCesiumState()
+    })
   })
 
   function selectFormat(f: ExportFormat) {

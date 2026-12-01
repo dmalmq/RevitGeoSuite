@@ -9,16 +9,40 @@ vi.hoisted(() => {
   })) as unknown as typeof window.matchMedia
 })
 const bridge = vi.hoisted(() => ({
+  documentKey: 'path:model-a',
   lastHeightDatum: 'unknown',
+  getStateHandler: null as null | (() => Promise<any>),
+  listeners: new Map<string, Set<(payload: any) => void>>(),
   jobs: [] as { method: string; payload: any }[]
 }))
 vi.mock('$lib/bridge/rpc', async (importOriginal) => {
   const real = await importOriginal<typeof import('$lib/bridge/rpc')>()
   return {
     ...real,
+    on: vi.fn((event: string, handler: (payload: any) => void) => {
+      let set = bridge.listeners.get(event)
+      if (!set) {
+        set = new Set()
+        bridge.listeners.set(event, set)
+      }
+      set.add(handler)
+      return () => {
+        set!.delete(handler)
+      }
+    }),
     request: vi.fn(async (method: string, payload: any) => {
       if (method === 'cesium.export.getState') {
-        return { firstRun: false, floorPlanProfiles: ['station'], hasToken: false, lastHeightDatum: bridge.lastHeightDatum, lastKeepVersions: true, lastOutputFolder: 'C:\\Exports\\Cesium', viewerUrl: '' }
+        if (bridge.getStateHandler) return bridge.getStateHandler()
+        return {
+          documentKey: bridge.documentKey,
+          firstRun: false,
+          floorPlanProfiles: ['station'],
+          hasToken: false,
+          lastHeightDatum: bridge.lastHeightDatum,
+          lastKeepVersions: true,
+          lastOutputFolder: 'C:\\Exports\\Cesium',
+          viewerUrl: ''
+        }
       }
       if (method === 'cesium.settings.save') return { hasToken: false, viewerUrl: payload?.viewerUrl ?? '' }
       if (method === 'readiness.getStatus') return { exportReadiness: { status: 'ready' }, findings: [] }
@@ -95,7 +119,10 @@ describe('Export to Cesium dialog', () => {
     expect(radios.map((r) => r.checked)).toEqual([false, false])
     expect(exportButton.disabled).toBe(true)
     expect(exportButton.getAttribute('aria-describedby')).toBe('cesium-datum-required')
-    expect(document.getElementById('cesium-datum-required')?.textContent).toBe('Answer this before you export.')
+    const notice = document.getElementById('cesium-datum-required')
+    expect(notice?.textContent).toBe('Answer this before you export.')
+    expect(notice?.className).toContain('text-warning-text')
+    expect(notice?.className).not.toContain('text-warning-foreground')
     radios[1].click()
     flushSync()
     // The page's state is reactive; this plain object is not, so the re-render is checked by the
@@ -123,6 +150,10 @@ describe('Export to Cesium from the export page', () => {
     if (instance) unmount(instance)
     instance = undefined
     document.body.innerHTML = ''
+    bridge.documentKey = 'path:model-a'
+    bridge.lastHeightDatum = 'unknown'
+    bridge.getStateHandler = null
+    bridge.listeners.clear()
     bridge.jobs = []
   })
 
@@ -134,16 +165,24 @@ describe('Export to Cesium from the export page', () => {
     flushSync()
   }
 
-  it('sends notTp after the user picks "No" on a model that never answered', async () => {
+  function emit(event: string, payload: unknown = {}) {
+    bridge.listeners.get(event)?.forEach((handler) => handler(payload))
+  }
+
+  const cesiumRow = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Export to Cesium')) as HTMLButtonElement
+  const closeButton = () => [...document.querySelectorAll('dialog button')].find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement
+  const exportButton = () => [...document.querySelectorAll('dialog button')].find((b) => b.textContent?.trim() === 'Export') as HTMLButtonElement
+  const radios = () => [...document.querySelectorAll<HTMLInputElement>('input[name="cesium-height-datum"]')]
+
+  it('sends notTp and documentKey after the user picks "No" on a model that never answered', async () => {
+    bridge.documentKey = 'path:model-a'
     bridge.lastHeightDatum = 'unknown'
     const target = document.createElement('div')
     document.body.appendChild(target)
     instance = mount(ExportRoute, { target, props: {} })
     await settle()
-    const row = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Export to Cesium')) as HTMLButtonElement
-    row.click()
+    cesiumRow().click()
     await settle()
-    const exportButton = () => [...document.querySelectorAll('dialog button')].find((b) => b.textContent?.trim() === 'Export') as HTMLButtonElement
     expect(exportButton().disabled).toBe(true)
     document.querySelector<HTMLInputElement>('input[name="cesium-height-datum"][value="notTp"]')!.click()
     await settle()
@@ -152,5 +191,70 @@ describe('Export to Cesium from the export page', () => {
     await settle()
     const run = bridge.jobs.find((job) => job.method === 'cesium.export.run')
     expect(run?.payload.heightDatum).toBe('notTp')
+    expect(run?.payload.documentKey).toBe('path:model-a')
+  })
+
+  it('clears the previous answer immediately when reopening the dialog while getState is in flight or fails', async () => {
+    bridge.documentKey = 'path:model-a'
+    bridge.lastHeightDatum = 'TP'
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ExportRoute, { target, props: {} })
+    await settle()
+
+    // First open on Model A: TP is selected and Export is enabled.
+    cesiumRow().click()
+    await settle()
+    expect(radios().find((r) => r.value === 'TP')?.checked).toBe(true)
+    expect(exportButton().disabled).toBe(false)
+
+    // Close and reopen while getState is still pending: previous TP must be cleared right away.
+    closeButton().click()
+    await settle()
+    let rejectState!: (err: Error) => void
+    bridge.getStateHandler = () => new Promise((_, reject) => { rejectState = reject })
+    cesiumRow().click()
+    flushSync()
+    await tick()
+    expect(radios().map((r) => r.checked)).toEqual([false, false])
+    expect(exportButton().disabled).toBe(true)
+
+    // If getState fails, Export must stay disabled with no stale TP selected.
+    rejectState(new Error('Model read failed'))
+    await settle()
+    expect(radios().map((r) => r.checked)).toEqual([false, false])
+    expect(exportButton().disabled).toBe(true)
+  })
+
+  it('resets and reloads Cesium dialog state on document.changed so Model A TP never exports onto Model B', async () => {
+    bridge.documentKey = 'path:model-a'
+    bridge.lastHeightDatum = 'TP'
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ExportRoute, { target, props: {} })
+    await settle()
+
+    cesiumRow().click()
+    await settle()
+    expect(radios().find((r) => r.value === 'TP')?.checked).toBe(true)
+    expect(exportButton().disabled).toBe(false)
+
+    // Switch active model to Model B (unanswered): dialog clears TP and reloads Model B's state.
+    bridge.documentKey = 'path:model-b'
+    bridge.lastHeightDatum = 'unknown'
+    emit('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+    await settle()
+    expect(radios().map((r) => r.checked)).toEqual([false, false])
+    expect(exportButton().disabled).toBe(true)
+
+    // Answering for Model B sends Model B's documentKey.
+    document.querySelector<HTMLInputElement>('input[name="cesium-height-datum"][value="notTp"]')!.click()
+    await settle()
+    expect(exportButton().disabled).toBe(false)
+    exportButton().click()
+    await settle()
+    const run = bridge.jobs.find((job) => job.method === 'cesium.export.run')
+    expect(run?.payload.heightDatum).toBe('notTp')
+    expect(run?.payload.documentKey).toBe('path:model-b')
   })
 })

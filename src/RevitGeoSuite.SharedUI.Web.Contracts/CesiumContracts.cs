@@ -30,6 +30,12 @@ public sealed class CesiumExportStateResponse
 
     /// <summary>Whether the last export of this model wrote a new version into a station folder.</summary>
     public bool LastKeepVersions { get; set; }
+
+    /// <summary>
+    /// The active document's key. The run sends it back and is refused when another model is
+    /// active by then, so one model's survey point answer never exports or persists onto another.
+    /// </summary>
+    public string DocumentKey { get; set; } = string.Empty;
 }
 
 [TsExport]
@@ -38,6 +44,9 @@ public sealed class CesiumExportRunRequest
     public string OutputFolder { get; set; } = string.Empty;
 
     public string FloorPlanProfileName { get; set; } = string.Empty;
+
+    /// <summary>The document key from <c>cesium.export.getState</c>.</summary>
+    public string DocumentKey { get; set; } = string.Empty;
 
     /// <summary>Push the finished package to the configured Cesium viewer.</summary>
     public bool Push { get; set; }

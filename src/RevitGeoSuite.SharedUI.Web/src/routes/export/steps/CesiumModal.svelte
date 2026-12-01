@@ -116,7 +116,7 @@
         </label>
       {/each}
       {#if !cesiumHeightDatum}
-        <p id="cesium-datum-required" class="text-small text-warning-foreground">{$t('Export.Cesium.HeightDatum.Required', 'Answer this before you export.')}</p>
+        <p id="cesium-datum-required" class="text-small text-warning-text">{$t('Export.Cesium.HeightDatum.Required', 'Answer this before you export.')}</p>
       {/if}
     </fieldset>
 
@@ -167,6 +167,6 @@
 
   {#snippet footer()}
     <Button onclick={closeCesiumExport} disabled={cesiumRunning}>{$t('Common.Close', 'Close')}</Button>
-    <Button variant="primary" icon="download" onclick={runCesiumExport} disabled={cesiumRunning || cesiumState?.firstRun || !cesiumHeightDatum} aria-describedby={cesiumHeightDatum ? undefined : 'cesium-datum-required'}>{$t('Export.Cesium.Run', 'Export')}</Button>
+    <Button variant="primary" icon="download" onclick={runCesiumExport} disabled={cesiumRunning || !cesiumState || cesiumState.firstRun || !cesiumHeightDatum} aria-describedby={cesiumHeightDatum ? undefined : 'cesium-datum-required'}>{$t('Export.Cesium.Run', 'Export')}</Button>
   {/snippet}
 </Dialog>
