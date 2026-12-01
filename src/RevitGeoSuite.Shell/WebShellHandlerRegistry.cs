@@ -70,6 +70,9 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new UnitFloorsInspectHandler());
         bridge.RegisterHandler(new UnitFloorsPreviewHandler());
         bridge.RegisterHandler(new UnitFloorsCreateHandler());
+        bridge.RegisterHandler(new VerticalImportInspectHandler());
+        bridge.RegisterHandler(new VerticalImportPreviewHandler());
+        bridge.RegisterHandler(new VerticalImportApplyHandler());
         bridge.RegisterHandler(new PlateauExportContextPrepareHandler(jobs));
         bridge.RegisterHandler(new PlateauExportContextHandler(jobs));
         bridge.RegisterHandler(new Tiles3DExportOptionsHandler());

@@ -108,7 +108,9 @@ export interface CrsOptionGroup {
 }
 
 export interface DialogOpenFileRequest {
+  filter?: string
   initialPath?: string
+  multiSelect?: boolean
   title?: string
 }
 
@@ -1643,6 +1645,9 @@ export interface RpcMethods {
   'unitFloors.create': { request: UnitFloorsRequest; response: UnitFloorsResponse }
   'unitFloors.inspect': { request: UnitFloorsInspectRequest; response: UnitFloorsInspectResponse }
   'unitFloors.preview': { request: UnitFloorsRequest; response: UnitFloorsResponse }
+  'verticalImport.apply': { request: VerticalImportPlanRequest; response: VerticalImportApplyResponse }
+  'verticalImport.inspect': { request: VerticalImportInspectRequest; response: VerticalImportInspectResponse }
+  'verticalImport.preview': { request: VerticalImportPlanRequest; response: VerticalImportPreviewResponse }
   'window.navigate': { request: NavigateRequest; response: void }
 }
 

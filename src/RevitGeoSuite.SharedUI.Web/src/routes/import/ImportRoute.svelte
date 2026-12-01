@@ -10,6 +10,8 @@
   import type { GisPhase } from './gis/types'
   import UnitFloorsTool from './unitfloors/UnitFloorsTool.svelte'
   import type { UnitFloorsPhase } from './unitfloors/types'
+  import VerticalImportTool from './vertical/VerticalImportTool.svelte'
+  import type { VerticalImportPhase } from './vertical/types'
   import TemplateReadinessBanner from './TemplateReadinessBanner.svelte'
   import type {
     GeoreferenceCurrentStateResponse,
@@ -122,7 +124,7 @@
 
   onMount(() => {
     const lastSource = localStorage.getItem('import.lastSource')
-    if (lastSource === 'local' || lastSource === 'online' || lastSource === 'osm' || lastSource === 'gis' || lastSource === 'unitfloors') {
+    if (lastSource === 'local' || lastSource === 'online' || lastSource === 'osm' || lastSource === 'gis' || lastSource === 'unitfloors' || lastSource === 'vertical') {
       source = lastSource
     }
     ckanDownloadFolder = localStorage.getItem('import.ckanDownloadFolder') ?? ''
@@ -170,6 +172,7 @@
     if (source === 'osm') return $t('Import.Source.OsmBuildings.Title', 'OSM Buildings')
     if (source === 'gis') return $t('Import.Source.Gis.Title', 'Local GIS files')
     if (source === 'unitfloors') return $t('Import.Source.UnitFloors.Title', 'Unit floors from GIS')
+    if (source === 'vertical') return $t('Import.Source.VerticalCirculation.Title', 'Vertical circulation from Kanizu')
     return $t('Import.Source.OnlineApi.Title', 'PLATEAU Online / API')
   }
 
@@ -1005,10 +1008,12 @@
   // ─── Frame: steps in the sidebar, map or sheet ──────────────────────────────
   let gisPhase = $state<GisPhase>('options')
   let floorsPhase = $state<UnitFloorsPhase>('options')
+  let verticalPhase = $state<VerticalImportPhase>('options')
   let unitFloorsToolRef = $state<UnitFloorsTool | null>(null)
-  // GIS and unit floors are self-contained tools: one options step, then their job.
-  const isTool = $derived(source === 'gis' || source === 'unitfloors')
-  const toolPhase = $derived(source === 'unitfloors' ? floorsPhase : gisPhase)
+  let verticalImportToolRef = $state<VerticalImportTool | null>(null)
+  // GIS, unit floors, and vertical circulation are self-contained tools: one options step, then their job.
+  const isTool = $derived(source === 'gis' || source === 'unitfloors' || source === 'vertical')
+  const toolPhase = $derived(source === 'unitfloors' ? floorsPhase : source === 'vertical' ? verticalPhase : gisPhase)
 
   const flowSteps = $derived.by(() => {
     if (source === 'gis') return [
@@ -1018,6 +1023,10 @@
     if (source === 'unitfloors') return [
       { id: 'preflight', label: $t('Import.Flow.Preview', 'Preview') },
       { id: 'import', label: $t('Import.Flow.CreateFloors', 'Create floors') }
+    ]
+    if (source === 'vertical') return [
+      { id: 'preflight', label: $t('Import.Flow.Preview', 'Preview') },
+      { id: 'import', label: $t('Import.Flow.ImportVertical', 'Import circulation') }
     ]
     if (source === 'osm') return [
       { id: 'preflight', label: $t('Import.Flow.Options', 'Options') },
@@ -1046,7 +1055,7 @@
     return done
   })
   const flowStep = $derived(flowSteps.find((s) => s.id === flowCurrent) ?? flowSteps[0])
-  const busy = $derived(scanning || importing || onlineGridLoading || osmImporting || gisPhase === 'running' || floorsPhase === 'running')
+  const busy = $derived(scanning || importing || onlineGridLoading || osmImporting || gisPhase === 'running' || floorsPhase === 'running' || verticalPhase === 'running')
 
   // Only steps already passed can be opened from the sidebar, and not while a job runs.
   function openStep(id: string) {
@@ -1152,6 +1161,11 @@
           <TemplateReadinessBanner onprepared={() => unitFloorsToolRef?.refreshAfterPrepare()} />
         {/if}
         <UnitFloorsTool bind:this={unitFloorsToolRef} bind:phase={floorsPhase} onhome={resetImport} />
+      {:else if source === 'vertical'}
+        {#if verticalPhase === 'options'}
+          <TemplateReadinessBanner onprepared={() => verticalImportToolRef?.refreshAfterPrepare()} />
+        {/if}
+        <VerticalImportTool bind:this={verticalImportToolRef} bind:phase={verticalPhase} onhome={resetImport} />
       {:else}
         <OnlineOptions
           {activeOnlineAreas}

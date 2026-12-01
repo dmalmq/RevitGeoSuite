@@ -215,7 +215,9 @@ describe('rpc bridge', () => {
         'gisDrift.keep',
         'georeference.apply',
         'georeference.revert',
-        'floorplan.run'
+        'floorplan.run',
+        'unitFloors.create',
+        'verticalImport.apply'
       ]
 
       const pending = exemptMethods.map((method) => ({

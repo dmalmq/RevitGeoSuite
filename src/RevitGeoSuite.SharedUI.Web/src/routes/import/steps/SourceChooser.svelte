@@ -40,6 +40,12 @@
       icon: 'grid-3x3',
       title: $t('Import.Source.UnitFloors.Title', 'Unit floors from GIS'),
       description: $t('Import.Source.UnitFloors.Description', 'Make one Revit floor per GeoPackage unit, typed from the floor under it')
+    },
+    {
+      id: 'vertical',
+      icon: 'route',
+      title: $t('Import.Source.VerticalCirculation.Title', 'Vertical circulation from Kanizu'),
+      description: $t('Import.Source.VerticalCirculation.Description', 'Build native Revit stairs, escalators, elevators, and stairwell cutouts from vertical_circulation.json')
     }
   ])
 </script>
