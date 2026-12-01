@@ -925,6 +925,86 @@ public sealed class T8TemplateBuilderManifestTests
         Assert.Equal(0, parenDepth);
     }
 
+    [Fact]
+    public void StarterKitBuildStartupSupport_NormalizesConfigEnvAndResolvesSiblingErrorSummaryPath()
+    {
+        Assert.Null(StarterKitBuildStartupSupport.NormalizeConfigPath(null));
+        Assert.Null(StarterKitBuildStartupSupport.NormalizeConfigPath(""));
+        Assert.Null(StarterKitBuildStartupSupport.NormalizeConfigPath("   \t\r\n  "));
+        Assert.Equal(
+            "starter-kit-build-config-Revit2024.json",
+            StarterKitBuildStartupSupport.NormalizeConfigPath("  starter-kit-build-config-Revit2024.json  "));
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "kanizu-sk-startup-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string configPath = Path.Combine(tempDir, "starter-kit-build-config-Revit2024.json");
+            string expectedErrorPath = Path.Combine(tempDir, StarterKitBuildStartupSupport.ErrorSummaryFileName);
+            Assert.Equal(expectedErrorPath, StarterKitBuildStartupSupport.GetErrorSummaryPath(configPath));
+
+            InvalidOperationException ex = new("Simulated failure", new IOException("Disk full"));
+            string formatted = StarterKitBuildStartupSupport.FormatExceptionFailure(configPath, ex);
+            Assert.Contains("Simulated failure", formatted);
+            Assert.Contains("Disk full", formatted);
+            Assert.Contains(configPath, formatted);
+
+            string writtenPath = StarterKitBuildStartupSupport.WriteErrorSummary(configPath, formatted);
+            Assert.Equal(expectedErrorPath, writtenPath);
+            Assert.True(File.Exists(writtenPath));
+            byte[] raw = File.ReadAllBytes(writtenPath);
+            Assert.False(raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF, "Error summary should be UTF-8 without BOM.");
+            string readBack = File.ReadAllText(writtenPath, Encoding.UTF8);
+            Assert.DoesNotContain("\r\n", readBack);
+            Assert.Contains("Simulated failure", readBack);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void StarterKitBuildStartupSupport_FormatsVerificationFailureDetails()
+    {
+        StarterKitBuildVerificationReport failedReport = new(
+            kitVersion: "1.0.0",
+            revitYear: "2024",
+            templateFileName: "KanizuStationStarter.rte",
+            templateFileSizeBytes: 1024 * 1024,
+            maxRteFileSizeMb: 25,
+            expectedManifestSha256: "aaa",
+            actualManifestSha256: "bbb",
+            manifestComparison: new ManifestComparisonResult(new[]
+            {
+                new ManifestDiffFinding(
+                    ManifestDiffKind.Missing,
+                    "viewTemplates",
+                    "GIS Export",
+                    "exists",
+                    "true",
+                    "false",
+                    "Missing canonical GIS Export view template."),
+            }),
+            familySummaries: Array.Empty<StarterKitFamilyVerificationSummary>(),
+            zeroIdentityVerified: true,
+            zeroWorksetsVerified: true,
+            errors: new[] { "Verification gate failed." });
+
+        string text = StarterKitBuildStartupSupport.FormatVerificationFailure(
+            "starter-kit-build-config-Revit2024.json",
+            failedReport,
+            "build-report.json");
+
+        Assert.Contains("RevitYear: 2024", text);
+        Assert.Contains("KitVersion: 1.0.0", text);
+        Assert.Contains("ManifestDiffs: 1", text);
+        Assert.Contains("Verification gate failed.", text);
+        Assert.Contains("Missing canonical GIS Export view template.", text);
+    }
+
     private static string FindRepoRoot()
     {
         DirectoryInfo? dir = new(AppContext.BaseDirectory);

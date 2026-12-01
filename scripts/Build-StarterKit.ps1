@@ -306,6 +306,11 @@ function Invoke-RevitStarterKitBuild {
 
     Write-Utf8NoBomLf -Path $configPath -Content ($configObj | ConvertTo-Json -Depth 6)
 
+    $errorSummaryPath = Join-Path (Split-Path -Parent $configPath) "starter-kit-build-error.txt"
+    if (Test-Path -LiteralPath $errorSummaryPath) {
+        Remove-Item -LiteralPath $errorSummaryPath -Force
+    }
+
     $previousConfigEnv = $env:KANIZU_STARTER_KIT_BUILD_CONFIG
     try {
         $env:KANIZU_STARTER_KIT_BUILD_CONFIG = $configPath
@@ -318,11 +323,23 @@ function Invoke-RevitStarterKitBuild {
             $proc = Start-Process -FilePath $revitExe -ArgumentList @("`"$journalFull`"") -PassThru -Wait
         }
         else {
-            Write-Host "Launching Revit $Year Starter Kit build (config: $configPath). Invoke StarterKitBuildCommand or pass -JournalPath for unattended execution." -ForegroundColor Cyan
+            Write-Host "Launching Revit $Year Starter Kit build (auto-runs once Revit finishes initializing; config: $configPath)..." -ForegroundColor Cyan
             $proc = Start-Process -FilePath $revitExe -PassThru -Wait
         }
-        if ($proc.ExitCode -ne 0) {
-            throw "Revit $Year process exited with non-zero code $($proc.ExitCode)."
+        $hasErrorSummary = Test-Path -LiteralPath $errorSummaryPath
+        if ($proc.ExitCode -ne 0 -or $hasErrorSummary) {
+            if ($hasErrorSummary) {
+                $errorText = [System.IO.File]::ReadAllText($errorSummaryPath, [System.Text.Encoding]::UTF8).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($errorText)) {
+                    Write-Host ""
+                    Write-Host "=== Starter Kit Build Error Summary ($errorSummaryPath) ===" -ForegroundColor Red
+                    Write-Host $errorText -ForegroundColor Red
+                }
+            }
+            if ($proc.ExitCode -ne 0) {
+                throw "Revit $Year process exited with non-zero code $($proc.ExitCode)."
+            }
+            throw "Revit $Year Starter Kit build failed (see $errorSummaryPath)."
         }
     }
     finally {
