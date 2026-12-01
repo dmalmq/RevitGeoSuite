@@ -10,6 +10,7 @@
   import type { GisPhase } from './gis/types'
   import UnitFloorsTool from './unitfloors/UnitFloorsTool.svelte'
   import type { UnitFloorsPhase } from './unitfloors/types'
+  import TemplateReadinessBanner from './TemplateReadinessBanner.svelte'
   import type {
     GeoreferenceCurrentStateResponse,
     PlateauOnlineArea,
@@ -1004,6 +1005,7 @@
   // ─── Frame: steps in the sidebar, map or sheet ──────────────────────────────
   let gisPhase = $state<GisPhase>('options')
   let floorsPhase = $state<UnitFloorsPhase>('options')
+  let unitFloorsToolRef = $state<UnitFloorsTool | null>(null)
   // GIS and unit floors are self-contained tools: one options step, then their job.
   const isTool = $derived(source === 'gis' || source === 'unitfloors')
   const toolPhase = $derived(source === 'unitfloors' ? floorsPhase : gisPhase)
@@ -1141,9 +1143,15 @@
           {startOsmImport}
         />
       {:else if source === 'gis'}
+        {#if gisPhase === 'options'}
+          <TemplateReadinessBanner />
+        {/if}
         <LocalGisTool bind:phase={gisPhase} onhome={resetImport} />
       {:else if source === 'unitfloors'}
-        <UnitFloorsTool bind:phase={floorsPhase} onhome={resetImport} />
+        {#if floorsPhase === 'options'}
+          <TemplateReadinessBanner onprepared={() => unitFloorsToolRef?.refreshAfterPrepare()} />
+        {/if}
+        <UnitFloorsTool bind:this={unitFloorsToolRef} bind:phase={floorsPhase} onhome={resetImport} />
       {:else}
         <OnlineOptions
           {activeOnlineAreas}

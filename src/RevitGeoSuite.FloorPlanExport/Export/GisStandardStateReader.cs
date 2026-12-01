@@ -11,6 +11,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Federation;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.Federation;
 using RevitGeoSuite.FloorPlanExport.GisTools;
 using RevitGeoSuite.RevitInterop;
@@ -179,7 +180,8 @@ public static class GisStandardStateReader
     public static ReadinessCheckSnapshot ReadReadiness(
         Document document,
         ModelSnapshot? existingSnapshot = null,
-        ReadinessMode? modeOverride = null)
+        ReadinessMode? modeOverride = null,
+        bool includeFederation = true)
     {
         if (document is null)
         {
@@ -220,7 +222,7 @@ public static class GisStandardStateReader
         (int elementBakedCount, List<long> elementBakedSample) = effectiveMode == ReadinessMode.Template
             ? ReadElementsWithBakedInIds(document)
             : (0, new List<long>());
-        (FederationCheckSnapshot? federation, string federationError) = effectiveMode == ReadinessMode.Project
+        (FederationCheckSnapshot? federation, string federationError) = includeFederation && effectiveMode == ReadinessMode.Project
             ? TryReadFederationSnapshot(document)
             : (null, string.Empty);
 
@@ -254,10 +256,17 @@ public static class GisStandardStateReader
             LinkedModels = ReadLinkedModels(document),
             HostModelRole = ReadModelRoleText(document),
             ShowcaseElements = ReadShowcaseElements(document),
+            HasGisAreaScheme = HasAreaScheme(document, TemplateAreaColorSchemePlan.DefaultAreaSchemeName),
             Federation = federation,
             FederationUnavailableReason = federationError,
         };
     }
+
+    private static bool HasAreaScheme(Document document, string schemeName) =>
+        new FilteredElementCollector(document)
+            .OfClass(typeof(AreaScheme))
+            .Cast<AreaScheme>()
+            .Any(scheme => string.Equals(scheme.Name, schemeName, StringComparison.OrdinalIgnoreCase));
 
     private static (FederationCheckSnapshot? Snapshot, string Error) TryReadFederationSnapshot(Document document)
     {

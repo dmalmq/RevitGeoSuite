@@ -704,6 +704,7 @@ export interface GisStandardInspectRequest {
 }
 
 export interface GisStandardInspectResponse {
+  documentKey: string
   documentTitle: string
   exportBlockers: string[]
   exportSummary: string
@@ -715,6 +716,31 @@ export interface GisStandardInspectResponse {
   setupLines: string[]
   standardVersion: number
   unmatched: GisUnmatchedFloorTypeItem[]
+}
+
+export interface GisStandardPrepareTemplateRequest {
+  documentKey?: string
+}
+
+export interface GisTemplateReadinessItem {
+  detail: string
+  fixableByPrepare: boolean
+  id: string
+  label: string
+  severity: string
+}
+
+export interface GisTemplateReadinessResponse {
+  canPrepareTemplate: boolean
+  documentKey: string
+  documentTitle: string
+  hasGisAreaScheme: boolean
+  isReadOnly: boolean
+  isReady: boolean
+  missingGisAreaScheme: boolean
+  missingItems: GisTemplateReadinessItem[]
+  prepareStepCount: number
+  status: string
 }
 
 export interface GisUnmatchedFloorTypeItem {
@@ -1434,10 +1460,11 @@ export interface RpcMethods {
   'gisParameters.write': { request: GisStandardEmptyRequest; response: GisParametersWriteResponse }
   'gisStandard.fixFloorTypes': { request: GisFixFloorTypesRequest; response: GisStandardApplyResponse }
   'gisStandard.inspect': { request: GisStandardInspectRequest; response: GisStandardInspectResponse }
-  'gisStandard.prepareTemplate': { request: GisStandardEmptyRequest; response: GisStandardApplyResponse }
+  'gisStandard.prepareTemplate': { request: GisStandardPrepareTemplateRequest; response: GisStandardApplyResponse }
   'gisStandard.resetFloorType': { request: GisResetFloorTypeRequest; response: GisStandardApplyResponse }
   'gisStandard.select': { request: GisSelectElementsRequest; response: GisSelectElementsResponse }
   'gisStandard.setup': { request: GisStandardEmptyRequest; response: GisStandardApplyResponse }
+  'gisStandard.templateReadiness': { request: GisStandardEmptyRequest; response: GisTemplateReadinessResponse }
   'gisStandard.validateRfaFolder': { request: GisRfaValidationRequest; response: GisRfaValidationResponse }
   'job.cancel': { request: JobCancelRequest; response: JobCancelResponse }
   'localization.getAll': { request: LocalizationGetAllRequest; response: LocalizationStrings }

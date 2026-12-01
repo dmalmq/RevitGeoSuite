@@ -18,10 +18,62 @@ public sealed class GisStandardInspectRequest
     public string? Mode { get; set; }
 }
 
+/// <summary>Payload of <c>gisStandard.prepareTemplate</c>. Optional <see cref="DocumentKey"/> guards against mutating a different model after a model switch.</summary>
+[TsExport]
+public sealed class GisStandardPrepareTemplateRequest
+{
+    public string? DocumentKey { get; set; }
+}
+
+/// <summary>One missing or attention-needed template prerequisite surfaced before GIS/GDB import.</summary>
+[TsExport]
+public sealed class GisTemplateReadinessItem
+{
+    /// <summary>standard-version, shared-parameters, gis-materials, standard-floor-types, view-template-export-plan, qa-schedules, model-id, or gis-area-scheme.</summary>
+    public string Id { get; set; } = string.Empty;
+
+    public string Label { get; set; } = string.Empty;
+
+    public string Detail { get; set; } = string.Empty;
+
+    /// <summary>fail or warn.</summary>
+    public string Severity { get; set; } = string.Empty;
+
+    public bool FixableByPrepare { get; set; }
+}
+
+/// <summary>Compact pre-flight Kanizu template readiness summary for GIS/GDB import workflows.</summary>
+[TsExport]
+public sealed class GisTemplateReadinessResponse
+{
+    public string DocumentKey { get; set; } = string.Empty;
+
+    public string DocumentTitle { get; set; } = string.Empty;
+
+    /// <summary>ready, needs_attention, or not_prepared.</summary>
+    public string Status { get; set; } = string.Empty;
+
+    public bool IsReady { get; set; }
+
+    public bool CanPrepareTemplate { get; set; }
+
+    public bool IsReadOnly { get; set; }
+
+    public bool HasGisAreaScheme { get; set; }
+
+    public bool MissingGisAreaScheme { get; set; }
+
+    public int PrepareStepCount { get; set; }
+
+    public GisTemplateReadinessItem[] MissingItems { get; set; } = Array.Empty<GisTemplateReadinessItem>();
+}
+
 /// <summary>Where the active model stands against the Kanizu GIS standard, and what the tools would change.</summary>
 [TsExport]
 public sealed class GisStandardInspectResponse
 {
+    public string DocumentKey { get; set; } = string.Empty;
+
     public string DocumentTitle { get; set; } = string.Empty;
 
     /// <summary>The standard version this RevitGeoSuite ships.</summary>

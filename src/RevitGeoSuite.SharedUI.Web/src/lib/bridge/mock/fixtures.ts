@@ -369,6 +369,7 @@ function gisStandard(scenario: MockScenario) {
     const failCount = applicable.filter((i) => i.status === 'fail').length
     const notApplicableCount = groups.flatMap((g) => g.items).filter((i) => i.status === 'not_applicable').length
     return {
+      documentKey: 'mock:station',
       documentTitle: 'TokyoStation_Concourse.rvt',
       standardVersion: 2,
       modelVersion: setUp ? '2' : '',
@@ -447,8 +448,39 @@ function gisStandard(scenario: MockScenario) {
       }
     }
   }
+  const templateReadiness = () => {
+    const missingItems = [
+      ...(setUp
+        ? []
+        : [
+            { id: 'standard-version', label: 'Kanizu GIS standard version', detail: 'gis_standard_version is not stamped.', severity: 'fail', fixableByPrepare: true },
+            { id: 'shared-parameters', label: 'Shared parameters', detail: '3 missing (gis_category, gis_restriction, gis_standard_version).', severity: 'fail', fixableByPrepare: true },
+            { id: 'standard-floor-types', label: 'Standard floor types', detail: 'Standard floor types are missing.', severity: 'fail', fixableByPrepare: true }
+          ]),
+      ...(templatePrepared
+        ? []
+        : [
+            { id: 'view-template-export-plan', label: 'GIS Export view template', detail: "View template 'GIS Export' is missing.", severity: 'fail', fixableByPrepare: true },
+            { id: 'qa-schedules', label: 'Kanizu QA schedules', detail: '3 QA schedule(s) missing or incomplete.', severity: 'fail', fixableByPrepare: true }
+          ])
+    ]
+    const ready = missingItems.length === 0
+    return {
+      documentKey: 'mock:station',
+      documentTitle: 'TokyoStation_Concourse.rvt',
+      status: ready ? 'ready' : 'not_prepared',
+      isReady: ready,
+      canPrepareTemplate: !ready,
+      isReadOnly: false,
+      hasGisAreaScheme: true,
+      missingGisAreaScheme: false,
+      prepareStepCount: ready ? 0 : 4,
+      missingItems
+    }
+  }
   return {
     'gisStandard.inspect': inspect,
+    'gisStandard.templateReadiness': templateReadiness,
     'gisStandard.setup': () => {
       setUp = true
       return { log: ['Bound gis_category', 'Bound gis_restriction', 'Material GIS_店舗 #F7C6A3', 'Created floor type j 店舗_床 from j 床', 'gis_standard_version = 2'], skipped: [] }

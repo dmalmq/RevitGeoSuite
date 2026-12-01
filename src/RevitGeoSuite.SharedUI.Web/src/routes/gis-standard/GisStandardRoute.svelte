@@ -158,7 +158,7 @@
         kind === 'setup'
           ? await request('gisStandard.setup', {})
           : kind === 'prepareTemplate'
-            ? await request('gisStandard.prepareTemplate', {})
+            ? await request('gisStandard.prepareTemplate', model?.documentKey ? { documentKey: model.documentKey } : {})
             : await request('gisStandard.fixFloorTypes', { accepted: accepted.map((proposal) => ({ floorTypeId: proposal.floorTypeId, standardTypeName: proposal.standardTypeName })) })
       if (docGen !== documentGeneration) return
       applied = {

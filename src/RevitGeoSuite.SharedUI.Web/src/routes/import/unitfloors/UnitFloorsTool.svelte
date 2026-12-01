@@ -172,6 +172,12 @@
     }
   }
 
+  export function refreshAfterPrepare() {
+    if (path && !inspecting && phase === 'options') {
+      void inspect(path)
+    }
+  }
+
   function startOver() {
     path = ''
     tables = []
