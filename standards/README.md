@@ -4,7 +4,7 @@ The files a Revit model needs so that its GDB export comes out right the first t
 
 | File | What it is | Edited by hand |
 |---|---|---|
-| `color_theme.json` | Kanizu's area colour table (StaNavi map design), copied unchanged from Kanizu `crates/kanizu-core/src/recolor/color_theme.json` (dev `de67c3c`) | No, copy it again from Kanizu |
+| `color_theme.json` | Kanizu's area colour table (StaNavi map design), copied unchanged from Kanizu `crates/kanizu-core/src/recolor/color_theme.json` (dev `bdeff40c`) | No, copy it again from Kanizu |
 | `families.json` | The closed list of families per `gis_kind`: the allowed family names for escalators, moving walkways, elevators and ticket gates, and the type parameters every type of them fills | Yes |
 | `floor-types.json` | The 21 standard floor types with `gis_category`, `gis_restriction`, a `GIS_<area>` material and its theme colour, the `former_names` they replace, plus one material per theme area, `GIS_unlisted` (#E5E5E5) and the list of unit categories the export accepts | No, generated |
 | `KanizuGIS.SharedParameters.txt` | The shared parameter file, with fixed GUIDs (19 parameters in standard v3) | No, generated |

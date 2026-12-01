@@ -36,6 +36,7 @@ public sealed class Tiles3DMaterialPaletteResolverTests
     [InlineData(Tiles3DMaterialPalette.KanizuSoft, "GIS_facilities", 0xD8, 0xEA, 0xE8)]
     [InlineData(Tiles3DMaterialPalette.KanizuSoft, "GIS_restricted", 0xEC, 0xEB, 0xE6)]
     [InlineData(Tiles3DMaterialPalette.KanizuSoft, "GIS_stairs_escalators", 0xFF, 0xFF, 0xFF)]
+    [InlineData(Tiles3DMaterialPalette.KanizuSoft, "GIS_road", 0xFB, 0xF9, 0xF4)]
     [InlineData(Tiles3DMaterialPalette.KanizuSoft, "GIS_unlisted", 0xEA, 0xEC, 0xE9)]
     [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_free_area", 0xF6, 0xF5, 0xF1)]
     [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_paid_area", 0xF6, 0xF5, 0xF1)]
@@ -43,6 +44,7 @@ public sealed class Tiles3DMaterialPaletteResolverTests
     [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_facilities", 0xF6, 0xF5, 0xF1)]
     [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_restricted", 0xF0, 0xEF, 0xEB)]
     [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_stairs_escalators", 0xFF, 0xFF, 0xFF)]
+    [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_road", 0xF6, 0xF5, 0xF1)]
     [InlineData(Tiles3DMaterialPalette.KanizuWhite, "GIS_unlisted", 0xF0, 0xEF, 0xEB)]
     [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_free_area", 0xFF, 0xFF, 0xFF)]
     [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_paid_area", 0xF2, 0xF7, 0xFB)]
@@ -50,6 +52,7 @@ public sealed class Tiles3DMaterialPaletteResolverTests
     [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_facilities", 0xDD, 0xEB, 0xEC)]
     [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_restricted", 0xF2, 0xF2, 0xF2)]
     [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_stairs_escalators", 0xFF, 0xFF, 0xFF)]
+    [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_road", 0xFF, 0xFF, 0xFF)]
     [InlineData(Tiles3DMaterialPalette.KanizuFull, "GIS_unlisted", 0xD9, 0xD9, 0xD9)]
     public void Kanizu_palettes_remap_each_gis_area_material(Tiles3DMaterialPalette palette, string materialName, int red, int green, int blue)
     {

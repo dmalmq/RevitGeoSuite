@@ -108,7 +108,7 @@ public sealed class FloorTypeStandard
         ("j 喫煙所_床", "smokingarea", null, "restricted"),
         ("j 駅事務室_床", "nonpublic", null, "restricted"),
         ("j その他_床", "nonpublic", null, "restricted"),
-        ("j 道路_床", "road", null, "free_area"),
+        ("j 道路_床", "road", null, "road"),
         ("j 屋外_床", "unenclosedarea", null, "restricted"),
     };
 

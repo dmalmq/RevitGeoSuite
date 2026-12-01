@@ -111,6 +111,12 @@
       "fill": "#FFFFFF"
     },
     {
+      "name": "GIS_road",
+      "area": "road",
+      "name_ja": "道路・駐車場",
+      "fill": "#E4E5E5"
+    },
+    {
       "name": "GIS_unlisted",
       "area": "unlisted",
       "name_ja": "その他",
@@ -274,9 +280,9 @@
       "name": "j 道路_床",
       "gis_category": "road",
       "gis_restriction": "",
-      "area": "free_area",
-      "material": "GIS_free_area",
-      "fill": "#FFFFFF"
+      "area": "road",
+      "material": "GIS_road",
+      "fill": "#E4E5E5"
     },
     {
       "name": "j 屋外_床",

@@ -19,6 +19,7 @@ public static class Tiles3DMaterialPaletteResolver
     public const string GisFacilities = "GIS_facilities";
     public const string GisRestricted = "GIS_restricted";
     public const string GisStairsEscalators = "GIS_stairs_escalators";
+    public const string GisRoad = "GIS_road";
     public const string GisUnlisted = "GIS_unlisted";
 
     private enum GisArea
@@ -159,6 +160,13 @@ public static class Tiles3DMaterialPaletteResolver
         if (string.Equals(trimmedMaterialName, GisStairsEscalators, StringComparison.OrdinalIgnoreCase))
         {
             area = GisArea.Circulation;
+            return true;
+        }
+
+        // Roads and parking draw as the free area in 3D, as kanizu-core's export/massing.rs reads them.
+        if (string.Equals(trimmedMaterialName, GisRoad, StringComparison.OrdinalIgnoreCase))
+        {
+            area = GisArea.Free;
             return true;
         }
 

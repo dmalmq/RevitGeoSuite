@@ -37,7 +37,7 @@ public static class ImdfUnitCategoryCatalog
         ["nonpublic"] = new ZoneInfo("nonpublic", "F3F3F3", null),
         ["office"] = new ZoneInfo("office", "E8F4FF", null),
         ["opentobelow"] = new ZoneInfo("opentobelow", "F8F8F8", null),
-        ["parking"] = new ZoneInfo("parking", "E3E3E3", null),
+        ["parking"] = new ZoneInfo("parking", "E4E5E5", null),
         ["phoneroom"] = new ZoneInfo("phoneroom", "D9EBFF", null),
         ["platform"] = new ZoneInfo("platform", "FFF6F3", null),
         ["privatelounge"] = new ZoneInfo("privatelounge", "E8D9FF", null),
