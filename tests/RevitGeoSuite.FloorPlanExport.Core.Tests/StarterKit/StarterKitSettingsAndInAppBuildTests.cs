@@ -143,6 +143,37 @@ public sealed class StarterKitSettingsAndInAppBuildTests
     }
 
     [Fact]
+    public void SettingsStore_ResolveInitialFieldDefaultsDoesNotLeakOpenDocumentIntoTemplateMode()
+    {
+        StaleIdentitySnapshot openWorksharedDoc = new()
+        {
+            DocumentTitle = "ExistingWorksharedStation",
+            IsWorkshared = true,
+        };
+
+        // Creating a new project from a .rte template must NOT inherit an unrelated open doc's title or worksharing flag.
+        (string templateStation, bool templateWorksharing) = StarterKitSettingsStore.ResolveInitialFieldDefaults(
+            NewKanizuProjectInitializationMode.CreateFromTemplate,
+            openWorksharedDoc);
+        Assert.Equal(string.Empty, templateStation);
+        Assert.False(templateWorksharing);
+
+        // Initializing the open document preserves its title and worksharing state as defaults.
+        (string openDocStation, bool openDocWorksharing) = StarterKitSettingsStore.ResolveInitialFieldDefaults(
+            NewKanizuProjectInitializationMode.InitializeOpenDocument,
+            openWorksharedDoc);
+        Assert.Equal("ExistingWorksharedStation", openDocStation);
+        Assert.True(openDocWorksharing);
+
+        // Null snapshot always yields clean empty/false defaults.
+        (string nullStation, bool nullWorksharing) = StarterKitSettingsStore.ResolveInitialFieldDefaults(
+            NewKanizuProjectInitializationMode.InitializeOpenDocument,
+            activeDocumentStaleSnapshot: null);
+        Assert.Equal(string.Empty, nullStation);
+        Assert.False(nullWorksharing);
+    }
+
+    [Fact]
     public void SeedTemplateResolver_ResolvesNestedEnJaLocaleFoldersAndRejectsImperialDirectories()
     {
         string tempRoot = CreateTempDirectory();
@@ -191,11 +222,127 @@ public sealed class StarterKitSettingsAndInAppBuildTests
                 Path.GetFullPath(jaDoor),
                 StarterKitSeedTemplateResolver.ResolveSeedTemplatePath(doorSpec, familyTemplatesRoot, preferJapanese: true));
 
-            // Imperial-only directory is strictly rejected
+            // Imperial-only directory (and nested subdirectories under English_I / US Imperial) are strictly rejected
+            string nestedImperialDir = Path.Combine(imperialDir, "Doors");
+            Directory.CreateDirectory(nestedImperialDir);
+            File.WriteAllText(Path.Combine(nestedImperialDir, "Door.rft"), "nested-imperial-door");
+            File.WriteAllText(Path.Combine(nestedImperialDir, "Generic Model.rft"), "nested-imperial-generic");
+
             string? imperialOnly = StarterKitSeedTemplateResolver.TryResolveMetricFamilyTemplatesDirectory(
-                new[] { imperialDir },
+                new[] { imperialDir, nestedImperialDir },
                 preferJapanese: false);
             Assert.Null(imperialOnly);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    [Theory]
+    [InlineData("English", "Default-Multi-Discipline_Metric.rte", false)]
+    [InlineData("English", "Default_M_ENU.rte", false)]
+    [InlineData("Japanese", "Default_M_JPN.rte", true)]
+    public void ProjectTemplateAndInAppResolvers_SupportStockRevit2024PlusAnd2027MultiDisciplineMetricDefaults(
+        string localeFolder,
+        string projectTemplateFileName,
+        bool preferJapanese)
+    {
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            string programData = Path.Combine(tempRoot, "ProgramData");
+            string famDir = Path.Combine(programData, "Autodesk", "RVT 2027", "Family Templates", localeFolder);
+            string projDir = Path.Combine(programData, "Autodesk", "RVT 2027", "Templates", localeFolder);
+            Directory.CreateDirectory(famDir);
+            Directory.CreateDirectory(projDir);
+
+            if (preferJapanese)
+            {
+                File.WriteAllText(Path.Combine(famDir, "ドア(メートル単位).rft"), "ja-door");
+                File.WriteAllText(Path.Combine(famDir, "一般モデル(メートル単位).rft"), "ja-generic");
+            }
+            else
+            {
+                File.WriteAllText(Path.Combine(famDir, "Metric Door.rft"), "en-door");
+                File.WriteAllText(Path.Combine(famDir, "Metric Generic Model.rft"), "en-generic");
+            }
+
+            string expectedProjectSeed = Path.Combine(projDir, projectTemplateFileName);
+            File.WriteAllText(expectedProjectSeed, "metric-seed");
+
+            // Direct StarterKitProjectTemplateResolver verification
+            string resolvedDirect = StarterKitProjectTemplateResolver.ResolveProjectTemplatePath(
+                Path.Combine(programData, "Autodesk", "RVT 2027", "Templates"),
+                explicitSeedTemplatePath: null,
+                preferJapanese: preferJapanese);
+            Assert.Equal(Path.GetFullPath(expectedProjectSeed), resolvedDirect);
+
+            if (string.Equals(projectTemplateFileName, "Default_M_JPN.rte", StringComparison.Ordinal))
+            {
+                Assert.True(StarterKitProjectTemplateResolver.IsJapaneseProjectTemplateFileName(projectTemplateFileName));
+            }
+
+            // Full in-app build config verification
+            StarterKitBuildConfig config = StarterKitInAppBuildConfigResolver.Resolve(new StarterKitInAppBuildInputs
+            {
+                RevitYear = "2027",
+                OutputDirectory = Path.Combine(tempRoot, "out"),
+                ProgramDataDirectory = programData,
+                PreferJapaneseSeedTemplates = preferJapanese,
+            });
+            Assert.Equal(Path.GetFullPath(expectedProjectSeed), config.ProjectSeedTemplatePath);
+            Assert.Equal(Path.GetFullPath(famDir), config.FamilySeedTemplatesDirectory);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void InAppBuildConfigResolver_FallbackAcceptsUnderscoreMAndRejectsUnderscoreIOrNestedImperial()
+    {
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            string famDir = Path.Combine(tempRoot, "Family Templates", "English");
+            string nestedImperialFamDir = Path.Combine(tempRoot, "Family Templates", "English_I", "Doors");
+            Directory.CreateDirectory(famDir);
+            Directory.CreateDirectory(nestedImperialFamDir);
+            File.WriteAllText(Path.Combine(famDir, "Metric Door.rft"), "door");
+            File.WriteAllText(Path.Combine(famDir, "Metric Generic Model.rft"), "generic");
+            File.WriteAllText(Path.Combine(nestedImperialFamDir, "Door.rft"), "imp-door");
+            File.WriteAllText(Path.Combine(nestedImperialFamDir, "Generic Model.rft"), "imp-generic");
+
+            string customTemplatesDir = Path.Combine(tempRoot, "CustomTemplates");
+            Directory.CreateDirectory(customTemplatesDir);
+            string customMetricRte = Path.Combine(customTemplatesDir, "Studio_M_ENU.rte");
+            string customImperialRte = Path.Combine(customTemplatesDir, "Default_I_ENU.rte");
+            File.WriteAllText(customMetricRte, "metric");
+            File.WriteAllText(customImperialRte, "imperial");
+
+            // Accepts custom _M_ default template and recovers metric families from nested English_I/Doors
+            StarterKitBuildConfig okConfig = StarterKitInAppBuildConfigResolver.Resolve(new StarterKitInAppBuildInputs
+            {
+                RevitYear = "2027",
+                OutputDirectory = Path.Combine(tempRoot, "out"),
+                RevitFamilyTemplatePath = nestedImperialFamDir,
+                RevitDefaultProjectTemplatePath = customMetricRte,
+                ProgramDataDirectory = Path.Combine(tempRoot, "MissingProgramData"),
+            });
+            Assert.Equal(Path.GetFullPath(famDir), okConfig.FamilySeedTemplatesDirectory);
+            Assert.Equal(Path.GetFullPath(customMetricRte), okConfig.ProjectSeedTemplatePath);
+
+            // Strictly rejects _I_ imperial default template
+            Assert.Throws<FileNotFoundException>(() => StarterKitInAppBuildConfigResolver.Resolve(new StarterKitInAppBuildInputs
+            {
+                RevitYear = "2027",
+                OutputDirectory = Path.Combine(tempRoot, "out"),
+                RevitFamilyTemplatePath = famDir,
+                RevitDefaultProjectTemplatePath = customImperialRte,
+                ProgramDataDirectory = Path.Combine(tempRoot, "MissingProgramData"),
+            }));
         }
         finally
         {

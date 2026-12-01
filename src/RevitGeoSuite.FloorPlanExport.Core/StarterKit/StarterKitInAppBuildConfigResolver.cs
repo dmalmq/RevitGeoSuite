@@ -159,15 +159,15 @@ public static class StarterKitInAppBuildConfigResolver
             string leaf = Path.GetFileName(trimmed);
             string? parent = Path.GetDirectoryName(trimmed);
 
-            // If Revit's configured FamilyTemplatePath points to a locale subfolder (e.g. English, Japanese,
-            // US Metric, or Imperial English_I), prefer scanning its parent "Family Templates" root first
-            // when it is Imperial or a standard locale leaf so EN/JA preference and Imperial exclusion work cleanly.
-            bool isImperial = StarterKitProjectTemplateResolver.IsImperialTemplateDirectoryName(leaf);
+            // If Revit's configured FamilyTemplatePath points to (or inside) an Imperial folder or a standard
+            // locale subfolder (e.g. English, Japanese, US Metric, English_I), prefer scanning the non-Imperial
+            // parent "Family Templates" root first so EN/JA preference and Imperial exclusion work cleanly.
+            bool isImperial = StarterKitSeedTemplateResolver.IsImperialDirectoryPath(trimmed);
             bool isKnownLocaleLeaf = KnownLocaleSubdirectoryNames.Contains(leaf);
 
             if (isImperial)
             {
-                AddIfUnique(candidates, seen, parent);
+                AddIfUnique(candidates, seen, FindNearestNonImperialAncestor(trimmed));
             }
             else if (isKnownLocaleLeaf)
             {
@@ -210,9 +210,9 @@ public static class StarterKitInAppBuildConfigResolver
                 string leaf = Path.GetFileName(trimmedDir);
                 string? parent = Path.GetDirectoryName(trimmedDir);
 
-                if (StarterKitProjectTemplateResolver.IsImperialTemplateDirectoryName(leaf))
+                if (StarterKitSeedTemplateResolver.IsImperialDirectoryPath(trimmedDir))
                 {
-                    AddIfUnique(candidateRoots, seen, parent);
+                    AddIfUnique(candidateRoots, seen, FindNearestNonImperialAncestor(trimmedDir));
                 }
                 else if (KnownLocaleSubdirectoryNames.Contains(leaf))
                 {
@@ -265,13 +265,16 @@ public static class StarterKitInAppBuildConfigResolver
                 trimmedDefault.EndsWith(".rte", StringComparison.OrdinalIgnoreCase))
             {
                 string? dir = Path.GetDirectoryName(trimmedDefault);
-                string dirName = string.IsNullOrWhiteSpace(dir) ? string.Empty : Path.GetFileName(dir!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 string fileName = Path.GetFileName(trimmedDefault);
-                bool looksMetric = fileName.IndexOf("Metric", StringComparison.OrdinalIgnoreCase) >= 0
-                    || fileName.IndexOf("メートル", StringComparison.Ordinal) >= 0
-                    || StarterKitProjectTemplateResolver.IsJapaneseProjectTemplateFileName(fileName);
+                bool isImperialFileName = fileName.IndexOf("_I_", StringComparison.OrdinalIgnoreCase) >= 0
+                    || fileName.IndexOf("Imperial", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool looksMetric = !isImperialFileName
+                    && (fileName.IndexOf("Metric", StringComparison.OrdinalIgnoreCase) >= 0
+                        || fileName.IndexOf("_M_", StringComparison.OrdinalIgnoreCase) >= 0
+                        || fileName.IndexOf("メートル", StringComparison.Ordinal) >= 0
+                        || StarterKitProjectTemplateResolver.IsJapaneseProjectTemplateFileName(fileName));
 
-                if (looksMetric && !StarterKitProjectTemplateResolver.IsImperialTemplateDirectoryName(dirName))
+                if (looksMetric && !StarterKitSeedTemplateResolver.IsImperialDirectoryPath(dir ?? string.Empty))
                 {
                     return Path.GetFullPath(trimmedDefault);
                 }
@@ -317,6 +320,23 @@ public static class StarterKitInAppBuildConfigResolver
         }
 
         return null;
+    }
+
+    private static string? FindNearestNonImperialAncestor(string path)
+    {
+        string? current = path;
+        while (!string.IsNullOrWhiteSpace(current) && StarterKitSeedTemplateResolver.IsImperialDirectoryPath(current!))
+        {
+            string? parent = Path.GetDirectoryName(current);
+            if (string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            current = parent;
+        }
+
+        return current;
     }
 
     private static void AddIfUnique(List<string> list, HashSet<string> seen, string? path)

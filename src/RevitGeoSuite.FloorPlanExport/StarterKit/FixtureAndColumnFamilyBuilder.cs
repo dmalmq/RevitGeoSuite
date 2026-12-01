@@ -178,5 +178,6 @@ public static class FixtureAndColumnFamilyBuilder
             source.SharedParametersFilePath,
             source.OverwriteExisting,
             source.LintBeforeReturn,
-            source.CustomSeedPaths);
+            source.CustomSeedPaths,
+            source.PreferJapaneseSeedTemplates);
 }

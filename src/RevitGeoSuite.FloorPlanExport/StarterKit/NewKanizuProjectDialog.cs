@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
@@ -139,6 +140,17 @@ public sealed class NewKanizuProjectDialog : Window
             hasEditableActiveDocument,
             defaultTemplatePath);
         bool defaultCreateFromTemplate = defaultMode == NewKanizuProjectInitializationMode.CreateFromTemplate;
+        (string initialStationName, bool initialEnableWorksharing) = StarterKitSettingsStore.ResolveInitialFieldDefaults(
+            defaultMode,
+            activeDocumentStaleSnapshot);
+
+        Closing += (_, args) =>
+        {
+            if (_isGenerating)
+            {
+                args.Cancel = true;
+            }
+        };
 
         formBody.Children.Add(MakeSectionHeader(NewKanizuProjectStrings.ModeSectionLabel(language)));
         _createFromTemplateRadio = new RadioButton
@@ -225,7 +237,7 @@ public sealed class NewKanizuProjectDialog : Window
 
         // Station metadata
         formBody.Children.Add(MakeFieldLabel(NewKanizuProjectStrings.StationNameLabel(language)));
-        _stationNameBox = MakeTextBox(activeDocumentStaleSnapshot?.DocumentTitle ?? string.Empty);
+        _stationNameBox = MakeTextBox(initialStationName);
         formBody.Children.Add(_stationNameBox);
 
         _stationCodeBox = MakeTextBox(string.Empty, bottomMargin: 0);
@@ -287,7 +299,7 @@ public sealed class NewKanizuProjectDialog : Window
         {
             Content = MakeWrappedText(NewKanizuProjectStrings.WorksharingCheckboxLabel(language)),
             Margin = new Thickness(0, 0, 0, 6),
-            IsChecked = activeDocumentStaleSnapshot?.IsWorkshared ?? false,
+            IsChecked = initialEnableWorksharing,
         };
         _createExportViewsBox = new CheckBox
         {
@@ -487,6 +499,7 @@ public sealed class NewKanizuProjectDialog : Window
             _starterKitStatusText.Visibility = Visibility.Visible;
             UpdateLayout();
             Mouse.OverrideCursor = Cursors.Wait;
+            Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
 
             result = _generateStarterKit(outputDirectory!)
                 ?? StarterKitGenerationResult.Failure(

@@ -399,9 +399,19 @@ public static class StarterKitSeedTemplateResolver
             return false;
         }
 
-        string trimmed = path.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        string leafName = Path.GetFileName(trimmed);
-        return StarterKitProjectTemplateResolver.IsImperialTemplateDirectoryName(leafName);
+        string[] segments = path.Trim().Split(
+            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+            StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (string segment in segments)
+        {
+            if (StarterKitProjectTemplateResolver.IsImperialTemplateDirectoryName(segment))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string VerifySeedExists(string path, string familyId)

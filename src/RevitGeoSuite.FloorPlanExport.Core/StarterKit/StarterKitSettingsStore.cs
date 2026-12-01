@@ -261,6 +261,24 @@ public sealed class StarterKitSettingsStore
         return NewKanizuProjectInitializationMode.InitializeOpenDocument;
     }
 
+    /// <summary>
+    /// Computes initial Station Name and Enable Worksharing field values for <c>NewKanizuProjectDialog</c>.
+    /// Only seeds from the active open document when initializing that open document; when creating a new
+    /// project from a Starter Kit <c>.rte</c>, keeps Station Name empty and Enable Worksharing unchecked so
+    /// an unrelated open workshared project never leaks its title or forces worksharing on a fresh project.
+    /// </summary>
+    public static (string StationName, bool EnableWorksharing) ResolveInitialFieldDefaults(
+        NewKanizuProjectInitializationMode initialMode,
+        StaleIdentitySnapshot? activeDocumentStaleSnapshot)
+    {
+        if (initialMode == NewKanizuProjectInitializationMode.CreateFromTemplate || activeDocumentStaleSnapshot is null)
+        {
+            return (string.Empty, false);
+        }
+
+        return (activeDocumentStaleSnapshot.DocumentTitle ?? string.Empty, activeDocumentStaleSnapshot.IsWorkshared);
+    }
+
     private Dictionary<string, string> LoadTemplatePathsInternal()
     {
         Dictionary<string, string> result = new(StringComparer.OrdinalIgnoreCase);
