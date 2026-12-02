@@ -1250,6 +1250,192 @@ export interface ReadinessStatusResponse {
   statusMessage: string
 }
 
+export interface ShellImportApplyResponse {
+  created: number
+  failed: number
+  linkFilePath?: string
+  openingsCreated: number
+  results: ShellImportApplyResultItem[]
+  skipped: number
+  ticketGatesCreated: number
+  updated: number
+  wallsCreated: number
+  warnings: ShellImportWarningItem[]
+}
+
+export interface ShellImportApplyResultItem {
+  action: string
+  buildMode: string
+  elementId?: number
+  id: string
+  kind: string
+  message: string
+  status: string
+  uniqueId: string
+}
+
+export interface ShellImportInspectRequest {
+  path: string
+}
+
+export interface ShellImportInspectResponse {
+  defaultGuardWallTypeId?: number
+  defaultPartitionWallTypeId?: number
+  defaultPerimeterWallTypeId?: number
+  existingLinkFilePath?: string
+  guardWallCount: number
+  hasExistingLinkFile: boolean
+  hostedOpeningCount: number
+  levels: ShellImportLevelMappingItem[]
+  modelLevels: GisLevelOption[]
+  openingCount: number
+  openingFamilies: ShellImportTypeOption[]
+  originLat: number
+  originLon: number
+  originTpMeters: number
+  partitionWallCount: number
+  perimeterWallCount: number
+  schemaVersion: number
+  stationName: string
+  ticketGateCount: number
+  ticketGateFamilies: ShellImportTypeOption[]
+  unhostedOpeningCount: number
+  wallCount: number
+  wallTypes: ShellImportTypeOption[]
+  warnings: ShellImportWarningItem[]
+}
+
+export interface ShellImportLevelMappingItem {
+  buildingKey: string
+  elevationDeltaMeters: number
+  kanizuElevationMeters: number
+  kanizuLevelId: string
+  kanizuLevelName: string
+  matchedElevationMeters?: number
+  matchedLevelId?: number
+  matchedLevelName: string
+  matchKind: string
+  ordinal: number
+}
+
+export interface ShellImportLevelOverride {
+  kanizuLevelId: string
+  revitLevelId: number
+}
+
+export interface ShellImportOpeningPreviewItem {
+  action: string
+  buildMode: string
+  category: string
+  doorKind: string
+  familyName: string
+  gisDoor: string
+  gisId: string
+  gisOpeningCategory: string
+  heightMeters: number
+  hostWallId?: string
+  id: string
+  levelName: string
+  name: string
+  sillHeightMeters: number
+  warningKeys: string[]
+  warnings: string[]
+  wasWidthClamped: boolean
+  widthMeters: number
+}
+
+export interface ShellImportPlanRequest {
+  doorAutoFamilyName: string
+  doorSlideFamilyName: string
+  doorSwingFamilyName: string
+  guardWallTypeId?: number
+  includeGuardWalls: boolean
+  includeOpenings: boolean
+  includePartitionWalls: boolean
+  includePerimeterWalls: boolean
+  includeTicketGates: boolean
+  levelOverrides: ShellImportLevelOverride[]
+  minWallLengthMeters?: number
+  openingFamilyName: string
+  partitionWallTypeId?: number
+  path: string
+  perimeterWallTypeId?: number
+  shutterFamilyName: string
+  ticketGateFamilyName: string
+  updateExistingOnChange: boolean
+}
+
+export interface ShellImportPreviewResponse {
+  createCount: number
+  directShapeFallbackGateCount: number
+  guardWallCount: number
+  hostedOpeningCount: number
+  levelMappings: ShellImportLevelMappingItem[]
+  openings: ShellImportOpeningPreviewItem[]
+  partitionWallCount: number
+  perimeterWallCount: number
+  skipCount: number
+  stationName: string
+  ticketGateCount: number
+  ticketGates: ShellImportTicketGatePreviewItem[]
+  totalItems: number
+  unhostedOpeningCount: number
+  unmatchedLevelCount: number
+  updateCount: number
+  wallCount: number
+  walls: ShellImportWallPreviewItem[]
+  warnings: ShellImportWarningItem[]
+}
+
+export interface ShellImportTicketGatePreviewItem {
+  action: string
+  buildMode: string
+  depthMeters: number
+  familyName: string
+  familyTypeName: string
+  gisId: string
+  heightMeters: number
+  id: string
+  laneCount: number
+  levelName: string
+  name: string
+  warningKeys: string[]
+  warnings: string[]
+  widthMeters: number
+}
+
+export interface ShellImportTypeOption {
+  familyName: string
+  id: number
+  isStarterKit: boolean
+  name: string
+  thicknessMeters?: number
+}
+
+export interface ShellImportWallPreviewItem {
+  action: string
+  buildMode: string
+  gisId: string
+  heightMeters: number
+  hostedOpeningCount: number
+  id: string
+  lengthMeters: number
+  levelName: string
+  thicknessMeters: number
+  wallClass: string
+  wallTypeName: string
+  warningKeys: string[]
+  warnings: string[]
+}
+
+export interface ShellImportWarningItem {
+  code: string
+  itemId: string
+  localizationKey: string
+  message: string
+  severity: string
+}
+
 export interface StationSendLayerChange {
   added: number
   edited: number
