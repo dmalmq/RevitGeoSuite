@@ -254,7 +254,7 @@ internal static class ShellImportWork
         }
 
         List<WallType> basicWallTypes = CollectBasicWallTypes(doc);
-        WallType? fallbackWallType = basicWallTypes.FirstOrDefault();
+        WallType? fallbackWallType = SelectDefaultFallbackWallType(basicWallTypes);
 
         WallType? selectedPerimeter = ResolveSelectedWallType(
             doc,
@@ -1988,6 +1988,56 @@ internal static class ShellImportWork
         return name.StartsWith("KNZ_Wall", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsGuardWallType(WallType wt)
+    {
+        string name = wt.Name ?? string.Empty;
+        return name.IndexOf("KNZ_Wall_GlassGuard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               name.IndexOf("GlassGuard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               name.IndexOf("Guard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+               name.IndexOf("手すり", StringComparison.Ordinal) >= 0;
+    }
+
+    private static WallType? SelectDefaultFallbackWallType(List<WallType> basicWallTypes)
+    {
+        if (basicWallTypes.Count == 0)
+        {
+            return null;
+        }
+
+        List<WallType> nonGuard = basicWallTypes.Where(wt => !IsGuardWallType(wt)).ToList();
+        if (nonGuard.Count == 0)
+        {
+            return basicWallTypes[0];
+        }
+
+        return nonGuard.FirstOrDefault(IsStarterKitWallType)
+            ?? SelectClosestThicknessWallType(nonGuard, targetThicknessMeters: 0.20d)
+            ?? nonGuard[0];
+    }
+
+    private static WallType? SelectClosestThicknessWallType(List<WallType> candidates, double targetThicknessMeters)
+    {
+        WallType? best = null;
+        double bestDelta = double.MaxValue;
+        foreach (WallType wt in candidates)
+        {
+            double thicknessMeters = wt.Width * VerticalImportReferenceFrame.FeetToMeters;
+            if (thicknessMeters <= 0.005d || double.IsNaN(thicknessMeters) || double.IsInfinity(thicknessMeters))
+            {
+                continue;
+            }
+
+            double delta = Math.Abs(thicknessMeters - targetThicknessMeters);
+            if (delta < bestDelta)
+            {
+                bestDelta = delta;
+                best = wt;
+            }
+        }
+
+        return best;
+    }
+
     private static WallType? SelectDefaultWallType(
         List<WallType> basicWallTypes,
         string exactName,
@@ -2007,36 +2057,60 @@ internal static class ShellImportWork
 
         if (wallClass == StationWallClass.Guard)
         {
-            WallType? guardMatch = basicWallTypes.FirstOrDefault(wt =>
-                (wt.Name ?? string.Empty).IndexOf("Guard", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                (wt.Name ?? string.Empty).IndexOf("Glass", StringComparison.OrdinalIgnoreCase) >= 0);
+            WallType? guardMatch = basicWallTypes.FirstOrDefault(IsGuardWallType)
+                ?? basicWallTypes.FirstOrDefault(wt => (wt.Name ?? string.Empty).IndexOf("Glass", StringComparison.OrdinalIgnoreCase) >= 0);
             if (guardMatch is not null)
             {
                 return guardMatch;
             }
+
+            return SelectClosestThicknessWallType(basicWallTypes, targetThicknessMeters: 0.06d)
+                ?? basicWallTypes[0];
         }
-        else if (wallClass == StationWallClass.Perimeter)
+
+        // Never default Perimeter or Partition walls to a glazed guard/balustrade wall (e.g. KNZ_Wall_GlassGuard_1100)
+        // when any non-guard Basic WallType exists in the model.
+        List<WallType> nonGuard = basicWallTypes.Where(wt => !IsGuardWallType(wt)).ToList();
+        if (nonGuard.Count == 0)
         {
-            WallType? perimeterMatch = basicWallTypes.FirstOrDefault(wt =>
+            return basicWallTypes[0];
+        }
+
+        if (wallClass == StationWallClass.Perimeter)
+        {
+            WallType? perimeterMatch = nonGuard.FirstOrDefault(wt =>
                 (wt.Name ?? string.Empty).IndexOf("Perimeter", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                (wt.Name ?? string.Empty).IndexOf("Exterior", StringComparison.OrdinalIgnoreCase) >= 0);
+                (wt.Name ?? string.Empty).IndexOf("Exterior", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (wt.Name ?? string.Empty).IndexOf("外壁", StringComparison.Ordinal) >= 0 ||
+                (wt.Name ?? string.Empty).IndexOf("外周", StringComparison.Ordinal) >= 0);
             if (perimeterMatch is not null)
             {
                 return perimeterMatch;
             }
+
+            return nonGuard.FirstOrDefault(IsStarterKitWallType)
+                ?? SelectClosestThicknessWallType(nonGuard, targetThicknessMeters: 0.25d)
+                ?? nonGuard[0];
         }
-        else if (wallClass == StationWallClass.Partition)
+
+        if (wallClass == StationWallClass.Partition)
         {
-            WallType? partitionMatch = basicWallTypes.FirstOrDefault(wt =>
+            WallType? partitionMatch = nonGuard.FirstOrDefault(wt =>
                 (wt.Name ?? string.Empty).IndexOf("Partition", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                (wt.Name ?? string.Empty).IndexOf("Interior", StringComparison.OrdinalIgnoreCase) >= 0);
+                (wt.Name ?? string.Empty).IndexOf("Interior", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (wt.Name ?? string.Empty).IndexOf("間仕切", StringComparison.Ordinal) >= 0 ||
+                (wt.Name ?? string.Empty).IndexOf("内壁", StringComparison.Ordinal) >= 0);
             if (partitionMatch is not null)
             {
                 return partitionMatch;
             }
+
+            return nonGuard.FirstOrDefault(IsStarterKitWallType)
+                ?? SelectClosestThicknessWallType(nonGuard, targetThicknessMeters: 0.15d)
+                ?? nonGuard[0];
         }
 
-        return basicWallTypes.FirstOrDefault(IsStarterKitWallType) ?? basicWallTypes[0];
+        return nonGuard.FirstOrDefault(IsStarterKitWallType) ?? nonGuard[0];
     }
 
     private static WallType? ResolveSelectedWallType(
@@ -2086,7 +2160,7 @@ internal static class ShellImportWork
             return byFallbackId;
         }
 
-        return defaultFallback ?? basicWallTypes.FirstOrDefault();
+        return defaultFallback ?? SelectDefaultFallbackWallType(basicWallTypes);
     }
 
     private static List<FamilySymbol> CollectDoorFamilySymbols(Document doc)
@@ -2191,9 +2265,10 @@ internal static class ShellImportWork
                 StringComparison.OrdinalIgnoreCase);
 
             bool looksLikeTicketGate = isStarterKit ||
+                familyName.IndexOf("KNZ_FIX_TicketGate", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 familyName.IndexOf("TicketGate", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 familyName.IndexOf("Turnstile", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                familyName.IndexOf("KNZ_FIX_", StringComparison.OrdinalIgnoreCase) >= 0;
+                familyName.IndexOf("改札", StringComparison.Ordinal) >= 0;
 
             if (!looksLikeTicketGate)
             {

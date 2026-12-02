@@ -343,6 +343,16 @@
     openingFamilies = []
     ticketGateFamilies = []
     hasExistingLinkFile = false
+    inspectCounts = {
+      walls: 0,
+      perimeter: 0,
+      partition: 0,
+      guard: 0,
+      openings: 0,
+      hostedOpenings: 0,
+      unhostedOpenings: 0,
+      ticketGates: 0
+    }
     inspectWarnings = []
     levelSelectionByKanizuId = {}
     perimeterWallTypeId = ''
