@@ -1823,6 +1823,9 @@ export interface RpcMethods {
   'plateau.onlineImport': { request: PlateauOnlineImportRequest; response: JobStarted }
   'plateau.scanFolder': { request: PlateauScanRequest; response: JobStarted }
   'readiness.getStatus': { request: ReadinessStatusRequest; response: ReadinessStatusResponse }
+  'shellImport.apply': { request: ShellImportPlanRequest; response: ShellImportApplyResponse }
+  'shellImport.inspect': { request: ShellImportInspectRequest; response: ShellImportInspectResponse }
+  'shellImport.preview': { request: ShellImportPlanRequest; response: ShellImportPreviewResponse }
   'station.send.getState': { request: StationSendStateRequest; response: StationSendStateResponse }
   'station.send.run': { request: StationSendRunRequest; response: JobStarted }
   'tiles3d.export': { request: Tiles3DExportRequest; response: JobStarted }

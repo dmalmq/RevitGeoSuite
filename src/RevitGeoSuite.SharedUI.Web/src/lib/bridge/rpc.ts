@@ -48,6 +48,7 @@ const NO_TIMEOUT_METHODS = new Set<string>([
   'floorplan.preview.discardAssignments',
   'unitFloors.create',
   'verticalImport.apply',
+  'shellImport.apply',
   'gisStandard.setup',
   'gisStandard.prepareTemplate',
   'gisStandard.fixFloorTypes',
@@ -73,6 +74,7 @@ function resolveTimeoutMs(method: string): number | null {
     method.startsWith('floorplan.') ||
     method.startsWith('unitFloors.') ||
     method.startsWith('verticalImport.') ||
+    method.startsWith('shellImport.') ||
     method === 'gisStandard.inspect' ||
     method === 'gisStandard.templateReadiness' ||
     method === 'gisStandard.validateRfaFolder' ||

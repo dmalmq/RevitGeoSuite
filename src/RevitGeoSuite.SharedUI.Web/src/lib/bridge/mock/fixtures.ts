@@ -751,9 +751,11 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     'tiles3d.export.prepare': { crs: 'JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)', elementCount: 4_812, triangleCount: 1_284_330, geoidOffsetMeters: 36.71, warnings: ['3 elements have no geometry in the 3D view and are skipped.'] },
     'citygml.export.prepare': { crs: 'JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)', featureCount: 1_206, warnings: [] },
     'dialog.openFolder': { path: 'C:\\Data\\PLATEAU\\13100_tokyo23-ku_2023' },
-    'dialog.openFile': (payload: { filter?: string }) =>
+    'dialog.openFile': (payload: { filter?: string; title?: string }) =>
       payload?.filter === 'json'
-        ? { path: 'C:\\Data\\Kanizu\\vertical_circulation.json', paths: ['C:\\Data\\Kanizu\\vertical_circulation.json'] }
+        ? payload?.title?.toLowerCase().includes('shell')
+          ? { path: 'C:\\Data\\Kanizu\\station_shell.json', paths: ['C:\\Data\\Kanizu\\station_shell.json'] }
+          : { path: 'C:\\Data\\Kanizu\\vertical_circulation.json', paths: ['C:\\Data\\Kanizu\\vertical_circulation.json'] }
         : { paths: ['C:\\Data\\GIS\\concourse_units.gpkg'] },
     'verticalImport.inspect': () => ({
       stationName: 'Demo Station',
@@ -838,6 +840,100 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
         { id: 'shaft:ev1', kind: 'elevator', action: 'Create', status: 'Created', elementId: 9005, uniqueId: 'u-ev-1', buildMode: 'FamilyInstance', message: '' },
         { id: 'void:1f:st1', kind: 'void', action: 'Create', status: 'Created', elementId: 9006, uniqueId: 'u-void-1', buildMode: 'Opening', message: '' },
         { id: 'void:1f:ev1', kind: 'void', action: 'Create', status: 'Created', elementId: 9007, uniqueId: 'u-void-2', buildMode: 'Opening', message: '' }
+      ],
+      warnings: []
+    }),
+    'shellImport.inspect': () => ({
+      stationName: 'Demo Station',
+      schemaVersion: 1,
+      originLon: 139.7671,
+      originLat: 35.6812,
+      originTpMeters: 3.5,
+      levels: [
+        { kanizuLevelId: 'b1f', kanizuLevelName: 'B1F', buildingKey: 'main', ordinal: -1, kanizuElevationMeters: -5.0, matchedLevelId: 30, matchedLevelName: 'B1', matchedElevationMeters: -5.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 },
+        { kanizuLevelId: '1f', kanizuLevelName: '1F', buildingKey: 'main', ordinal: 0, kanizuElevationMeters: 0.0, matchedLevelId: 31, matchedLevelName: '1F', matchedElevationMeters: 0.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 }
+      ],
+      modelLevels: gisOptions.levels,
+      wallTypes: [
+        { id: 901, name: 'KNZ_Wall_Perimeter_250', familyName: 'Basic Wall', thicknessMeters: 0.25, isStarterKit: true },
+        { id: 902, name: 'KNZ_Wall_Partition_150', familyName: 'Basic Wall', thicknessMeters: 0.15, isStarterKit: true },
+        { id: 903, name: 'KNZ_Wall_GlassGuard_1100', familyName: 'Basic Wall', thicknessMeters: 0.06, isStarterKit: true },
+        { id: 904, name: 'Generic - 200mm', familyName: 'Basic Wall', thicknessMeters: 0.2, isStarterKit: false }
+      ],
+      openingFamilies: [
+        { id: 911, name: 'KNZ_OPEN_DoorSwing', familyName: 'KNZ_OPEN_DoorSwing', isStarterKit: true },
+        { id: 912, name: 'KNZ_OPEN_DoorAuto', familyName: 'KNZ_OPEN_DoorAuto', isStarterKit: true },
+        { id: 913, name: 'KNZ_OPEN_Opening', familyName: 'KNZ_OPEN_Opening', isStarterKit: true }
+      ],
+      ticketGateFamilies: [
+        { id: 921, name: '5-Lane', familyName: 'KNZ_FIX_TicketGateBank', isStarterKit: true }
+      ],
+      defaultPerimeterWallTypeId: 901,
+      defaultPartitionWallTypeId: 902,
+      defaultGuardWallTypeId: 903,
+      wallCount: 3,
+      perimeterWallCount: 1,
+      partitionWallCount: 1,
+      guardWallCount: 1,
+      openingCount: 2,
+      hostedOpeningCount: 1,
+      unhostedOpeningCount: 1,
+      ticketGateCount: 1,
+      hasExistingLinkFile: false,
+      existingLinkFilePath: undefined,
+      warnings: []
+    }),
+    'shellImport.preview': () => ({
+      stationName: 'Demo Station',
+      totalItems: 6,
+      createCount: 5,
+      updateCount: 0,
+      skipCount: 1,
+      wallCount: 3,
+      perimeterWallCount: 1,
+      partitionWallCount: 1,
+      guardWallCount: 1,
+      hostedOpeningCount: 1,
+      unhostedOpeningCount: 1,
+      ticketGateCount: 1,
+      directShapeFallbackGateCount: 0,
+      unmatchedLevelCount: 0,
+      levelMappings: [
+        { kanizuLevelId: 'b1f', kanizuLevelName: 'B1F', buildingKey: 'main', ordinal: -1, kanizuElevationMeters: -5.0, matchedLevelId: 30, matchedLevelName: 'B1', matchedElevationMeters: -5.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 },
+        { kanizuLevelId: '1f', kanizuLevelName: '1F', buildingKey: 'main', ordinal: 0, kanizuElevationMeters: 0.0, matchedLevelId: 31, matchedLevelName: '1F', matchedElevationMeters: 0.0, matchKind: 'NormalizedName', elevationDeltaMeters: 0 }
+      ],
+      walls: [
+        { id: 'wall:1f:w1', wallClass: 'perimeter', buildMode: 'NativeBasicWall', action: 'Create', levelName: '1F', lengthMeters: 18.5, thicknessMeters: 0.25, heightMeters: 4.0, wallTypeName: 'KNZ_Wall_Perimeter_250', hostedOpeningCount: 1, gisId: 'wall:1f:w1', warningKeys: [], warnings: [] },
+        { id: 'wall:1f:w2', wallClass: 'partition', buildMode: 'NativeBasicWall', action: 'Create', levelName: '1F', lengthMeters: 9.2, thicknessMeters: 0.15, heightMeters: 3.6, wallTypeName: 'KNZ_Wall_Partition_150', hostedOpeningCount: 0, gisId: 'wall:1f:w2', warningKeys: [], warnings: [] },
+        { id: 'wall:1f:w3', wallClass: 'guard', buildMode: 'NativeBasicWall', action: 'Create', levelName: '1F', lengthMeters: 6.4, thicknessMeters: 0.06, heightMeters: 1.1, wallTypeName: 'KNZ_Wall_GlassGuard_1100', hostedOpeningCount: 0, gisId: 'wall:1f:w3', warningKeys: [], warnings: [] }
+      ],
+      openings: [
+        { id: 'open:1f:d1', name: 'Main Entrance', doorKind: 'auto', category: 'pedestrian.principal', buildMode: 'HostedDoorFamily', action: 'Create', levelName: '1F', hostWallId: 'wall:1f:w1', widthMeters: 2.4, heightMeters: 2.4, sillHeightMeters: 0.0, wasWidthClamped: false, familyName: 'KNZ_OPEN_DoorAuto', gisId: 'op-001', gisDoor: 'automatic', gisOpeningCategory: 'pedestrian.principal', warningKeys: [], warnings: [] },
+        { id: 'open:1f:tg1', name: 'Central Fareline', doorKind: 'transit_gate', category: 'pedestrian.transit', buildMode: 'UnhostedOpening', action: 'SkipUnhosted', levelName: '1F', hostWallId: undefined, widthMeters: 5.2, heightMeters: 2.4, sillHeightMeters: 0.0, wasWidthClamped: false, familyName: 'KNZ_OPEN_Opening', gisId: 'op-002', gisDoor: 'open', gisOpeningCategory: 'pedestrian.transit', warningKeys: ['shellImport.warn.openingUnhosted'], warnings: ['Opening has no host wall and will be skipped as an unhosted opening.'] }
+      ],
+      ticketGates: [
+        { id: 'tg:1f:central', name: 'Central Gates', buildMode: 'FamilyInstance', action: 'Create', levelName: '1F', widthMeters: 5.04, depthMeters: 1.6, heightMeters: 1.02, laneCount: 5, familyName: 'KNZ_FIX_TicketGateBank', familyTypeName: '5-Lane', gisId: 'tg-001', warningKeys: [], warnings: [] }
+      ],
+      warnings: [
+        { code: 'SH-OP-001', localizationKey: 'shellImport.warn.openingUnhosted', itemId: 'open:1f:tg1', severity: 'Info', message: 'Opening has no host wall and will be skipped as an unhosted opening.' }
+      ]
+    }),
+    'shellImport.apply': () => ({
+      created: 5,
+      updated: 0,
+      skipped: 1,
+      failed: 0,
+      wallsCreated: 3,
+      openingsCreated: 1,
+      ticketGatesCreated: 1,
+      linkFilePath: 'C:\\Data\\Kanizu\\station_shell.shell-import.json',
+      results: [
+        { id: 'wall:1f:w1', kind: 'wall', action: 'Create', status: 'Created', elementId: 9101, uniqueId: 'u-w-1', buildMode: 'NativeBasicWall', message: '' },
+        { id: 'wall:1f:w2', kind: 'wall', action: 'Create', status: 'Created', elementId: 9102, uniqueId: 'u-w-2', buildMode: 'NativeBasicWall', message: '' },
+        { id: 'wall:1f:w3', kind: 'wall', action: 'Create', status: 'Created', elementId: 9103, uniqueId: 'u-w-3', buildMode: 'NativeBasicWall', message: '' },
+        { id: 'open:1f:d1', kind: 'opening', action: 'Create', status: 'Created', elementId: 9104, uniqueId: 'u-op-1', buildMode: 'HostedDoorFamily', message: '' },
+        { id: 'open:1f:tg1', kind: 'opening', action: 'SkipUnhosted', status: 'Skipped', elementId: undefined, uniqueId: '', buildMode: 'UnhostedOpening', message: 'SkipUnhosted' },
+        { id: 'tg:1f:central', kind: 'ticket_gate', action: 'Create', status: 'Created', elementId: 9105, uniqueId: 'u-tg-1', buildMode: 'FamilyInstance', message: '' }
       ],
       warnings: []
     }),
