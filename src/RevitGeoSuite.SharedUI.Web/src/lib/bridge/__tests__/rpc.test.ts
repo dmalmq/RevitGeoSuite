@@ -217,7 +217,8 @@ describe('rpc bridge', () => {
         'georeference.revert',
         'floorplan.run',
         'unitFloors.create',
-        'verticalImport.apply'
+        'verticalImport.apply',
+        'shellImport.apply'
       ]
 
       const pending = exemptMethods.map((method) => ({

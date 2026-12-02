@@ -46,6 +46,12 @@
       icon: 'route',
       title: $t('Import.Source.VerticalCirculation.Title', 'Vertical circulation from Kanizu'),
       description: $t('Import.Source.VerticalCirculation.Description', 'Build native Revit stairs, escalators, elevators, and stairwell cutouts from vertical_circulation.json')
+    },
+    {
+      id: 'shell',
+      icon: 'building',
+      title: $t('Import.Source.StationShell.Title', 'Station shell from Kanizu'),
+      description: $t('Import.Source.StationShell.Description', 'Build native Revit walls, wall-hosted doors/openings, and ticket-gate banks from station_shell.json')
     }
   ])
 </script>
