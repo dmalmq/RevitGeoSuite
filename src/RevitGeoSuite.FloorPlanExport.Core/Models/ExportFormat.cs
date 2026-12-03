@@ -4,4 +4,5 @@ public enum ExportFormat
 {
     GeoPackage,
     Shapefile,
+    LegacyShapefile,
 }

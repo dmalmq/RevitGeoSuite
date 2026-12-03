@@ -113,6 +113,8 @@ public sealed class ExporterSettingsPayload
 
     public string OutputFormat { get; set; } = "geopackage";
 
+    public string OutputNamePrefix { get; set; } = string.Empty;
+
     public string IncrementalExportMode { get; set; } = "all";
 
     public string PackagingMode { get; set; } = "perFeature";

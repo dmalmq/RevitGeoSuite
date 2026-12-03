@@ -123,6 +123,7 @@ public sealed class FloorPlanHeadlessExporter
             settings.UnitCategories)
         {
             OutputFormat = outputFormatOverride ?? settings.OutputFormat,
+            OutputNamePrefix = settings.OutputNamePrefix,
         };
 
         string projectKey = DocumentProjectKeyBuilder.Create(_document);

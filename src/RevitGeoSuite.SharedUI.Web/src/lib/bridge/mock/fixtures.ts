@@ -120,6 +120,7 @@ const settings: ExporterSettingsPayload = {
   openOutputFolder: true,
   outputDirectory: 'C:\\Exports\\TokyoStation',
   outputFormat: 'geopackage',
+  outputNamePrefix: '',
   packagingMode: 'single',
   roomCategoryParameterName: 'Category',
   sectionBoxAboveFloorMeters: 2,

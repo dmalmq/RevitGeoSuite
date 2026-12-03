@@ -160,6 +160,7 @@ public sealed class ExportWorkflowCoordinator
             rules,
             requireCompleteLinkCoverage);
         session.OutputFormat = request.OutputFormat;
+        session.OutputNamePrefix = request.OutputNamePrefix;
 
         // Validation feeds diagnostics only. The wizard surfaces readiness inline at Preview,
         // so there are no blocking readiness/validation dialogs in this core path.

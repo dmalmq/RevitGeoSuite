@@ -49,6 +49,7 @@
     targetEpsg: 4326,
     coordinateMode: 'shared',
     outputFormat: 'geopackage',
+    outputNamePrefix: '',
     incrementalExportMode: 'all',
     packagingMode: 'perFeature',
     selectedViewIds: [],
@@ -800,7 +801,12 @@
   $: filteredCrsPresets = crsSearch.length === 0
     ? crsPresets
     : crsPresets.filter(p => p.label.toLowerCase().includes(crsSearch.toLowerCase()) || String(p.epsg).includes(crsSearch))
-  $: exportSummary = `${format($t('Exporter.Summary', '{0} view(s) · {1} feature type(s) · {2}'), settings.selectedViewIds.length, selectedFeatureCount, settings.outputFormat === 'geopackage' ? 'GeoPackage' : 'Shapefile')}${settings.outputDirectory ? ` → ${settings.outputDirectory}` : ''}`
+  $: outputFormatLabel = settings.outputFormat === 'geopackage'
+    ? 'GeoPackage'
+    : settings.outputFormat === 'legacy_shapefile'
+      ? $t('Exporter.LegacyShapefile', 'Legacy Shapefile (Space/Floor)')
+      : 'Shapefile'
+  $: exportSummary = `${format($t('Exporter.Summary', '{0} view(s) · {1} feature type(s) · {2}'), settings.selectedViewIds.length, selectedFeatureCount, outputFormatLabel)}${settings.outputDirectory ? ` → ${settings.outputDirectory}` : ''}`
   $: if (settings.selectedViewIds.length > 0) viewError = ''
   $: if (settings.outputDirectory.trim()) outputError = ''
   $: if (selectedFeatureCount > 0) featureError = ''

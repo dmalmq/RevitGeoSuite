@@ -196,7 +196,13 @@ public sealed class FloorPlanExportSession : IDisposable
                 ? JapanPlaneRectangular.NormalizeEpsg(payloadTargetEpsg)
                 : ProjectInfo.DefaultTargetEpsg,
             CoordinateMode = settings.CoordinateMode == CoordinateExportMode.ConvertToTargetCrs ? "convert" : "shared",
-            OutputFormat = settings.OutputFormat == ExportFormat.Shapefile ? "shapefile" : "geopackage",
+            OutputFormat = settings.OutputFormat switch
+            {
+                ExportFormat.Shapefile => "shapefile",
+                ExportFormat.LegacyShapefile => "legacy_shapefile",
+                _ => "geopackage",
+            },
+            OutputNamePrefix = settings.OutputNamePrefix?.Trim() ?? string.Empty,
             IncrementalExportMode = settings.IncrementalExportMode == IncrementalExportMode.ChangedViewsOnly ? "changed" : "all",
             PackagingMode = settings.PackagingMode switch
             {
@@ -335,7 +341,13 @@ public sealed class FloorPlanExportSession : IDisposable
             ActiveValidationPolicyProfileName = ValidationPolicyProfile.ResolveActiveName(validationPolicyProfiles, payload.ActiveValidationPolicyProfileName),
             PreviewBasemapUrlTemplate = _baseSettings.PreviewBasemapUrlTemplate,
             PreviewBasemapAttribution = _baseSettings.PreviewBasemapAttribution,
-            OutputFormat = payload.OutputFormat == "shapefile" ? ExportFormat.Shapefile : ExportFormat.GeoPackage,
+            OutputFormat = payload.OutputFormat switch
+            {
+                "shapefile" => ExportFormat.Shapefile,
+                "legacy_shapefile" => ExportFormat.LegacyShapefile,
+                _ => ExportFormat.GeoPackage,
+            },
+            OutputNamePrefix = payload.OutputNamePrefix?.Trim() ?? string.Empty,
         };
     }
 
@@ -399,6 +411,7 @@ public sealed class FloorPlanExportSession : IDisposable
             settings.UnitCategories)
         {
             OutputFormat = settings.OutputFormat,
+            OutputNamePrefix = settings.OutputNamePrefix?.Trim() ?? string.Empty,
         };
     }
 
@@ -919,6 +932,7 @@ public sealed class FloorPlanExportSession : IDisposable
                 : payload.TargetEpsg,
             CoordinateMode = payload.CoordinateMode,
             OutputFormat = payload.OutputFormat,
+            OutputNamePrefix = payload.OutputNamePrefix ?? string.Empty,
             IncrementalExportMode = payload.IncrementalExportMode,
             PackagingMode = payload.PackagingMode,
             SelectedViewIds = payload.SelectedViewIds?.ToList() ?? new List<long>(),
