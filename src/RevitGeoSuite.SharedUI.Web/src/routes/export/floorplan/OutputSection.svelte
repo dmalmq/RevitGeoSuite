@@ -23,13 +23,21 @@
         <Button icon="folder-open" onclick={browseOutput}>{$t('Exporter.Browse', 'Browse...')}</Button>
       </div>
     </Field>
+    <Field label={$t('Exporter.OutputNamePrefix', 'Layer name prefix')} id="floorplan-output-name-prefix">
+      <Input
+        id="floorplan-output-name-prefix"
+        placeholder={$t('Exporter.OutputNamePrefix.Placeholder', 'Defaults to Revit file name')}
+        bind:value={settings.outputNamePrefix}
+      />
+    </Field>
     <Field label={$t('Exporter.OutputFormat', 'Output format')}>
       <Segmented
         label={$t('Exporter.OutputFormat', 'Output format')}
         value={settings.outputFormat}
         options={[
           { value: 'geopackage', label: $t('Exporter.GeoPackage', 'GeoPackage (.gpkg)') },
-          { value: 'shapefile', label: $t('Exporter.Shapefile', 'Shapefile (.shp)') }
+          { value: 'shapefile', label: $t('Exporter.Shapefile', 'Shapefile (.shp)') },
+          { value: 'legacy_shapefile', label: $t('Exporter.LegacyShapefile', 'Legacy Shapefile (Space/Floor)') }
         ]}
         onchange={(outputFormat) => (settings = { ...settings, outputFormat })}
       />

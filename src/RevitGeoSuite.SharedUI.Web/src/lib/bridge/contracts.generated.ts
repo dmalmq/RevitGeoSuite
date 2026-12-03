@@ -241,6 +241,7 @@ export interface ExporterSettingsPayload {
   openOutputFolder: boolean
   outputDirectory: string
   outputFormat: string
+  outputNamePrefix: string
   packagingMode: string
   roomCategoryParameterName: string
   sectionBoxAboveFloorMeters: number

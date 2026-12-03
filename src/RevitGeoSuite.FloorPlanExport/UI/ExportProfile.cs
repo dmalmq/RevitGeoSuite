@@ -79,6 +79,8 @@ public sealed class ExportProfile
 
     public ExportFormat OutputFormat { get; set; } = ExportFormat.GeoPackage;
 
+    public string OutputNamePrefix { get; set; } = string.Empty;
+
     public ExportDialogSettings ToSettings()
     {
         List<SchemaProfile> schemaProfiles = CloneSchemaProfiles(SchemaProfiles);
@@ -119,6 +121,7 @@ public sealed class ExportProfile
             ValidationPolicyProfiles = validationPolicyProfiles,
             ActiveValidationPolicyProfileName = ValidationPolicyProfile.ResolveActiveName(validationPolicyProfiles, ActiveValidationPolicyProfileName),
             OutputFormat = OutputFormat,
+            OutputNamePrefix = OutputNamePrefix?.Trim() ?? string.Empty,
         };
     }
 
@@ -170,6 +173,7 @@ public sealed class ExportProfile
             ValidationPolicyProfiles = validationPolicyProfiles,
             ActiveValidationPolicyProfileName = ValidationPolicyProfile.ResolveActiveName(validationPolicyProfiles, settings.ActiveValidationPolicyProfileName),
             OutputFormat = settings.OutputFormat,
+            OutputNamePrefix = settings.OutputNamePrefix?.Trim() ?? string.Empty,
         };
     }
 

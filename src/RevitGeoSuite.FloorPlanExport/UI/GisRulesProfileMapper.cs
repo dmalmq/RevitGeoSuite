@@ -175,6 +175,7 @@ internal static class GisRulesProfileMapper
             settings.UnitCategories)
         {
             OutputFormat = request.OutputFormat,
+            OutputNamePrefix = request.OutputNamePrefix,
         };
     }
 

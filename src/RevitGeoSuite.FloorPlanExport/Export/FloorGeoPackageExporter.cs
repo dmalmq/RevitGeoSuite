@@ -374,8 +374,10 @@ public sealed class FloorGeoPackageExporter
         int completedSteps = 0;
         progressCallback?.Invoke(new ExportProgressUpdate(0, totalSteps, "Preparing export..."));
 
+        bool isShapefile = session.OutputFormat is ExportFormat.Shapefile or ExportFormat.LegacyShapefile;
+        bool isLegacyShapefile = session.OutputFormat == ExportFormat.LegacyShapefile;
         GpkgWriter? gpkgWriter = session.OutputFormat == ExportFormat.GeoPackage ? new GpkgWriter() : null;
-        ShapefileWriter? shpWriter = session.OutputFormat == ExportFormat.Shapefile ? new ShapefileWriter() : null;
+        ShapefileWriter? shpWriter = isShapefile ? new ShapefileWriter() : null;
 
         foreach (ArtifactPlan plan in artifactPlans)
         {
@@ -391,7 +393,11 @@ public sealed class FloorGeoPackageExporter
             progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Writing {plan.ArtifactName}..."));
 
             ExportLayer[] layers = plan.Layers
-                .Select(layerPlan => PrepareLayerForWrite(layerPlan.Layer, shouldTransform, sourceCoordinateSystem, targetCoordinateSystem))
+                .Select(layerPlan =>
+                {
+                    ExportLayer prepared = PrepareLayerForWrite(layerPlan.Layer, shouldTransform, sourceCoordinateSystem, targetCoordinateSystem);
+                    return isLegacyShapefile ? LegacyShapefileLayerConverter.Convert(prepared) : prepared;
+                })
                 .ToArray();
 
             if (shpWriter != null)
@@ -578,6 +584,7 @@ public sealed class FloorGeoPackageExporter
         {
             $"featureTypes:{session.FeatureTypes}",
             ExportArtifactReuse.BuildOutputFormatFingerprintInput(session.OutputFormat),
+            $"outputNamePrefix:{session.OutputNamePrefix}",
             $"coordinateMode:{session.CoordinateMode}",
             $"targetEpsg:{session.TargetEpsg}",
             $"outputEpsg:{session.OutputEpsg}",
@@ -611,9 +618,28 @@ public sealed class FloorGeoPackageExporter
 
     private static List<ArtifactPlan> BuildArtifactPlans(PreparedExportSession session)
     {
-        string safeModelName = SanitizeFileName(session.SourceModelName);
-        bool isShapefile = session.OutputFormat == ExportFormat.Shapefile;
+        string rawModelPrefix = !string.IsNullOrWhiteSpace(session.OutputNamePrefix)
+            ? session.OutputNamePrefix
+            : session.SourceModelName;
+        string safeModelName = SanitizeFileName(rawModelPrefix);
+        bool isShapefile = session.OutputFormat is ExportFormat.Shapefile or ExportFormat.LegacyShapefile;
+        bool isLegacyShapefile = session.OutputFormat == ExportFormat.LegacyShapefile;
         string ext = isShapefile ? ".shp" : ".gpkg";
+        string FormatLayerName(string layerName) => isLegacyShapefile
+            ? LegacyShapefileLayerConverter.LegacyLayerName(layerName)
+            : layerName;
+        string FormatViewFloorSegment(PreparedViewExportData viewData) => isLegacyShapefile
+            ? SanitizeFileName(LegacyShapefileLayerConverter.ResolveFloorToken(
+                viewData.Level?.Name,
+                viewData.View?.Name,
+                TryReadLevelOrdinal(viewData)))
+            : SanitizeFileName(viewData.View.Name);
+        string FormatLevelSegment(PreparedViewExportData representative) => isLegacyShapefile
+            ? SanitizeFileName(LegacyShapefileLayerConverter.ResolveFloorToken(
+                representative.Level?.Name,
+                representative.View?.Name,
+                TryReadLevelOrdinal(representative)))
+            : $"{SanitizeFileName(representative.Level.Name)}_level";
         HashSet<string> usedFileStems = new(StringComparer.OrdinalIgnoreCase);
         List<ArtifactPlan> plans = new();
 
@@ -624,7 +650,7 @@ public sealed class FloorGeoPackageExporter
                 {
                     string fileStem = BuildUniqueFileStem(
                         safeModelName,
-                        SanitizeFileName(viewData.View.Name),
+                        FormatViewFloorSegment(viewData),
                         viewData.View.Id.Value,
                         usedFileStems);
                     foreach ((string layerName, ExportLayer layer) in GetLayerEntries(session.FeatureTypes, viewData))
@@ -634,14 +660,15 @@ public sealed class FloorGeoPackageExporter
                             continue;
                         }
 
-                        string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}_{layerName}{ext}");
+                        string outputLayerName = FormatLayerName(layerName);
+                        string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}_{outputLayerName}{ext}");
                         plans.Add(new ArtifactPlan(
-                            $"view:{viewData.View.Id.Value}|layer:{layerName}",
+                            $"view:{viewData.View.Id.Value}|layer:{outputLayerName}",
                             Path.GetFileName(outputFilePath),
                             outputFilePath,
                             session.PackageOptions.PackagingMode,
                             new[] { viewData },
-                            new[] { new ArtifactLayerPlan(layerName, layer) }));
+                            new[] { new ArtifactLayerPlan(outputLayerName, layer) }));
                     }
                 }
 
@@ -660,21 +687,22 @@ public sealed class FloorGeoPackageExporter
 
                     string fileStem = BuildUniqueFileStem(
                         safeModelName,
-                        SanitizeFileName(viewData.View.Name),
+                        FormatViewFloorSegment(viewData),
                         viewData.View.Id.Value,
                         usedFileStems);
                     if (isShapefile)
                     {
                         foreach (ArtifactLayerPlan layer in layers.Where(layer => layer.Layer.Features.Count > 0))
                         {
-                            string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}_{layer.LayerName}{ext}");
+                            string outputLayerName = FormatLayerName(layer.LayerName);
+                            string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}_{outputLayerName}{ext}");
                             plans.Add(new ArtifactPlan(
-                                $"view:{viewData.View.Id.Value}|layer:{layer.LayerName}",
+                                $"view:{viewData.View.Id.Value}|layer:{outputLayerName}",
                                 Path.GetFileName(outputFilePath),
                                 outputFilePath,
                                 session.PackageOptions.PackagingMode,
                                 new[] { viewData },
-                                new[] { layer }));
+                                new[] { new ArtifactLayerPlan(outputLayerName, layer.Layer) }));
                         }
                     }
                     else
@@ -710,21 +738,22 @@ public sealed class FloorGeoPackageExporter
                     PreparedViewExportData representative = viewGroup[0];
                     string stem = BuildUniqueFileStem(
                         safeModelName,
-                        $"{SanitizeFileName(representative.Level.Name)}_level",
+                        FormatLevelSegment(representative),
                         representative.Level.Id.Value,
                         usedFileStems);
                     if (isShapefile)
                     {
                         foreach (ArtifactLayerPlan layer in layers.Where(layer => layer.Layer.Features.Count > 0))
                         {
-                            string outputFilePath = Path.Combine(session.OutputDirectory, $"{stem}_{layer.LayerName}{ext}");
+                            string outputLayerName = FormatLayerName(layer.LayerName);
+                            string outputFilePath = Path.Combine(session.OutputDirectory, $"{stem}_{outputLayerName}{ext}");
                             plans.Add(new ArtifactPlan(
-                                $"level:{representative.Level.Id.Value}|layer:{layer.LayerName}",
+                                $"level:{representative.Level.Id.Value}|layer:{outputLayerName}",
                                 Path.GetFileName(outputFilePath),
                                 outputFilePath,
                                 session.PackageOptions.PackagingMode,
                                 viewGroup,
-                                new[] { layer }));
+                                new[] { new ArtifactLayerPlan(outputLayerName, layer.Layer) }));
                         }
                     }
                     else
@@ -750,14 +779,15 @@ public sealed class FloorGeoPackageExporter
                     {
                         foreach (ArtifactLayerPlan layer in buildingLayers.Where(layer => layer.Layer.Features.Count > 0))
                         {
-                            string outputFilePath = Path.Combine(session.OutputDirectory, $"{safeModelName}_building_{layer.LayerName}{ext}");
+                            string outputLayerName = FormatLayerName(layer.LayerName);
+                            string outputFilePath = Path.Combine(session.OutputDirectory, $"{safeModelName}_building_{outputLayerName}{ext}");
                             plans.Add(new ArtifactPlan(
-                                $"building:{session.SourceDocumentKey}|layer:{layer.LayerName}",
+                                $"building:{session.SourceDocumentKey}|layer:{outputLayerName}",
                                 Path.GetFileName(outputFilePath),
                                 outputFilePath,
                                 session.PackageOptions.PackagingMode,
                                 session.Prepared.Views,
-                                new[] { layer }));
+                                new[] { new ArtifactLayerPlan(outputLayerName, layer.Layer) }));
                         }
                     }
                     else
@@ -1232,6 +1262,24 @@ public sealed class FloorGeoPackageExporter
             TElement element = elements[i];
             target[element.Id.Value] = element;
         }
+    }
+
+    private static int? TryReadLevelOrdinal(PreparedViewExportData viewData)
+    {
+        IExportFeature? levelFeature = viewData.LevelLayer?.Features.FirstOrDefault();
+        if (levelFeature == null || !levelFeature.Attributes.TryGetValue("ordinal", out object? raw) || raw == null)
+        {
+            return null;
+        }
+
+        return raw switch
+        {
+            int i => i,
+            long l => (int)l,
+            double d => (int)Math.Round(d),
+            string s when int.TryParse(s.Trim(), out int parsed) => parsed,
+            _ => null,
+        };
     }
 
     private static string BuildUniqueFileStem(

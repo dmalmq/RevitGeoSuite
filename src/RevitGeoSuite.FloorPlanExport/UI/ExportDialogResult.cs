@@ -220,4 +220,6 @@ public sealed class ExportDialogResult
     public ValidationPolicyProfile ActiveValidationPolicyProfile { get; }
 
     public ExportFormat OutputFormat { get; set; } = ExportFormat.GeoPackage;
+
+    public string OutputNamePrefix { get; set; } = string.Empty;
 }
