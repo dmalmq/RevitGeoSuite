@@ -147,14 +147,25 @@ public sealed class ExportPreviewService
     public bool HasPendingFloorCategoryChanges =>
         _floorAssignmentSession.HasPendingChanges || _roomAssignmentSession.HasPendingChanges;
 
-    public void StageFloorCategoryOverride(string key, string category)
+    public void StageFloorCategoryOverride(string key, string category, IEnumerable<string?>? sourceKinds = null)
     {
-        GetPrimaryAssignmentSession().StageOverride(key, category);
+        PreviewCategoryAssignmentRouter.StageOverride(
+            _unitAttributeSource,
+            _floorAssignmentSession,
+            _roomAssignmentSession,
+            key,
+            category,
+            sourceKinds);
     }
 
-    public void StageClearFloorCategoryOverride(string key)
+    public void StageClearFloorCategoryOverride(string key, IEnumerable<string?>? sourceKinds = null)
     {
-        GetPrimaryAssignmentSession().StageClearOverride(key);
+        PreviewCategoryAssignmentRouter.StageClearOverride(
+            _unitAttributeSource,
+            _floorAssignmentSession,
+            _roomAssignmentSession,
+            key,
+            sourceKinds);
     }
 
     public void ApplyPendingFloorCategoryOverrides()
@@ -553,13 +564,6 @@ public sealed class ExportPreviewService
                     first.AssignmentParameterName);
             })
             .ToList();
-    }
-
-    private PreviewCategoryAssignmentSession GetPrimaryAssignmentSession()
-    {
-        return UnitExportSettingsResolver.UsesRoomCategoryAssignments(_unitAttributeSource)
-            ? _roomAssignmentSession
-            : _floorAssignmentSession;
     }
 
     private static string ReadString(IReadOnlyDictionary<string, object?> attributes, string key)
