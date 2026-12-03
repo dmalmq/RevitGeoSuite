@@ -440,7 +440,10 @@ internal sealed class ExportPreviewController
 
         foreach (string floorTypeName in floorTypeNames)
         {
-            _previewService.StageFloorCategoryOverride(floorTypeName, category);
+            _previewService.StageFloorCategoryOverride(
+                floorTypeName,
+                category,
+                GetAssignmentSourceKinds(floorTypeName));
         }
 
         _pendingAssignmentFloorTypeName = floorTypeNames[0];
@@ -462,7 +465,9 @@ internal sealed class ExportPreviewController
 
         foreach (string floorTypeName in floorTypeNames)
         {
-            _previewService.StageClearFloorCategoryOverride(floorTypeName);
+            _previewService.StageClearFloorCategoryOverride(
+                floorTypeName,
+                GetAssignmentSourceKinds(floorTypeName));
         }
 
         _pendingAssignmentFloorTypeName = floorTypeNames[0];
@@ -560,6 +565,46 @@ internal sealed class ExportPreviewController
     private PreviewDisplayViewState? ReloadCurrentView()
     {
         return _currentView == null ? null : LoadView(_currentView);
+    }
+
+    private IReadOnlyList<string> GetAssignmentSourceKinds(string mappingKey)
+    {
+        HashSet<string> kinds = new(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(mappingKey))
+        {
+            return Array.Empty<string>();
+        }
+
+        string trimmedKey = mappingKey.Trim();
+        void CollectFrom(IReadOnlyList<PreviewFeatureData>? features)
+        {
+            if (features == null)
+            {
+                return;
+            }
+
+            foreach (PreviewFeatureData feature in features)
+            {
+                if (feature.FeatureType == ExportFeatureType.Unit &&
+                    string.Equals(feature.AssignmentMappingKey, trimmedKey, StringComparison.Ordinal) &&
+                    !string.IsNullOrWhiteSpace(feature.AssignmentSourceKind))
+                {
+                    kinds.Add(feature.AssignmentSourceKind!);
+                }
+            }
+        }
+
+        foreach (PreviewDisplayViewState state in _cache.Values)
+        {
+            CollectFrom(state.SourceViewData.Features);
+        }
+
+        if (kinds.Count == 0)
+        {
+            CollectFrom(_currentViewData?.Features);
+        }
+
+        return kinds.Count == 0 ? Array.Empty<string>() : kinds.ToList();
     }
 
     private void RestoreAssignmentTargetAfterReload()
