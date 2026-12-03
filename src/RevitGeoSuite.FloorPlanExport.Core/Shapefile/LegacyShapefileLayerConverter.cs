@@ -250,19 +250,19 @@ public static class LegacyShapefileLayerConverter
         }
 
         string value = text!.Trim();
+        Match basementMatch = BasementJapanesePattern.Match(value);
+        if (basementMatch.Success)
+        {
+            token = $"B{basementMatch.Groups[1].Value}";
+            return true;
+        }
+
         Match floorMatch = FloorCodePattern.Match(value);
         if (floorMatch.Success)
         {
             string prefix = floorMatch.Groups[1].Value.ToUpperInvariant();
             string digits = floorMatch.Groups[2].Value;
             token = $"{prefix}{digits}";
-            return true;
-        }
-
-        Match basementMatch = BasementJapanesePattern.Match(value);
-        if (basementMatch.Success)
-        {
-            token = $"B{basementMatch.Groups[1].Value}";
             return true;
         }
 

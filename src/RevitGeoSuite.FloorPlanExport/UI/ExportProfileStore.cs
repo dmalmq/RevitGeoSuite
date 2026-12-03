@@ -339,6 +339,7 @@ public sealed class ExportProfileStore
             SectionBoxBelowFloorMeters = profile.SectionBoxBelowFloorMeters,
             Keep3DTempViewsForDebug = profile.Keep3DTempViewsForDebug,
             OutputFormat = profile.OutputFormat,
+            OutputNamePrefix = profile.OutputNamePrefix?.Trim() ?? string.Empty,
             SchemaProfiles = SchemaProfile.NormalizeProfiles(profile.SchemaProfiles).Select(schema => schema.Clone()).ToList(),
             ActiveSchemaProfileName = SchemaProfile.ResolveActiveName(profile.SchemaProfiles, profile.ActiveSchemaProfileName),
             ValidationPolicyProfiles = ValidationPolicyProfile.NormalizeProfiles(profile.ValidationPolicyProfiles).Select(policy => policy.Clone()).ToList(),
