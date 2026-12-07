@@ -173,8 +173,11 @@ public sealed class GisDriftHostScope
         }
 
         string named = (uniqueId ?? string.Empty).Trim();
-        return named.Length == 0 || string.Equals(named, keyUniqueId.Trim(), StringComparison.Ordinal)
+        string trimmedKeyUniqueId = keyUniqueId.Trim();
+        return named.Length == 0 ||
+               string.Equals(named, trimmedKeyUniqueId, StringComparison.Ordinal) ||
+               string.Equals(named, RevitKey.BaseUniqueIdOf(trimmedKeyUniqueId), StringComparison.Ordinal)
             ? null
-            : $"its uniqueId {named} is not the element its key names ({keyUniqueId.Trim()}). {Nothing}";
+            : $"its uniqueId {named} is not the element its key names ({trimmedKeyUniqueId}). {Nothing}";
     }
 }

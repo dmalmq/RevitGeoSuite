@@ -207,6 +207,25 @@ public sealed class GisNetworkTests
     }
 
     [Fact]
+    public void StripsMultistoryQualifierFromConnectorAndFindingUniqueIds()
+    {
+        JObject root = JObject.Parse(File.ReadAllText(SamplePath()));
+        root["connectors"]![0]!["uniqueId"] = "stair-uid:ms1001";
+        root["connectors"]![1]!["uniqueId"] = null;
+        root["connectors"]![1]!["revitKey"] = "model|esc-uid:ms2002|1";
+        root["findings"]![0]!["uniqueId"] = "";
+        root["findings"]![0]!["revitKey"] = "model|stair2-uid:ms3003|1";
+
+        GisNetworkFile file = GisNetwork.Parse(root.ToString());
+        Assert.Equal("stair-uid", file.Connectors[0].UniqueId);
+        Assert.Equal("esc-uid", file.Connectors[1].UniqueId);
+        Assert.Equal("stair2-uid", file.Findings[0].UniqueId);
+
+        IReadOnlyList<GisAuditFinding> audit = GisNetwork.Audit(file, uniqueId => uniqueId == "stair2-uid" ? 42 : null);
+        Assert.Equal(new long[] { 42 }, audit[0].ElementIds);
+    }
+
+    [Fact]
     public void DrawsInModelFeetUnderARotatedTransform()
     {
         // Project north is the model's +X: model (x, y) sits at origin + x * (0, Foot) + y * (-Foot, 0).

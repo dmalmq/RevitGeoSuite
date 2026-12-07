@@ -4,6 +4,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
+using RevitGeoSuite.FloorPlanExport.Core.Models;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -728,8 +729,7 @@ public sealed class Temp3DViewScope : IDisposable
             return null;
         }
 
-        double bestZ = double.NaN;
-        bool found = false;
+        List<FloorTopElevationSample> samples = new();
 
         foreach (Element floor in collector)
         {
@@ -759,6 +759,10 @@ public sealed class Temp3DViewScope : IDisposable
             // For an axis-aligned floor with identity transform this is just bbox.Max.Z;
             // for any rotated transform, the highest world-Z corner is what we want.
             double worldZ = worldTop.Z;
+            double minX = worldTop.X;
+            double maxX = worldTop.X;
+            double minY = worldTop.Y;
+            double maxY = worldTop.Y;
             for (int i = 1; i < 8; i++)
             {
                 XYZ corner = t.OfPoint(new XYZ(
@@ -766,16 +770,34 @@ public sealed class Temp3DViewScope : IDisposable
                     (i & 2) != 0 ? bbox.Max.Y : bbox.Min.Y,
                     (i & 4) != 0 ? bbox.Max.Z : bbox.Min.Z));
                 if (corner.Z > worldZ) worldZ = corner.Z;
+                if (corner.X < minX) minX = corner.X;
+                if (corner.X > maxX) maxX = corner.X;
+                if (corner.Y < minY) minY = corner.Y;
+                if (corner.Y > maxY) maxY = corner.Y;
             }
 
-            if (!found || worldZ < bestZ)
+            double areaWeight = 0d;
+            try
             {
-                bestZ = worldZ;
-                found = true;
+                Parameter? areaParam = floor.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED);
+                if (areaParam != null && areaParam.StorageType == StorageType.Double)
+                {
+                    areaWeight = areaParam.AsDouble();
+                }
             }
+            catch (Exception)
+            {
+            }
+
+            if (areaWeight <= 0d)
+            {
+                areaWeight = Math.Max(0d, (maxX - minX) * (maxY - minY));
+            }
+
+            samples.Add(new FloorTopElevationSample(worldZ, areaWeight));
         }
 
-        return found ? (double?)bestZ : null;
+        return VerticalOcclusionPolicy.ResolveReferenceFloorTopZ(samples, level.ProjectElevation);
     }
 
     private static bool HasUsefulXyExtent(BoundingBoxXYZ? bbox)

@@ -18,6 +18,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Preview;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
@@ -390,24 +391,59 @@ public sealed class UnitExtractor
         return true;
     }
 
-    private const double SimplifiedStairDepthMeters = 1.75d;
+    private const double SimplifiedStairDepthMeters = MultiRunStairSimplifier.DefaultFallbackEntryDepthMeters;
 
     internal List<Polygon2D>? TrySimplifyStairPolygons(
         Stairs stair,
         Level viewLevel,
         IReadOnlyList<Polygon2D> visiblePolygons,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        StairFloorSide? forcedSide = null)
     {
         if (visiblePolygons == null || visiblePolygons.Count == 0)
         {
             return null;
         }
 
-        ElementId? baseLevelId = GetStairsBaseLevelId(stair);
-        ElementId? topLevelId = GetStairsTopLevelId(stair);
+        bool needBeginning;
+        bool needEnd;
+        if (forcedSide.HasValue)
+        {
+            needBeginning = forcedSide.Value == StairFloorSide.Lower;
+            needEnd = forcedSide.Value == StairFloorSide.Upper;
+        }
+        else
+        {
+            if (ReferenceEquals(stair.Document, viewLevel.Document))
+            {
+                ElementId? baseLevelId = GetStairsBaseLevelId(stair);
+                ElementId? topLevelId = GetStairsTopLevelId(stair);
 
-        bool needBeginning = baseLevelId != null && baseLevelId.Value == viewLevel.Id.Value;
-        bool needEnd = topLevelId != null && topLevelId.Value == viewLevel.Id.Value;
+                needBeginning = baseLevelId != null && baseLevelId.Value == viewLevel.Id.Value;
+                needEnd = topLevelId != null && topLevelId.Value == viewLevel.Id.Value;
+            }
+            else
+            {
+                needBeginning = false;
+                needEnd = false;
+            }
+
+            if (!needBeginning && !needEnd)
+            {
+                // Linked or offset stairs match by host project elevation rather than host level ElementId.
+                if (StairDrawingPieces.TryGetStairElevationSpanHostFeet(
+                        stair,
+                        point => _sourceDescriptor.TransformToHost.OfPoint(point),
+                        storey: null,
+                        out double bottomFeet,
+                        out double topFeet))
+                {
+                    const double elevationToleranceFeet = 0.5d;
+                    needBeginning = Math.Abs(bottomFeet - viewLevel.ProjectElevation) <= elevationToleranceFeet;
+                    needEnd = Math.Abs(topFeet - viewLevel.ProjectElevation) <= elevationToleranceFeet;
+                }
+            }
+        }
 
         if (!needBeginning && !needEnd)
         {
@@ -420,65 +456,71 @@ public sealed class UnitExtractor
             return visiblePolygons.ToList();
         }
 
-        Geometry? fullGeometry = UnionPolygonsToNtsGeometry(visiblePolygons);
-        if (fullGeometry == null || fullGeometry.IsEmpty)
+        List<StairRunGeometry> runGeometries = new(runs.Count);
+        foreach (StairsRun run in runs)
         {
-            return visiblePolygons.ToList();
+            List<Point2D> pathPoints = TryReadRunPath(run);
+            Polygon2D? runFootprint = TryReadCurveLoopFootprint(() => run.GetFootprintBoundary());
+            runGeometries.Add(new StairRunGeometry(
+                run.BaseElevation * FeetToMeters,
+                run.TopElevation * FeetToMeters,
+                pathPoints,
+                runFootprint));
         }
 
-        List<Geometry> clippedParts = new();
-
-        if (needBeginning)
+        List<StairLandingGeometry> landingGeometries = new();
+        foreach (ElementId landingId in stair.GetStairsLandings())
         {
-            StairsRun firstRun = runs[0];
-            Geometry? beginClip = TryCreateStairEntryClip(firstRun, fromStart: true);
-            if (beginClip != null)
+            if (_document.GetElement(landingId) is not StairsLanding landing)
             {
-                Geometry? intersected = IntersectSafe(fullGeometry, beginClip);
-                if (intersected != null && !intersected.IsEmpty)
-                {
-                    clippedParts.Add(intersected);
-                }
+                continue;
+            }
+
+            Polygon2D? landingFootprint = TryReadCurveLoopFootprint(() => landing.GetFootprintBoundary());
+            if (landingFootprint != null)
+            {
+                landingGeometries.Add(new StairLandingGeometry(
+                    landing.BaseElevation * FeetToMeters,
+                    landingFootprint));
             }
         }
 
-        if (needEnd)
-        {
-            StairsRun lastRun = runs[runs.Count - 1];
-            Geometry? endClip = TryCreateStairEntryClip(lastRun, fromStart: false);
-            if (endClip != null)
-            {
-                Geometry? intersected = IntersectSafe(fullGeometry, endClip);
-                if (intersected != null && !intersected.IsEmpty)
-                {
-                    clippedParts.Add(intersected);
-                }
-            }
-        }
+        double overlapMeters = _stairVisibilityResolver.DrawingSettings?.GetEffective().FloorOverlapMeters ?? 0d;
+        return MultiRunStairSimplifier.Simplify(
+            visiblePolygons,
+            runGeometries,
+            landingGeometries,
+            needBeginning,
+            needEnd,
+            overlapMeters,
+            SimplifiedStairDepthMeters);
+    }
 
-        if (clippedParts.Count == 0)
+    private List<Point2D> TryReadRunPath(StairsRun run)
+    {
+        try
+        {
+            CurveLoop pathLoop = run.GetStairsPath();
+            return ProjectCurveLoop(pathLoop, closeLoop: false);
+        }
+        catch (Exception)
+        {
+            return new List<Point2D>();
+        }
+    }
+
+    private Polygon2D? TryReadCurveLoopFootprint(Func<CurveLoop> readLoop)
+    {
+        try
+        {
+            CurveLoop loop = readLoop();
+            List<Point2D> ring = ProjectCurveLoop(loop, closeLoop: true);
+            return ring.Count >= 4 ? new Polygon2D(ring) : null;
+        }
+        catch (Exception)
         {
             return null;
         }
-
-        Geometry simplified;
-        if (clippedParts.Count == 1)
-        {
-            simplified = clippedParts[0];
-        }
-        else
-        {
-            try
-            {
-                simplified = UnaryUnionOp.Union(clippedParts).Buffer(0d);
-            }
-            catch (TopologyException)
-            {
-                return null;
-            }
-        }
-
-        return ExtractPolygons(simplified);
     }
 
     private static ElementId? GetStairsBaseLevelId(Stairs stairs)
@@ -506,75 +548,6 @@ public sealed class UnitExtractor
 
         runs.Sort((a, b) => a.BaseElevation.CompareTo(b.BaseElevation));
         return runs;
-    }
-
-    private Geometry? TryCreateStairEntryClip(StairsRun run, bool fromStart)
-    {
-        try
-        {
-            CurveLoop pathLoop = run.GetStairsPath();
-            List<Point2D> pathPoints = ProjectCurveLoop(pathLoop, closeLoop: false);
-            if (pathPoints.Count < 2)
-            {
-                return null;
-            }
-
-            double pathLength = GetPolylineLength(pathPoints);
-            if (pathLength < SimplifiedStairDepthMeters * 0.2d)
-            {
-                return null;
-            }
-
-            double fraction = fromStart
-                ? Math.Min(1d, SimplifiedStairDepthMeters / pathLength)
-                : Math.Max(0d, 1d - (SimplifiedStairDepthMeters / pathLength));
-
-            if (!TryInterpolateOnPolyline(pathPoints, fraction, out Point2D cutPoint, out Point2D tangent))
-            {
-                return null;
-            }
-
-            Point2D perp = new(-tangent.Y, tangent.X);
-            double span = Math.Max(20d, pathLength * 4d);
-
-            double px = cutPoint.X;
-            double py = cutPoint.Y;
-            double nx = perp.X;
-            double ny = perp.Y;
-            double tx = tangent.X;
-            double ty = tangent.Y;
-
-            Point2D a = new(px + (nx * span), py + (ny * span));
-            Point2D b = new(px - (nx * span), py - (ny * span));
-
-            Point2D c;
-            Point2D d;
-            if (fromStart)
-            {
-                c = new(b.X - (tx * span), b.Y - (ty * span));
-                d = new(a.X - (tx * span), a.Y - (ty * span));
-            }
-            else
-            {
-                c = new(b.X + (tx * span), b.Y + (ty * span));
-                d = new(a.X + (tx * span), a.Y + (ty * span));
-            }
-
-            Coordinate[] coords = new[]
-            {
-                new Coordinate(a.X, a.Y),
-                new Coordinate(b.X, b.Y),
-                new Coordinate(c.X, c.Y),
-                new Coordinate(d.X, d.Y),
-                new Coordinate(a.X, a.Y),
-            };
-            LinearRing ring = GeometryFactory.CreateLinearRing(coords);
-            return GeometryFactory.CreatePolygon(ring);
-        }
-        catch (Exception)
-        {
-            return null;
-        }
     }
 
     private static Geometry? UnionPolygonsToNtsGeometry(IReadOnlyList<Polygon2D> polygons)
@@ -637,7 +610,8 @@ public sealed class UnitExtractor
         string levelId,
         string? viewName,
         ICollection<string> warnings,
-        out ExportPolygon? feature)
+        out ExportPolygon? feature,
+        MultistoryStairStorey? multistoryStorey = null)
     {
         feature = null;
         if (stairs is null || RevitShowcaseElementFilter.IsShowcaseElement(stairs))
@@ -656,6 +630,43 @@ public sealed class UnitExtractor
         if (clippedPolygons.Count == 0)
         {
             return false;
+        }
+
+        if (multistoryStorey.HasValue)
+        {
+            ExportElementMetadata metadata = _metadataProvider.GetElementMetadata(stairs, warnings);
+            string? name = _metadataProvider.GetOptionalStringParameter(stairs, SharedParameterManager.ImdfNameParameterName);
+            string? altName = _metadataProvider.GetOptionalStringParameter(stairs, SharedParameterManager.ImdfAltNameParameterName);
+            string storeyExportId = MultistoryStairStoreyResolver.CreateStoreyFeatureId(
+                metadata.ExportId,
+                multistoryStorey.Value.BaseLevelId,
+                levelId,
+                _sourceDescriptor.LinkInstanceUniqueId);
+            feature = CreateFeature(
+                id: storeyExportId,
+                polygons: clippedPolygons,
+                levelId: levelId,
+                zoneInfo: _zoneCatalog.StairsDefault,
+                name: name,
+                altName: altName,
+                sourceElement: stairs,
+                sourceElementId: elementId,
+                metadata: metadata,
+                resolvedCategory: null,
+                sourceLabel: "stairs",
+                viewName: viewName,
+                warnings: warnings,
+                partIndex: 0,
+                revitKeyOverride: RevitKey.CreateForMultistory(_modelKey, stairs.UniqueId, multistoryStorey.Value.BaseLevelId));
+            string? bottomLevelExportId = GetLevelExportId(new ElementId(multistoryStorey.Value.BaseLevelId), warnings);
+            string? topLevelExportId = multistoryStorey.Value.TopLevelId.HasValue
+                ? GetLevelExportId(new ElementId(multistoryStorey.Value.TopLevelId.Value), warnings)
+                : null;
+            feature = WithDirection(
+                feature,
+                VerticalCirculation.Both,
+                VerticalCirculation.ResolveToLevel(levelId, bottomLevelExportId, topLevelExportId));
+            return true;
         }
 
         feature = CreateFeature(
@@ -679,7 +690,17 @@ public sealed class UnitExtractor
         return _stairVisibilityResolver.TryResolveVisibleStair(stairs, view, warnings, out result);
     }
 
-    internal VerticalCirculationVisibilityResult ApplyStairOcclusionMask(
+    internal bool TryResolveStairVisibilityForSide(
+        Stairs stairs,
+        ViewPlan? view,
+        StairFloorSide? forcedSide,
+        ICollection<string> warnings,
+        out VerticalCirculationVisibilityResult result)
+    {
+        return _stairVisibilityResolver.TryResolveVisibleStairForSide(stairs, view, forcedSide, warnings, out result);
+    }
+
+    internal VerticalCirculationVisibilityResult? ApplyStairOcclusionMask(
         Stairs stairs,
         VerticalCirculationVisibilityResult result,
         Geometry? stairOcclusionMask,
@@ -885,6 +906,42 @@ public sealed class UnitExtractor
                ReadTypeStringParameter(familyInstance, GisSharedParameters.GisCategory) != null;
     }
 
+    /// <summary>
+    /// True when <paramref name="familyInstance"/> resolves to a moving-circulation category
+    /// (escalator or moving walkway) via <c>gis_kind</c>, standard parameters, overrides, or catalog.
+    /// </summary>
+    internal static bool IsMovingCirculationFamilyInstance(
+        FamilyInstance familyInstance,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string>? familyCategoryOverrides)
+    {
+        if (familyInstance == null || zoneCatalog == null)
+        {
+            return false;
+        }
+
+        if (VerticalCirculation.TryMapGisKind(GetGisKind(familyInstance), out string gisCategory))
+        {
+            return VerticalCirculation.IsMovingCirculation(gisCategory);
+        }
+
+        if (TryGetStandardCategoryInfo(familyInstance, zoneCatalog, out ZoneInfo standardInfo))
+        {
+            return VerticalCirculation.IsMovingCirculation(standardInfo.Category);
+        }
+
+        string familyName = GetFamilyName(familyInstance);
+        if (familyCategoryOverrides != null &&
+            familyCategoryOverrides.TryGetValue(familyName, out string? overrideCategory) &&
+            !string.IsNullOrWhiteSpace(overrideCategory))
+        {
+            return VerticalCirculation.IsMovingCirculation(overrideCategory);
+        }
+
+        return zoneCatalog.TryGetFamilyInfo(familyName, out ZoneInfo catalogInfo) &&
+               VerticalCirculation.IsMovingCirculation(catalogInfo.Category);
+    }
+
     private static string? ReadInstanceStringParameter(FamilyInstance familyInstance, string parameterName)
     {
         Parameter? parameter = GisStandardStateReader.FindSharedParameter(familyInstance, parameterName, allowNameFallback: true);
@@ -922,10 +979,15 @@ public sealed class UnitExtractor
         }
 
         bool isEscalator = string.Equals(zoneInfo.Category, VerticalCirculation.EscalatorCategory, StringComparison.OrdinalIgnoreCase);
-        IReadOnlyList<Polygon2D> effectivePolygons = polygons;
-        if (CurrentGeometryView != null || !isEscalator)
+        if (isEscalator && view?.GenLevel != null && !IsEscalatorServedByViewLevel(escalator, view.GenLevel, linkZOffset))
         {
-            // 3D exports, and moving walkways, which stay on one floor: one plain rectangle.
+            return false;
+        }
+
+        IReadOnlyList<Polygon2D> effectivePolygons = polygons;
+        if (!isEscalator || view?.GenLevel == null)
+        {
+            // Moving walkways (single floor), or calls without a level context: one plain rectangle.
             Polygon2D? rect = TryCreateEscalatorBoundingRectangle(polygons);
             if (rect != null)
             {
@@ -934,16 +996,24 @@ public sealed class UnitExtractor
         }
         else
         {
-            // The escalator drawing rule: the smallest rectangle around the escalator, split at
-            // half the run. Each floor shows its own half, so the pair abuts with no overlap,
-            // as in the reference GDBs.
+            // Run the escalator floor-split rule FIRST regardless of CurrentGeometryView != null
+            // so 3D section-box mode does not duplicate full escalator rectangles on both floors.
+            // Fall back to the bounding rectangle only if half-rectangle extraction fails.
             // ProjectElevation is in model coordinates like the escalator geometry; Elevation can carry
             // the shared-coordinate offset when the level uses the Shared elevation base.
-            double viewLevelElevation = (view?.GenLevel?.ProjectElevation ?? 0d) - (linkZOffset ?? 0d);
+            double viewLevelElevation = view.GenLevel.ProjectElevation - (linkZOffset ?? 0d);
             Polygon2D? simplified = TryCreateEscalatorHalfRectangle(escalator, polygons, viewLevelElevation);
             if (simplified != null)
             {
                 effectivePolygons = new List<Polygon2D> { simplified };
+            }
+            else
+            {
+                Polygon2D? rect = TryCreateEscalatorBoundingRectangle(polygons);
+                if (rect != null)
+                {
+                    effectivePolygons = new List<Polygon2D> { rect };
+                }
             }
         }
 
@@ -1122,32 +1192,278 @@ public sealed class UnitExtractor
     }
 
     /// <summary>
-    /// The escalator's other floor. The bottom is the level the escalator is placed on; the top is
-    /// the next level up nearest the top of its geometry, which sits under the upper floor's slab.
+    /// The escalator's other floor. The bottom is the level matching its physical lower landing
+    /// (accounting for vertical placement offset); the top is the next level up nearest the top
+    /// of its geometry, which sits under the upper floor's slab.
     /// </summary>
     private string? ResolveEscalatorToLevel(FamilyInstance escalator, string levelId, ICollection<string> warnings)
     {
-        if (_document.GetElement(escalator.LevelId) is not Level bottomLevel)
-        {
-            return null;
-        }
-
         List<(Point2D Projected, double Z)> vertices = CollectEscalator3DVertices(escalator);
         if (vertices.Count == 0)
         {
             return null;
         }
 
+        double minZFeet = vertices.Min(vertex => vertex.Z);
+        double maxZFeet = vertices.Max(vertex => vertex.Z);
+        double? bottomFeet = TryResolveEscalatorLowerLandingFeet(escalator, minZFeet, maxZFeet);
+
+        List<Level> levels = new FilteredElementCollector(_document).OfClass(typeof(Level)).Cast<Level>().ToList();
+        Level? bottomLevel = bottomFeet.HasValue
+            ? FindNearestLevelWithinTolerance(levels, bottomFeet.Value, VerticalSpanFilter.EscalatorLandingToleranceMeters / FeetToMeters)
+            : null;
+        if (bottomLevel == null)
+        {
+            bottomLevel = ResolveEscalatorReferenceLevel(escalator);
+        }
+
+        if (bottomLevel == null)
+        {
+            return null;
+        }
+
+        double effectiveBottomFeet = bottomFeet ?? bottomLevel.ProjectElevation;
         Level? topLevel = VerticalCirculation.EscalatorTopLevel(
-            bottomLevel.ProjectElevation,
-            vertices.Max(vertex => vertex.Z),
-            new FilteredElementCollector(_document).OfClass(typeof(Level)).Cast<Level>(),
+            effectiveBottomFeet,
+            maxZFeet,
+            levels,
             level => level.ProjectElevation);
 
         return VerticalCirculation.ResolveToLevel(
             levelId,
             GetLevelExportId(bottomLevel.Id, warnings),
             GetLevelExportId(topLevel?.Id, warnings));
+    }
+
+    private bool IsEscalatorServedByViewLevel(FamilyInstance escalator, Level viewLevel, double? linkZOffset)
+    {
+        double viewLevelElevationFeet = viewLevel.ProjectElevation - (linkZOffset ?? 0d);
+        double? bottomElevationMeters = null;
+        double? topElevationMeters = null;
+        double? geometryMaxMeters = null;
+
+        List<(Point2D Projected, double Z)> vertices = CollectEscalator3DVertices(escalator);
+        double? minZFeet = null;
+        double? maxZFeet = null;
+        if (vertices.Count > 0)
+        {
+            minZFeet = vertices.Min(vertex => vertex.Z);
+            maxZFeet = vertices.Max(vertex => vertex.Z);
+        }
+        else if (TryGetElementZSpanFeet(escalator, out double boxMinFeet, out double boxMaxFeet))
+        {
+            minZFeet = boxMinFeet;
+            maxZFeet = boxMaxFeet;
+        }
+
+        double? bottomFeet = TryResolveEscalatorLowerLandingFeet(escalator, minZFeet, maxZFeet);
+        if (bottomFeet.HasValue)
+        {
+            bottomElevationMeters = bottomFeet.Value * FeetToMeters;
+            if (maxZFeet.HasValue)
+            {
+                geometryMaxMeters = maxZFeet.Value * FeetToMeters;
+                Level? topLevel = VerticalCirculation.EscalatorTopLevel(
+                    bottomFeet.Value,
+                    maxZFeet.Value,
+                    new FilteredElementCollector(_document).OfClass(typeof(Level)).Cast<Level>(),
+                    level => level.ProjectElevation);
+                if (topLevel != null)
+                {
+                    topElevationMeters = topLevel.ProjectElevation * FeetToMeters;
+                }
+            }
+        }
+
+        return VerticalSpanFilter.IsEscalatorServedLevel(
+            viewLevelElevationFeet * FeetToMeters,
+            bottomElevationMeters,
+            topElevationMeters,
+            geometryMaxMeters);
+    }
+
+    /// <summary>
+    /// Resolves an escalator's physical lower-landing elevation in source-document feet, accounting
+    /// for <see cref="Element.LevelId"/>, <see cref="BuiltInParameter.FAMILY_LEVEL_PARAM"/>,
+    /// <see cref="BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM"/>, vertical placement
+    /// offsets, and placement origin when the reference level is stale.
+    /// </summary>
+    internal static double? TryResolveEscalatorLowerLandingFeet(
+        FamilyInstance escalator,
+        double? geometryMinZFeet = null,
+        double? geometryMaxZFeet = null)
+    {
+        if (escalator == null)
+        {
+            return null;
+        }
+
+        Level? referenceLevel = ResolveEscalatorReferenceLevel(escalator);
+        double? referenceLevelMeters = referenceLevel != null ? referenceLevel.ProjectElevation * FeetToMeters : (double?)null;
+        double? offsetFeet = TryReadPlacementOffsetFeet(escalator);
+        double? offsetMeters = offsetFeet.HasValue ? offsetFeet.Value * FeetToMeters : (double?)null;
+        double? originFeet = TryReadPlacementOriginZFeet(escalator);
+        double? originMeters = originFeet.HasValue ? originFeet.Value * FeetToMeters : (double?)null;
+        double? minMeters = geometryMinZFeet.HasValue ? geometryMinZFeet.Value * FeetToMeters : (double?)null;
+        double? maxMeters = geometryMaxZFeet.HasValue ? geometryMaxZFeet.Value * FeetToMeters : (double?)null;
+
+        double? resolvedMeters = VerticalSpanFilter.ResolveEscalatorLowerLandingElevation(
+            referenceLevelMeters,
+            offsetMeters,
+            originMeters,
+            minMeters,
+            maxMeters);
+        return resolvedMeters.HasValue ? resolvedMeters.Value / FeetToMeters : (double?)null;
+    }
+
+    private static Level? ResolveEscalatorReferenceLevel(FamilyInstance escalator)
+    {
+        try
+        {
+            Document doc = escalator.Document;
+            if (escalator.LevelId != ElementId.InvalidElementId &&
+                doc.GetElement(escalator.LevelId) is Level directLevel)
+            {
+                return directLevel;
+            }
+
+            ElementId? familyLevelId = escalator.get_Parameter(BuiltInParameter.FAMILY_LEVEL_PARAM)?.AsElementId();
+            if (familyLevelId != null &&
+                familyLevelId != ElementId.InvalidElementId &&
+                doc.GetElement(familyLevelId) is Level familyLevel)
+            {
+                return familyLevel;
+            }
+
+            ElementId? scheduleLevelId = escalator.get_Parameter(BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM)?.AsElementId();
+            if (scheduleLevelId != null &&
+                scheduleLevelId != ElementId.InvalidElementId &&
+                doc.GetElement(scheduleLevelId) is Level scheduleLevel)
+            {
+                return scheduleLevel;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return null;
+    }
+
+    private static double? TryReadPlacementOffsetFeet(FamilyInstance escalator)
+    {
+        BuiltInParameter[] offsetParams =
+        {
+            BuiltInParameter.INSTANCE_ELEVATION_PARAM,
+            BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
+            BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM,
+        };
+
+        for (int i = 0; i < offsetParams.Length; i++)
+        {
+            try
+            {
+                Parameter? parameter = escalator.get_Parameter(offsetParams[i]);
+                if (parameter != null && parameter.HasValue && parameter.StorageType == StorageType.Double)
+                {
+                    return parameter.AsDouble();
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static double? TryReadPlacementOriginZFeet(FamilyInstance escalator)
+    {
+        try
+        {
+            if (escalator.Location is LocationPoint locationPoint && locationPoint.Point != null)
+            {
+                return locationPoint.Point.Z;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            Transform? transform = escalator.GetTransform();
+            if (transform?.Origin != null)
+            {
+                return transform.Origin.Z;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return null;
+    }
+
+    private static Level? FindNearestLevelWithinTolerance(
+        IReadOnlyList<Level> levels,
+        double targetElevationFeet,
+        double toleranceFeet)
+    {
+        Level? best = null;
+        double bestDelta = double.MaxValue;
+        for (int i = 0; i < levels.Count; i++)
+        {
+            Level level = levels[i];
+            double delta = Math.Abs(level.ProjectElevation - targetElevationFeet);
+            if (delta <= toleranceFeet && delta < bestDelta)
+            {
+                bestDelta = delta;
+                best = level;
+            }
+        }
+
+        return best;
+    }
+
+    private static bool TryGetElementZSpanFeet(Element element, out double minZFeet, out double maxZFeet)
+    {
+        minZFeet = 0d;
+        maxZFeet = 0d;
+        try
+        {
+            BoundingBoxXYZ? box = element.get_BoundingBox(null);
+            if (box == null)
+            {
+                return false;
+            }
+
+            Transform t = box.Transform ?? Transform.Identity;
+            double minZ = double.MaxValue;
+            double maxZ = double.MinValue;
+            for (int i = 0; i < 8; i++)
+            {
+                XYZ corner = t.OfPoint(new XYZ(
+                    (i & 1) != 0 ? box.Max.X : box.Min.X,
+                    (i & 2) != 0 ? box.Max.Y : box.Min.Y,
+                    (i & 4) != 0 ? box.Max.Z : box.Min.Z));
+                if (corner.Z < minZ) minZ = corner.Z;
+                if (corner.Z > maxZ) maxZ = corner.Z;
+            }
+
+            if (maxZ < minZ)
+            {
+                return false;
+            }
+
+            minZFeet = minZ;
+            maxZFeet = maxZ;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private string? ResolveStairsToLevel(Stairs stairs, string levelId, ICollection<string> warnings)
@@ -1710,7 +2026,7 @@ public sealed class UnitExtractor
         {
             sourceKind = VerticalCirculationVisibilitySourceKind.ViewGeometry;
         }
-        else if (TryExtractElementPolygons(escalator, out viewPolygons) && viewPolygons.Count > 0)
+        else if (TryExtractElementPolygonsModelSpace(escalator, out viewPolygons) && viewPolygons.Count > 0)
         {
             warnings.Add($"Escalator {escalator.Id.Value} visible geometry could not be extracted from view '{(view?.Name ?? "<none>")}'. Using element geometry fallback.");
             sourceKind = VerticalCirculationVisibilitySourceKind.RawGeometry;
@@ -1858,7 +2174,8 @@ public sealed class UnitExtractor
         string? sourceLabel = null,
         string? viewName = null,
         ICollection<string>? warnings = null,
-        int partIndex = 0)
+        int partIndex = 0,
+        string? revitKeyOverride = null)
     {
         if (polygons == null || polygons.Count == 0)
         {
@@ -1874,7 +2191,7 @@ public sealed class UnitExtractor
         Dictionary<string, object?> attributes = new()
         {
             ["id"] = id,
-            [RevitKey.AttributeName] = RevitKey.Create(_modelKey, sourceElement?.UniqueId, partIndex),
+            [RevitKey.AttributeName] = revitKeyOverride ?? RevitKey.Create(_modelKey, sourceElement?.UniqueId, partIndex),
             ["category"] = zoneInfo.Category,
             ["restrict"] = ImdfRestrictionNormalizer.NormalizeUnitRestriction(zoneInfo.Restriction),
             [ImdfRestrictionNormalizer.FloorTypeAttributeName] = ImdfRestrictionNormalizer.FloorTypeRestriction(zoneInfo.Restriction),
@@ -2228,6 +2545,122 @@ public sealed class UnitExtractor
 
             return BuildPolygonsFromLoops(loops, out polygons);
         }
+    }
+
+    /// <summary>
+    /// Extracts a 2D projected footprint directly from model-space solid geometry without
+    /// <see cref="CurrentGeometryView"/> section-box Z clipping, used as the RawGeometry fallback
+    /// for arriving escalators whose geometry stops slightly below the section-box bottom.
+    /// </summary>
+    private bool TryExtractElementPolygonsModelSpace(Element element, out List<Polygon2D> polygons)
+    {
+        polygons = null!;
+        if (element == null)
+        {
+            return false;
+        }
+
+        if (TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: false, out polygons) ||
+            TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: true, out polygons))
+        {
+            return true;
+        }
+
+        View3D? savedGeometryView = CurrentGeometryView;
+        try
+        {
+            CurrentGeometryView = null;
+            List<List<XYZ>> loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: false);
+            if (loops.Count == 0)
+            {
+                loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: true);
+            }
+
+            return loops.Count > 0 && BuildPolygonsFromLoops(loops, out polygons);
+        }
+        finally
+        {
+            CurrentGeometryView = savedGeometryView;
+        }
+    }
+
+    private bool TryExtractProjectedModelSpaceSolidFootprint(
+        Element element,
+        bool includeNonVisibleObjects,
+        out List<Polygon2D> polygons)
+    {
+        polygons = null!;
+        Options options = new()
+        {
+            ComputeReferences = false,
+            IncludeNonVisibleObjects = includeNonVisibleObjects,
+            DetailLevel = ViewDetailLevel.Fine,
+        };
+
+        GeometryElement? geometry;
+        try
+        {
+            geometry = element.get_Geometry(options);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (geometry == null)
+        {
+            return false;
+        }
+
+        List<Solid> solids = CollectSolids(geometry);
+        if (solids.Count == 0)
+        {
+            return false;
+        }
+
+        List<Geometry> triangles = new();
+        foreach (Solid solid in solids)
+        {
+            if (solid.Volume <= 0d)
+            {
+                continue;
+            }
+
+            foreach (Face face in solid.Faces)
+            {
+                Mesh mesh;
+                try
+                {
+                    mesh = face.Triangulate();
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < mesh.NumTriangles; i++)
+                {
+                    MeshTriangle triangle = mesh.get_Triangle(i);
+                    XYZ v0 = triangle.get_Vertex(0);
+                    XYZ v1 = triangle.get_Vertex(1);
+                    XYZ v2 = triangle.get_Vertex(2);
+                    if (TryCreateProjectedTriangleGeometry(v0, v1, v2, out Geometry? triangleGeometry) &&
+                        triangleGeometry != null)
+                    {
+                        triangles.Add(triangleGeometry);
+                    }
+                }
+            }
+        }
+
+        Geometry? unioned = UnionProjectedTriangles(triangles);
+        if (unioned == null || unioned.IsEmpty)
+        {
+            return false;
+        }
+
+        polygons = ExtractPolygons(unioned);
+        return polygons.Count > 0;
     }
 
     private bool BuildPolygonsFromLoops(List<List<XYZ>> loops, out List<Polygon2D> polygons)

@@ -106,6 +106,82 @@ public sealed class RevitKeyTests
         Assert.Equal("m|floor|1", unique.Features[1].Attributes[RevitKey.AttributeName]);
     }
 
+    [Fact]
+    public void MultistoryKey_FormatsInsideUniqueIdPartAndPassesTryParseUnchanged()
+    {
+        string modelKey = RevitKey.CreateModelKey(ModelId, null);
+        string? key = RevitKey.CreateForMultistory(modelKey, UniqueId, 1024L);
+
+        Assert.Equal($"3f2504e0-4f89-11d3-9a0c-0305e82c3301|{UniqueId}:ms1024|0", key);
+        Assert.True(RevitKey.TryParse(key, out string modelPart, out string uniqueIdPart, out int partIndex));
+        Assert.Equal("3f2504e0-4f89-11d3-9a0c-0305e82c3301", modelPart);
+        Assert.Equal($"{UniqueId}:ms1024", uniqueIdPart);
+        Assert.Equal(0, partIndex);
+
+        Assert.True(RevitKey.TryParseMultistory(key, out string msModel, out string baseUniqueId, out long baseLevelId, out int msPart));
+        Assert.Equal(modelPart, msModel);
+        Assert.Equal(UniqueId, baseUniqueId);
+        Assert.Equal(1024L, baseLevelId);
+        Assert.Equal(0, msPart);
+        Assert.Equal(UniqueId, RevitKey.BaseUniqueIdOf(uniqueIdPart));
+        Assert.True(RevitKey.BelongsToModel(key, modelKey));
+    }
+
+    [Fact]
+    public void MultistoryKey_IsIdempotentAndSafeWithLinkedModels()
+    {
+        string linkedModelKey = RevitKey.QualifyForLinkInstance(RevitKey.CreateModelKey(ModelId, null), "link-instance-7");
+        string qualifiedOnce = RevitKey.QualifyForMultistory(UniqueId, 200L);
+        string qualifiedTwice = RevitKey.QualifyForMultistory(qualifiedOnce, 300L);
+
+        Assert.Equal($"{UniqueId}:ms300", qualifiedTwice);
+
+        string? linkedMsKey = RevitKey.CreateForMultistory(linkedModelKey, UniqueId, 200L, 1);
+        Assert.Equal($"3f2504e0-4f89-11d3-9a0c-0305e82c3301@link-instance-7|{UniqueId}:ms200|1", linkedMsKey);
+        Assert.True(RevitKey.TryParse(linkedMsKey, out string modelPart, out _, out int part));
+        Assert.Equal("link-instance-7", RevitKey.LinkInstanceOf(modelPart));
+        Assert.Equal(1, part);
+    }
+
+    [Fact]
+    public void EnsureUnique_KeepsAdjacentMultistoryStoreysDistinctOnIntermediateFloor()
+    {
+        // On intermediate level L2, storey L1->L2 (arriving) and storey L2->L3 (departing)
+        // share the same Revit Stairs element UniqueId but carry distinct :ms<BaseLevelId> tags.
+        string keyLowerStorey = RevitKey.CreateForMultistory("model", UniqueId, 101L)!;
+        string keyUpperStorey = RevitKey.CreateForMultistory("model", UniqueId, 102L)!;
+        ExportLayer layer = new(
+            "unit",
+            GpkgGeometryType.MultiPolygon,
+            new[]
+            {
+                new AttributeDefinition("level_id", ExportAttributeType.Text),
+                new AttributeDefinition(RevitKey.AttributeName, ExportAttributeType.Text),
+            });
+        layer.AddFeature(SquareOnLevel(keyLowerStorey, "L1"));
+        layer.AddFeature(SquareOnLevel(keyLowerStorey, "L2"));
+        layer.AddFeature(SquareOnLevel(keyUpperStorey, "L2"));
+        layer.AddFeature(SquareOnLevel(keyUpperStorey, "L3"));
+
+        ExportLayer unique = RevitKey.EnsureUnique(layer);
+
+        Assert.Same(layer, unique);
+        Assert.Equal(keyLowerStorey, unique.Features[0].Attributes[RevitKey.AttributeName]);
+        Assert.Equal(keyLowerStorey, unique.Features[1].Attributes[RevitKey.AttributeName]);
+        Assert.Equal(keyUpperStorey, unique.Features[2].Attributes[RevitKey.AttributeName]);
+        Assert.Equal(keyUpperStorey, unique.Features[3].Attributes[RevitKey.AttributeName]);
+    }
+
+    private static ExportPolygon SquareOnLevel(string key, string levelId)
+    {
+        Polygon2D square = new(new[] { new Point2D(0, 0), new Point2D(1, 0), new Point2D(1, 1), new Point2D(0, 1), new Point2D(0, 0) });
+        return new ExportPolygon(square, new Dictionary<string, object?>
+        {
+            ["level_id"] = levelId,
+            [RevitKey.AttributeName] = key,
+        });
+    }
+
     private static ExportLayer Layer(params IExportFeature[] features)
     {
         ExportLayer layer = new(

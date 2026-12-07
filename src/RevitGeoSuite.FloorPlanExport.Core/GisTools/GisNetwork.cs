@@ -656,11 +656,11 @@ public static class GisNetwork
         string uniqueId = Text(entry["uniqueId"]);
         if (uniqueId.Length > 0)
         {
-            return uniqueId;
+            return RevitKey.BaseUniqueIdOf(uniqueId);
         }
 
         string[] parts = Text(entry["revitKey"]).Split('|');
-        return parts.Length >= 2 ? parts[1] : string.Empty;
+        return parts.Length >= 2 ? RevitKey.BaseUniqueIdOf(parts[1]) : string.Empty;
     }
 
     private static string Text(JToken? token) => token is JValue { Value: not null } value ? Convert.ToString(value.Value, CultureInfo.InvariantCulture) ?? string.Empty : string.Empty;

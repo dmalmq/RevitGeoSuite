@@ -4,6 +4,7 @@ using System.IO;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
+using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.RevitInterop;
 using RevitGeoSuite.RevitInterop.Storage;
 
@@ -48,7 +49,8 @@ public static class GisDriftSource
     /// <summary>The parameter a drift row writes: on the element, or on its type for a type binding.</summary>
     public static Parameter? Target(Document document, string uniqueId, string name, string binding)
     {
-        Element? element = document.GetElement(uniqueId);
+        string baseUniqueId = RevitKey.BaseUniqueIdOf(uniqueId);
+        Element? element = string.IsNullOrEmpty(baseUniqueId) ? null : document.GetElement(baseUniqueId);
         if (element != null && binding == GisDrift.Type)
         {
             ElementId typeId = element.GetTypeId();
