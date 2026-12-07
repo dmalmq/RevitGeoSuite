@@ -465,7 +465,8 @@ public sealed class ViewExportContextProvider
             {
                 Transform linkTransform = linkInstance.GetTotalTransform();
                 int? linkedStandardVersion = GisStandardStateReader.ReadStandardVersion(linkedDocument);
-                ElementId? linkedPhaseId = viewVisibility.ResolveLinkedPhaseId(linkedDocument);
+                bool isLinkVisible = viewVisibility.IsLinkInstanceVisible(linkInstance);
+                ElementId? linkedPhaseId = viewVisibility.ResolveLinkedPhaseId(linkInstance, linkedDocument);
 
                 linkedSources.Add(
                     new LinkedViewSourceContext(
@@ -476,13 +477,17 @@ public sealed class ViewExportContextProvider
                         DocumentProjectKeyBuilder.CreateDisplayName(linkedDocument),
                         CollectFloorsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
                         CollectRoomsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId),
-                        CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, linkedIndex, hostLevel, zoneCatalog, overrides, linkTransform, clipRegion, viewVisibility, linkedPhaseId),
+                        isLinkVisible
+                            ? CollectStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
+                            : new List<Stairs>(),
+                        CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, linkedIndex, hostLevel, zoneCatalog, overrides, linkTransform, clipRegion, viewVisibility, linkedPhaseId, isLinkVisible),
                         CollectOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectUnsupportedOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectDetailCurvesInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
                         CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, overrides, linkTransform, clipRegion),
-                        CollectSlabOpeningsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)));
+                        isLinkVisible
+                            ? CollectSlabOpeningsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
+                            : new List<Opening>()));
             }
             catch (Exception ex)
             {
@@ -578,7 +583,8 @@ public sealed class ViewExportContextProvider
         Transform linkTransform,
         ClipRegion2D? clipRegion,
         ViewVisibilityFilterState viewVisibility,
-        ElementId? linkedPhaseId)
+        ElementId? linkedPhaseId,
+        bool isLinkVisible)
     {
         List<FamilyInstance> collected = new();
         HashSet<long> seenIds = new();
@@ -605,6 +611,11 @@ public sealed class ViewExportContextProvider
             {
                 collected.Add(instance);
             }
+        }
+
+        if (!isLinkVisible)
+        {
+            return collected;
         }
 
         // Document-wide BBox + Z-span + view-visibility collection for linked escalators & walkways.
@@ -1401,6 +1412,37 @@ public sealed class ViewExportContextProvider
             return true;
         }
 
+        public bool IsLinkInstanceVisible(RevitLinkInstance linkInstance)
+        {
+            if (!IsHostElementVisible(linkInstance, checkCategoryVisibility: true))
+            {
+                return false;
+            }
+
+            View? linkTemplate = ResolveControlledTemplate(_hostDocument, _hostView, BuiltInParameter.VIS_GRAPHICS_RVT_LINKS);
+            if (linkTemplate != null && IsElementHiddenInView(linkInstance, linkTemplate))
+            {
+                return false;
+            }
+
+            try
+            {
+                ElementId typeId = linkInstance.GetTypeId();
+                if (typeId != ElementId.InvalidElementId &&
+                    _hostDocument.GetElement(typeId) is Element linkType &&
+                    (IsElementHiddenInView(linkType, _hostView) ||
+                     (linkTemplate != null && IsElementHiddenInView(linkType, linkTemplate))))
+                {
+                    return false;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return true;
+        }
+
         public bool IsLinkedElementVisible(Element element, ElementId? linkedPhaseId, bool checkCategoryVisibility)
         {
             if (element == null)
@@ -1436,6 +1478,29 @@ public sealed class ViewExportContextProvider
             return true;
         }
 
+        private static View? ResolveControlledTemplate(Document hostDocument, ViewPlan hostView, BuiltInParameter templateParam)
+        {
+            try
+            {
+                if (hostView.ViewTemplateId == ElementId.InvalidElementId)
+                {
+                    return null;
+                }
+
+                if (hostDocument.GetElement(hostView.ViewTemplateId) is not View template)
+                {
+                    return null;
+                }
+
+                ElementId paramId = new(templateParam);
+                return template.GetNonControlledTemplateParameterIds().Contains(paramId) ? null : template;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         private static void ReadEnabledHideViewFilters(
             Document hostDocument,
             ViewPlan hostView,
@@ -1444,14 +1509,7 @@ public sealed class ViewExportContextProvider
         {
             try
             {
-                View filterSource = hostView;
-                ElementId filtersParamId = new(BuiltInParameter.VIS_GRAPHICS_FILTERS);
-                if (hostView.ViewTemplateId != ElementId.InvalidElementId &&
-                    hostDocument.GetElement(hostView.ViewTemplateId) is View template &&
-                    !template.GetNonControlledTemplateParameterIds().Contains(filtersParamId))
-                {
-                    filterSource = template;
-                }
+                View filterSource = ResolveControlledTemplate(hostDocument, hostView, BuiltInParameter.VIS_GRAPHICS_FILTERS) ?? hostView;
 
                 ICollection<ElementId> filterIds = filterSource.GetFilters();
                 foreach (ElementId filterId in filterIds)
@@ -1548,10 +1606,42 @@ public sealed class ViewExportContextProvider
             public ElementFilter? RuleFilter { get; }
         }
 
-        public ElementId? ResolveLinkedPhaseId(Document linkedDocument)
+        public ElementId? ResolveLinkedPhaseId(RevitLinkInstance linkInstance, Document linkedDocument)
         {
             try
             {
+                if (_hostPhaseId == null || _hostPhaseId == ElementId.InvalidElementId)
+                {
+                    return null;
+                }
+
+                ElementId typeId = linkInstance.GetTypeId();
+                if (typeId != ElementId.InvalidElementId &&
+                    _hostDocument.GetElement(typeId) is RevitLinkType linkType)
+                {
+                    try
+                    {
+                        IDictionary<ElementId, ElementId>? phaseMap = linkType.GetPhaseMap();
+                        if (phaseMap != null && phaseMap.Count > 0)
+                        {
+                            if (TryLookupMappedPhase(phaseMap, _hostPhaseId, out ElementId? mappedPhaseId))
+                            {
+                                return mappedPhaseId != null && mappedPhaseId != ElementId.InvalidElementId
+                                    ? mappedPhaseId
+                                    : ElementId.InvalidElementId;
+                            }
+
+                            // Host phase is explicitly absent from a populated link phase map (unmapped).
+                            return ElementId.InvalidElementId;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // GetPhaseMap throws InvalidOperationException when the link has no valid phase map.
+                        // Fall through to name-matching fallback below.
+                    }
+                }
+
                 PhaseArray? linkedPhases = linkedDocument.Phases;
                 if (linkedPhases == null || linkedPhases.IsEmpty)
                 {
@@ -1569,7 +1659,7 @@ public sealed class ViewExportContextProvider
                     }
                 }
 
-                // Fallback to the latest phase in the linked document when phase names differ.
+                // Fallback to the latest phase in the linked document when no phase map is available.
                 Phase? lastPhase = null;
                 foreach (Phase phase in linkedPhases)
                 {
@@ -1582,6 +1672,30 @@ public sealed class ViewExportContextProvider
             {
                 return null;
             }
+        }
+
+        private static bool TryLookupMappedPhase(
+            IDictionary<ElementId, ElementId> phaseMap,
+            ElementId hostPhaseId,
+            out ElementId? mappedPhaseId)
+        {
+            if (phaseMap.TryGetValue(hostPhaseId, out mappedPhaseId))
+            {
+                return true;
+            }
+
+            long hostPhaseValue = hostPhaseId.Value;
+            foreach (KeyValuePair<ElementId, ElementId> entry in phaseMap)
+            {
+                if (entry.Key != null && entry.Key.Value == hostPhaseValue)
+                {
+                    mappedPhaseId = entry.Value;
+                    return true;
+                }
+            }
+
+            mappedPhaseId = null;
+            return false;
         }
 
         private bool IsCategoryHiddenInHostView(Element element)
@@ -1637,7 +1751,7 @@ public sealed class ViewExportContextProvider
 
         private bool IsPhaseVisible(Element element, ElementId? phaseId)
         {
-            if (phaseId == null || phaseId == ElementId.InvalidElementId)
+            if (phaseId == null)
             {
                 return true;
             }
@@ -1648,6 +1762,12 @@ public sealed class ViewExportContextProvider
                     element.DemolishedPhaseId == ElementId.InvalidElementId)
                 {
                     return true;
+                }
+
+                // Explicit unmapped phase (e.g., host phase mapped to <None> in RevitLinkType.GetPhaseMap()).
+                if (phaseId == ElementId.InvalidElementId)
+                {
+                    return false;
                 }
 
                 ElementOnPhaseStatus status = element.GetPhaseStatus(phaseId);

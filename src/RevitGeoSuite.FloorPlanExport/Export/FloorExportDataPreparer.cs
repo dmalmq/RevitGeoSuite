@@ -1646,14 +1646,15 @@ public sealed class FloorExportDataPreparer
             return false;
         }
 
-        Point2D first = projectPoint(boundaryRect[0]);
-        Point2D second = projectPoint(boundaryRect[1]);
+        XYZ first = boundaryRect[0];
+        XYZ second = boundaryRect[1];
+        double midZ = (first.Z + second.Z) * 0.5d;
         List<Point2D> rectangle = new()
         {
-            new(first.X, first.Y),
-            new(second.X, first.Y),
-            new(second.X, second.Y),
-            new(first.X, second.Y),
+            projectPoint(new XYZ(first.X, first.Y, midZ)),
+            projectPoint(new XYZ(second.X, first.Y, midZ)),
+            projectPoint(new XYZ(second.X, second.Y, midZ)),
+            projectPoint(new XYZ(first.X, second.Y, midZ)),
         };
 
         return TryCreatePolygonFromPoints(rectangle, out polygon);
