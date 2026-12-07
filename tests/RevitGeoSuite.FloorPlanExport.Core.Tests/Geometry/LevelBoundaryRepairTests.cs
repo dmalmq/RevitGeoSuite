@@ -82,6 +82,53 @@ public sealed class LevelBoundaryRepairTests
         Assert.Equal(100d, repaired.Area, 9);
     }
 
+    [Fact]
+    public void RemoveCollinearVertices_KeepsADenselyTessellatedCurvedWallWithinTolerance()
+    {
+        // A 20 m by 10 m room whose north wall bows out in a 10 m-radius arc drawn with about
+        // 1.5 mm between vertices, and a square hole whose edges are split into 1 mm pieces.
+        List<Coordinate> shell = new() { new Coordinate(0, 0), new Coordinate(20, 0), new Coordinate(20, 10) };
+        const int arcVertices = 21000;
+        for (int i = 1; i < arcVertices; i++)
+        {
+            double angle = Math.PI * i / arcVertices;
+            shell.Add(new Coordinate(10 + (10 * Math.Cos(angle)), 10 + (10 * Math.Sin(angle))));
+        }
+
+        shell.Add(new Coordinate(0, 10));
+        shell.Add(new Coordinate(0, 0));
+
+        List<Coordinate> hole = new();
+        Coordinate[] holeCorners = { new(5, 3), new(5, 6), new(8, 6), new(8, 3) };
+        for (int c = 0; c < holeCorners.Length; c++)
+        {
+            Coordinate from = holeCorners[c];
+            Coordinate to = holeCorners[(c + 1) % holeCorners.Length];
+            for (int i = 0; i < 3000; i++)
+            {
+                double t = i / 3000d;
+                hole.Add(new Coordinate(from.X + (t * (to.X - from.X)), from.Y + (t * (to.Y - from.Y))));
+            }
+        }
+
+        hole.Add(hole[0].Copy());
+        Polygon room = Factory.CreatePolygon(Factory.CreateLinearRing(shell.ToArray()), new[] { Factory.CreateLinearRing(hole.ToArray()) });
+        Assert.True(room.IsValid);
+
+        Polygon cleaned = Assert.IsType<Polygon>(LevelBoundaryRepair.RemoveCollinearVertices(room));
+
+        Assert.True(cleaned.IsValid);
+        Assert.True(cleaned.NumPoints < room.NumPoints / 10, $"{cleaned.NumPoints} of {room.NumPoints} vertices kept.");
+        Assert.Equal(1, cleaned.NumInteriorRings);
+        Assert.Equal(5, cleaned.GetInteriorRingN(0).NumPoints);
+
+        // Every input vertex stays within the tolerance of the cleaned outline, so no stretch of
+        // the arc was replaced by a long chord.
+        double worst = room.Coordinates.Max(vertex => cleaned.Boundary.Distance(Factory.CreatePoint(vertex)));
+        Assert.True(worst < LevelBoundaryRepair.CollinearToleranceMeters, $"A vertex moved {worst} m.");
+        Assert.True(Math.Abs(room.Area - cleaned.Area) < 0.01, $"Area changed by {room.Area - cleaned.Area} m².");
+    }
+
     /// <summary>
     /// Tiles the L with rectangular units 5 m on a side, each shrunk so neighbours sit
     /// <see cref="Gap"/> apart, the way room boundaries leave a wall's width between them. The

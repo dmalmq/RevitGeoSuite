@@ -94,7 +94,8 @@ describe('PreviewMap floor strip', () => {
         levelNames: new Map<number, string>([
           [11, 'Level 1'],
           [12, 'Level -1'],
-          [13, 'Roof']
+          [13, 'Roof'],
+          [14, '<no level>']
         ])
       }
     })
@@ -107,7 +108,8 @@ describe('PreviewMap floor strip', () => {
     expect(primary).toEqual(['GF Plan - Concourse', 'B1 Plan - Platform', 'Roof', 'Mezzanine Plan'])
 
     const secondary = buttons.map((button) => button.querySelector('[data-floor-level-name]')?.textContent ?? null)
-    // A level name that repeats the view name, or a view without a level, gets no subtitle.
+    // A level name that repeats the view name, or the placeholder of a view without a level,
+    // gets no subtitle.
     expect(secondary).toEqual(['Level 1', 'Level -1', null, null])
 
     expect(buttons[0].getAttribute('aria-current')).toBe('true')

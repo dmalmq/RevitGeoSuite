@@ -48,8 +48,9 @@ public static class LevelBoundaryRepair
     }
 
     /// <summary>
-    /// Drops the vertices that sit on a straight edge, ring start included, and keeps every
-    /// corner. A ring that would collapse, or a result that would turn invalid, stays as it was.
+    /// Drops the vertices within <see cref="CollinearToleranceMeters"/> of a straight edge, ring
+    /// start included, and keeps every corner. A ring that would collapse, or a result that would
+    /// turn invalid, stays as it was.
     /// </summary>
     public static NtsGeometry RemoveCollinearVertices(NtsGeometry geometry)
     {
@@ -90,43 +91,90 @@ public static class LevelBoundaryRepair
         return cleaned.IsValid ? cleaned : polygon;
     }
 
+    /// <summary>
+    /// Ramer-Douglas-Peucker over the ring, unrolled at two of its hull corners so the start
+    /// point is no special case. Every dropped vertex lies within the tolerance of the edge
+    /// that replaces it, so the outline moves by less than the tolerance however densely a
+    /// curved wall is tessellated.
+    /// </summary>
     private static LinearRing CleanRing(GeometryFactory factory, LinearRing ring)
     {
         Coordinate[] coordinates = ring.Coordinates;
-        List<Coordinate> kept = new(coordinates.Length);
-        for (int i = 0; i < coordinates.Length - 1; i++)
-        {
-            while (kept.Count >= 2 && IsOnEdge(kept[kept.Count - 2], kept[kept.Count - 1], coordinates[i]))
-            {
-                kept.RemoveAt(kept.Count - 1);
-            }
-
-            kept.Add(coordinates[i]);
-        }
-
-        // The ring wraps around: the last and first kept vertices can sit on an edge too.
-        while (kept.Count > 3 && IsOnEdge(kept[kept.Count - 2], kept[kept.Count - 1], kept[0]))
-        {
-            kept.RemoveAt(kept.Count - 1);
-        }
-
-        while (kept.Count > 3 && IsOnEdge(kept[kept.Count - 1], kept[0], kept[1]))
-        {
-            kept.RemoveAt(0);
-        }
-
-        if (kept.Count < 3)
+        int vertexCount = coordinates.Length - 1;
+        if (vertexCount < 3)
         {
             return ring;
         }
 
-        kept.Add(kept[0].Copy());
-        return factory.CreateLinearRing(kept.ToArray());
+        int a = FarthestFrom(coordinates, vertexCount, coordinates[0]);
+        int b = FarthestFrom(coordinates, vertexCount, coordinates[a]);
+        if (a == b)
+        {
+            return ring;
+        }
+
+        Coordinate[] path = new Coordinate[vertexCount + 1];
+        for (int i = 0; i <= vertexCount; i++)
+        {
+            path[i] = coordinates[(a + i) % vertexCount];
+        }
+
+        int split = (b - a + vertexCount) % vertexCount;
+        bool[] keep = new bool[path.Length];
+        keep[0] = keep[split] = keep[path.Length - 1] = true;
+        Stack<(int Start, int End)> spans = new();
+        spans.Push((0, split));
+        spans.Push((split, path.Length - 1));
+        while (spans.Count > 0)
+        {
+            (int start, int end) = spans.Pop();
+            int farthest = -1;
+            double farthestDistance = CollinearToleranceMeters;
+            for (int i = start + 1; i < end; i++)
+            {
+                double distance = DistanceComputer.PointToSegment(path[i], path[start], path[end]);
+                if (distance >= farthestDistance)
+                {
+                    farthest = i;
+                    farthestDistance = distance;
+                }
+            }
+
+            if (farthest >= 0)
+            {
+                keep[farthest] = true;
+                spans.Push((start, farthest));
+                spans.Push((farthest, end));
+            }
+        }
+
+        List<Coordinate> kept = new(path.Length);
+        for (int i = 0; i < path.Length; i++)
+        {
+            if (keep[i])
+            {
+                kept.Add(path[i].Copy());
+            }
+        }
+
+        // Three corners plus the closing point is the least a ring can be.
+        return kept.Count < 4 ? ring : factory.CreateLinearRing(kept.ToArray());
     }
 
-    /// <summary>Whether <paramref name="middle"/> lies within the tolerance of the segment from <paramref name="before"/> to <paramref name="after"/>.</summary>
-    private static bool IsOnEdge(Coordinate before, Coordinate middle, Coordinate after)
+    private static int FarthestFrom(Coordinate[] coordinates, int vertexCount, Coordinate origin)
     {
-        return DistanceComputer.PointToSegment(middle, before, after) < CollinearToleranceMeters;
+        int farthest = 0;
+        double farthestDistance = -1d;
+        for (int i = 0; i < vertexCount; i++)
+        {
+            double distance = coordinates[i].Distance(origin);
+            if (distance > farthestDistance)
+            {
+                farthest = i;
+                farthestDistance = distance;
+            }
+        }
+
+        return farthest;
     }
 }
