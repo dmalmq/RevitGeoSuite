@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using NetTopologySuite.Geometries;
+using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Export;
@@ -114,21 +116,95 @@ public sealed class FloorExportDataPreparerNormalizationTests
         AssertApproximatelyEqual(GetArea(room) - GetArea(column), GetArea(normalizedRoom));
     }
 
+    [Fact]
+    public void NormalizeUnitFeatures_PreservesOpenSoffitSubtractionWithRepairEnabledConsistencyCheckAndMaxHoleSize()
+    {
+        // Concourse slab (0..12 x 0..6 = 72 m²), lower escalator footprint (2..5 x 2.4..3.6 = 3.6 m²),
+        // adjacent < 2.0 m open-soffit subtraction (5..7 x 2.4..3.6 = 2.4 m²), and a detached smaller
+        // open-soffit void (8..9 x 2.4..3.6 = 1.2 m²) that is smaller than MaxHoleSizeMeters = 5.0 m.
+        ExportPolygon concourse = CreateFeature("concourse", "walkway", 0d, 0d, 12d, 6d);
+        ExportPolygon escalator = CreateFeature("escalator", "escalator", 2d, 2.4d, 5d, 3.6d);
+
+        GeometryFactory factory = new();
+        NtsGeometry adjacentSoffit = CreateNtsRect(factory, 5d, 2.4d, 7d, 3.6d);
+        NtsGeometry detachedSoffit = CreateNtsRect(factory, 8d, 2.4d, 9d, 3.6d);
+
+        List<string> warnings = new();
+        IReadOnlyList<ExportPolygon> normalized = Normalize(
+            new[] { concourse, escalator },
+            new GeometryRepairOptions
+            {
+                Enabled = true,
+                MergeNearbyBoundaryThresholdMeters = 0.20d,
+                MaxHoleSizeMeters = 5.0d,
+            }.GetEffectiveOptions(),
+            additionalNonWalkableSubtractions: new[] { adjacentSoffit, detachedSoffit },
+            warnings: warnings);
+
+        // ApplyVerticalDifferenceConsistencyCheck must NOT emit a false mismatch warning or restore the soffit voids.
+        Assert.Empty(warnings);
+
+        ExportPolygon normalizedConcourse = FindById(normalized, "concourse");
+        ExportPolygon normalizedEscalator = FindById(normalized, "escalator");
+        AssertBoundsEqual(GetBounds(escalator), GetBounds(normalizedEscalator));
+
+        // CloseSmallGaps (Buffer(0.10 m)) must NOT encroach into either open-soffit void,
+        // and MaxHoleSizeMeters = 5.0 m must NOT fill the intentional interior soffit cutouts.
+        NtsGeometry concourseGeom = ToNtsGeometry(factory, normalizedConcourse);
+        Assert.True(concourseGeom.Intersection(adjacentSoffit).Area <= 1e-6d, "Concourse encroached into adjacent open-soffit void.");
+        Assert.True(concourseGeom.Intersection(detachedSoffit).Area <= 1e-6d, "Concourse filled or encroached into detached open-soffit void.");
+
+        // Concourse expands outward by halfGap = 0.10 m around its outer perimeter ONLY, never into escalator or soffit voids.
+        double expectedOuterArea = (12.2d * 6.2d) - ((4d - Math.PI) * 0.10d * 0.10d);
+        double expectedCarvedArea = expectedOuterArea - GetArea(escalator) - adjacentSoffit.Area - detachedSoffit.Area;
+        Assert.InRange(GetArea(normalizedConcourse), expectedCarvedArea - 0.05d, expectedCarvedArea + 0.05d);
+    }
+
     private static IReadOnlyList<ExportPolygon> Normalize(
         IReadOnlyList<ExportPolygon> features,
-        GeometryRepairOptions options)
+        GeometryRepairOptions options,
+        IReadOnlyList<NtsGeometry>? additionalNonWalkableSubtractions = null,
+        List<string>? warnings = null)
     {
         object? result = NormalizeUnitFeaturesMethod.Invoke(
             null,
-            new object[]
+            new object?[]
             {
                 features,
                 options,
                 new GeometryRepairResult(),
-                new List<string>(),
+                warnings ?? new List<string>(),
+                additionalNonWalkableSubtractions,
             });
 
         return Assert.IsAssignableFrom<IReadOnlyList<ExportPolygon>>(result);
+    }
+
+    private static NtsGeometry CreateNtsRect(GeometryFactory factory, double minX, double minY, double maxX, double maxY)
+    {
+        return factory.CreatePolygon(new[]
+        {
+            new Coordinate(minX, minY),
+            new Coordinate(maxX, minY),
+            new Coordinate(maxX, maxY),
+            new Coordinate(minX, maxY),
+            new Coordinate(minX, minY),
+        });
+    }
+
+    private static NtsGeometry ToNtsGeometry(GeometryFactory factory, ExportPolygon feature)
+    {
+        List<NtsGeometry> parts = new();
+        foreach (Polygon2D poly in feature.Polygons)
+        {
+            LinearRing shell = factory.CreateLinearRing(poly.ExteriorRing.Select(p => new Coordinate(p.X, p.Y)).ToArray());
+            LinearRing[] holes = poly.InteriorRings
+                .Select(ring => factory.CreateLinearRing(ring.Select(p => new Coordinate(p.X, p.Y)).ToArray()))
+                .ToArray();
+            parts.Add(factory.CreatePolygon(shell, holes));
+        }
+
+        return parts.Count == 1 ? parts[0] : factory.BuildGeometry(parts).Union();
     }
 
     private static ExportPolygon FindById(IEnumerable<ExportPolygon> features, string id)

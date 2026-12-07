@@ -2666,7 +2666,7 @@ public sealed class FloorExportDataPreparer
 
         if (geometryRepairOptions.Enabled)
         {
-            CloseSmallGaps(converted, geometryRepairOptions.MergeNearbyBoundaryThresholdMeters);
+            CloseSmallGaps(converted, geometryRepairOptions.MergeNearbyBoundaryThresholdMeters, additionalNonWalkableUnion);
         }
 
         List<ExportPolygon> exported = BuildExportPolygons(
@@ -2783,7 +2783,10 @@ public sealed class FloorExportDataPreparer
         return exported;
     }
 
-    private static void CloseSmallGaps(List<UnitGeometryRecord> records, double gapThresholdMeters)
+    private static void CloseSmallGaps(
+        List<UnitGeometryRecord> records,
+        double gapThresholdMeters,
+        Geometry? additionalNonWalkableUnion = null)
     {
         if (gapThresholdMeters <= 0d)
         {
@@ -2824,6 +2827,11 @@ public sealed class FloorExportDataPreparer
                 }
 
                 buffered = SafeOverlay(buffered, originals[j], (a, b) => a.Difference(b));
+            }
+
+            if (additionalNonWalkableUnion != null && !additionalNonWalkableUnion.IsEmpty)
+            {
+                buffered = SafeOverlay(buffered, additionalNonWalkableUnion, (a, b) => a.Difference(b));
             }
 
             buffered = buffered.Buffer(0d);
