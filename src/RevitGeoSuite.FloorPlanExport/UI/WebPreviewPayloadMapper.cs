@@ -11,8 +11,10 @@ namespace RevitGeoSuite.FloorPlanExport.UI;
 
 internal static class WebPreviewPayloadMapper
 {
-    private const int MaxRingPoints = 240;
-    private const int MaxLinePoints = 320;
+    // Generous caps: the level outline is the union of every unit on the floor, curved walls
+    // included, and PreviewShapeSimplifier keeps the corners first when a ring runs over.
+    private const int MaxRingPoints = 1500;
+    private const int MaxLinePoints = 1500;
     private const string UnspecifiedCategory = "unspecified";
 
     public static PreviewInitialStateResponse BuildInitialState(
@@ -220,60 +222,12 @@ internal static class WebPreviewPayloadMapper
 
     private static List<PreviewPointPayload> ToSimplifiedRing(IReadOnlyList<Point2D> points)
     {
-        return ToPoints(DownsampleClosedRing(points, MaxRingPoints));
+        return ToPoints(PreviewShapeSimplifier.SimplifyClosedRing(points, MaxRingPoints));
     }
 
     private static List<PreviewPointPayload> ToSimplifiedLine(IReadOnlyList<Point2D> points)
     {
-        return ToPoints(DownsampleOpenLine(points, MaxLinePoints));
-    }
-
-    private static IReadOnlyList<Point2D> DownsampleClosedRing(IReadOnlyList<Point2D> points, int maxPoints)
-    {
-        if (points.Count <= maxPoints || maxPoints < 8)
-        {
-            return points;
-        }
-
-        bool isClosed = AreSamePoint(points[0], points[points.Count - 1]);
-        int sourceCount = isClosed ? points.Count - 1 : points.Count;
-        int targetCount = Math.Max(4, maxPoints - 1);
-        List<Point2D> result = new(targetCount + 1);
-        for (int i = 0; i < targetCount; i++)
-        {
-            int sourceIndex = (int)Math.Floor(i * (sourceCount / (double)targetCount));
-            if (sourceIndex >= sourceCount)
-            {
-                sourceIndex = sourceCount - 1;
-            }
-
-            result.Add(points[sourceIndex]);
-        }
-
-        result.Add(result[0]);
-        return result;
-    }
-
-    private static IReadOnlyList<Point2D> DownsampleOpenLine(IReadOnlyList<Point2D> points, int maxPoints)
-    {
-        if (points.Count <= maxPoints || maxPoints < 2)
-        {
-            return points;
-        }
-
-        List<Point2D> result = new(maxPoints);
-        for (int i = 0; i < maxPoints; i++)
-        {
-            int sourceIndex = (int)Math.Round(i * ((points.Count - 1) / (double)(maxPoints - 1)));
-            result.Add(points[sourceIndex]);
-        }
-
-        return result;
-    }
-
-    private static bool AreSamePoint(Point2D a, Point2D b)
-    {
-        return Math.Abs(a.X - b.X) < 1e-9 && Math.Abs(a.Y - b.Y) < 1e-9;
+        return ToPoints(PreviewShapeSimplifier.SimplifyOpenLine(points, MaxLinePoints));
     }
 
     private static string NormalizeColor(string? color)

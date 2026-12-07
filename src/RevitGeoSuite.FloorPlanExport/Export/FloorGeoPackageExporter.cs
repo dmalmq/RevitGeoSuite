@@ -628,18 +628,14 @@ public sealed class FloorGeoPackageExporter
         string FormatLayerName(string layerName) => isLegacyShapefile
             ? LegacyShapefileLayerConverter.LegacyLayerName(layerName)
             : layerName;
+        // Files are named after the Revit view they come from, in every packaging mode. A
+        // per-level file takes the name of its level's first view.
         string FormatViewFloorSegment(PreparedViewExportData viewData) => isLegacyShapefile
             ? SanitizeFileName(LegacyShapefileLayerConverter.ResolveFloorToken(
-                viewData.Level?.Name,
                 viewData.View?.Name,
+                viewData.Level?.Name,
                 TryReadLevelOrdinal(viewData)))
             : SanitizeFileName(viewData.View.Name);
-        string FormatLevelSegment(PreparedViewExportData representative) => isLegacyShapefile
-            ? SanitizeFileName(LegacyShapefileLayerConverter.ResolveFloorToken(
-                representative.Level?.Name,
-                representative.View?.Name,
-                TryReadLevelOrdinal(representative)))
-            : $"{SanitizeFileName(representative.Level.Name)}_level";
         HashSet<string> usedFileStems = new(StringComparer.OrdinalIgnoreCase);
         List<ArtifactPlan> plans = new();
 
@@ -738,7 +734,7 @@ public sealed class FloorGeoPackageExporter
                     PreparedViewExportData representative = viewGroup[0];
                     string stem = BuildUniqueFileStem(
                         safeModelName,
-                        FormatLevelSegment(representative),
+                        FormatViewFloorSegment(representative),
                         representative.Level.Id.Value,
                         usedFileStems);
                     if (isShapefile)

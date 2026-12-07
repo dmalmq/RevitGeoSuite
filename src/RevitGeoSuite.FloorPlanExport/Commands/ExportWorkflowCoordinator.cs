@@ -284,6 +284,7 @@ public sealed class ExportWorkflowCoordinator
         phaseStopwatch.Stop();
         result.AddPhaseTiming("Package build", phaseStopwatch.Elapsed);
         result.SetPackagePaths(packageResult.PackageDirectory, packageResult.ManifestPath);
+        result.SetQgisProjectPath(packageResult.QgisProjectPath);
         result.SetPackageValidationResult(packageResult.ValidationResult);
 
         phaseStopwatch.Restart();
