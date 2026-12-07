@@ -24,6 +24,7 @@ public static class QgisProjectWriter
     private const string FixtureStrokeHex = "#8D6E63";
     private const string DetailStrokeHex = "#666666";
     private const string OpeningStrokeHex = "#C45100";
+    private const int GeographicEpsg = 4326;
 
     public static string WriteProject(QgisProject project)
     {
@@ -291,13 +292,20 @@ public static class QgisProjectWriter
             return false;
         }
 
-        // A margin of a twentieth so the outline does not touch the window's edge.
-        double marginX = Math.Max(project.Extent.Width, 1d) / 20d;
-        double marginY = Math.Max(project.Extent.Height, 1d) / 20d;
-        xmin = project.Extent.MinX - marginX;
-        ymin = project.Extent.MinY - marginY;
-        xmax = project.Extent.MaxX + marginX;
-        ymax = project.Extent.MaxY + marginY;
+        // A margin of a twentieth of the larger side, so the outline does not touch the window's
+        // edge. It is proportional, so it holds in degrees as well as metres; only an extent with
+        // no size falls back to a fixed span, about a metre in either unit.
+        double span = Math.Max(project.Extent.Width, project.Extent.Height);
+        if (span <= 0d)
+        {
+            span = project.Epsg == GeographicEpsg ? 1e-5d : 1d;
+        }
+
+        double margin = span / 20d;
+        xmin = project.Extent.MinX - margin;
+        ymin = project.Extent.MinY - margin;
+        xmax = project.Extent.MaxX + margin;
+        ymax = project.Extent.MaxY + margin;
         return true;
     }
 

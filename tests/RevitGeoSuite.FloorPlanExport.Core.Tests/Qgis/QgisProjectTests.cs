@@ -182,6 +182,19 @@ public sealed class QgisProjectTests
     }
 
     [Fact]
+    public void WriteProject_PadsADegreeExtentInProportion()
+    {
+        Bounds2D degrees = new(139.700, 35.680, 139.701, 35.6805);
+        QgisProject project = QgisProjectPlanner.Plan("Sample", 4326, null, degrees, Floors(), new[] { PerViewGeoPackage(12, "Sample_GF.gpkg") });
+
+        XElement extent = XDocument.Parse(QgisProjectWriter.WriteProject(project)).Root!.Element("mapcanvas")!.Element("extent")!;
+
+        double xmin = double.Parse(extent.Element("xmin")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+        double xmax = double.Parse(extent.Element("xmax")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(0.0011, xmax - xmin, 9);
+    }
+
+    [Fact]
     public void WriteLayerStyle_WritesTheRendererAlone()
     {
         QgisLayer level = new("level_0_0", "level", "level", "./a.gpkg|layername=level", QgisLayerKind.Level, new QgisColorRule[0]);
