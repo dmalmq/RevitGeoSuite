@@ -44,7 +44,7 @@
   export let warningsOnly: any
   export let zoomIn: (...args: any[]) => any
   export let zoomOut: (...args: any[]) => any
-  /** Revit level name per plan view id, for the floor strip. */
+  /** Revit level name per plan view id: the floor strip's subtitle under the view name. */
   export let levelNames: Map<number, string>
 </script>
 
@@ -54,6 +54,7 @@
     <span class="px-1 pb-1 text-caption font-medium text-muted-foreground">{$t('Preview.Floors', 'Floors')}</span>
     {#each previewState.views as item (item.id)}
       {@const active = item.id === previewView.viewId}
+      {@const levelName = levelNames.get(item.id)}
       <button
         type="button"
         class="flex h-9 flex-col items-center justify-center rounded-control px-1 text-center transition-colors {active ? 'bg-primary text-primary-foreground' : 'text-foreground hover:bg-accent'}"
@@ -62,9 +63,9 @@
         disabled={busy && !active}
         on:click={() => { if (!active) loadPreviewView(item.id) }}
       >
-        <span class="max-w-full truncate font-mono text-body font-semibold leading-none">{levelNames.get(item.id) || item.name}</span>
-        {#if levelNames.get(item.id)}
-          <span class="mt-0.5 max-w-full truncate text-[10px] leading-none {active ? 'text-primary-foreground/80' : 'text-muted-foreground'}">{item.displayName}</span>
+        <span data-floor-view-name class="max-w-full truncate font-mono text-body font-semibold leading-none">{item.name}</span>
+        {#if levelName && levelName !== item.name}
+          <span data-floor-level-name class="mt-0.5 max-w-full truncate text-[10px] leading-none {active ? 'text-primary-foreground/80' : 'text-muted-foreground'}">{levelName}</span>
         {/if}
       </button>
     {/each}
