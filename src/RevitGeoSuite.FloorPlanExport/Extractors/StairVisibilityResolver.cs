@@ -43,36 +43,28 @@ internal sealed class StairVisibilityResolver
     private readonly Func<XYZ, XYZ> _transformPointToHost;
 
     private View3D? _explicitGeometryView;
-    private Func<View3D?>? _geometryViewProvider;
-    private Func<View3D?>? _createdGeometryViewPeek;
+    private Func<View3D?>? _verticalFallbackGeometryViewProvider;
 
     /// <summary>
-    /// Non-materializing access to the active 3D geometry view (returns an explicitly assigned view or
-    /// one that has already been lazily created without triggering creation).
+    /// Active 3D geometry view (explicitly assigned for 3D section-box mode, or temporarily scoped
+    /// during a single legacy vertical fallback call). Never triggers lazy creation on read.
     /// </summary>
     internal View3D? CurrentGeometryView
     {
-        get => _explicitGeometryView ?? _createdGeometryViewPeek?.Invoke();
+        get => _explicitGeometryView;
         set
         {
             _explicitGeometryView = value;
-            _geometryViewProvider = null;
-            _createdGeometryViewPeek = null;
+            _verticalFallbackGeometryViewProvider = null;
         }
     }
 
-    internal void SetGeometryViewProvider(
-        Func<View3D?>? getOrCreateView,
-        Func<View3D?>? tryGetCreatedView = null)
+    internal void SetGeometryViewContext(
+        View3D? explicitGeometryView,
+        Func<View3D?>? verticalFallbackGeometryViewProvider = null)
     {
-        _explicitGeometryView = null;
-        _geometryViewProvider = getOrCreateView;
-        _createdGeometryViewPeek = tryGetCreatedView;
-    }
-
-    internal View3D? EnsureGeometryView()
-    {
-        return _explicitGeometryView ?? _geometryViewProvider?.Invoke();
+        _explicitGeometryView = explicitGeometryView;
+        _verticalFallbackGeometryViewProvider = verticalFallbackGeometryViewProvider;
     }
 
     /// <summary>
@@ -157,58 +149,68 @@ internal sealed class StairVisibilityResolver
 
         // Only materialize a lazy temporary 3D view when both parametric stair projection AND
         // MeshStairAnalyzer fallback could not resolve this element and legacy view-based
-        // section-box extraction is needed.
-        View3D? fallbackGeometryView = EnsureGeometryView();
-        bool useSectionBoxClipOnly = fallbackGeometryView != null;
-        VerticalCirculationVisibilityEvidence evidence = useSectionBoxClipOnly
-            ? VerticalCirculationVisibilityEvidence.Empty
-            : ExtractEvidence(stairs, view);
-        List<StairVisibilityCandidate> candidates = BuildCandidates(stairs, view, warnings, evidence, useSectionBoxClipOnly);
-        if (candidates.Count == 0)
+        // section-box extraction is needed. Scope the fallback view to THIS call only so
+        // CurrentGeometryView is never mutated for subsequent extractions on the same floor.
+        View3D? fallbackGeometryView = _explicitGeometryView ?? _verticalFallbackGeometryViewProvider?.Invoke();
+        View3D? previousGeometryView = _explicitGeometryView;
+        _explicitGeometryView = fallbackGeometryView;
+        try
         {
-            return false;
-        }
-
-        StairVisibilityCandidate best = candidates
-            .OrderByDescending(candidate => candidate, StairVisibilityCandidateComparer.ForEvidence(evidence.HasEvidence))
-            .First();
-
-        StairVisibilityCandidate? footprintCutPlane = candidates
-            .FirstOrDefault(candidate => candidate.SourceKind == VerticalCirculationVisibilitySourceKind.FootprintCutPlane);
-        if (!useSectionBoxClipOnly &&
-            footprintCutPlane != null &&
-            best.SourceKind != VerticalCirculationVisibilitySourceKind.FootprintCutPlane &&
-            best.Area > footprintCutPlane.Area + MinPolygonAreaSquareMeters)
-        {
-            StairVisibilityCandidate? clipped = TryClipCandidateToCutPlaneBound(best, footprintCutPlane, evidence);
-            if (clipped != null)
+            bool useSectionBoxClipOnly = fallbackGeometryView != null;
+            VerticalCirculationVisibilityEvidence evidence = useSectionBoxClipOnly
+                ? VerticalCirculationVisibilityEvidence.Empty
+                : ExtractEvidence(stairs, view);
+            List<StairVisibilityCandidate> candidates = BuildCandidates(stairs, view, warnings, evidence, useSectionBoxClipOnly);
+            if (candidates.Count == 0)
             {
-                best = clipped;
+                return false;
             }
-        }
 
-        string? disagreementWarning = useSectionBoxClipOnly
-            ? null
-            : BuildDisagreementWarning(stairs, candidates, best, evidence.HasEvidence);
-        if (!string.IsNullOrWhiteSpace(disagreementWarning))
+            StairVisibilityCandidate best = candidates
+                .OrderByDescending(candidate => candidate, StairVisibilityCandidateComparer.ForEvidence(evidence.HasEvidence))
+                .First();
+
+            StairVisibilityCandidate? footprintCutPlane = candidates
+                .FirstOrDefault(candidate => candidate.SourceKind == VerticalCirculationVisibilitySourceKind.FootprintCutPlane);
+            if (!useSectionBoxClipOnly &&
+                footprintCutPlane != null &&
+                best.SourceKind != VerticalCirculationVisibilitySourceKind.FootprintCutPlane &&
+                best.Area > footprintCutPlane.Area + MinPolygonAreaSquareMeters)
+            {
+                StairVisibilityCandidate? clipped = TryClipCandidateToCutPlaneBound(best, footprintCutPlane, evidence);
+                if (clipped != null)
+                {
+                    best = clipped;
+                }
+            }
+
+            string? disagreementWarning = useSectionBoxClipOnly
+                ? null
+                : BuildDisagreementWarning(stairs, candidates, best, evidence.HasEvidence);
+            if (!string.IsNullOrWhiteSpace(disagreementWarning))
+            {
+                warnings.Add(disagreementWarning!);
+            }
+
+            result = new VerticalCirculationVisibilityResult(
+                best.Polygons,
+                best.SourceKind,
+                best.Area,
+                best.EvidenceCount,
+                best.CoveredEvidenceCount,
+                best.EvidenceCoverageRatio,
+                candidates.Count,
+                maskApplied: false,
+                disagreementWarning,
+                best.Geometry,
+                evidence,
+                best.OverCoverageArea);
+            return true;
+        }
+        finally
         {
-            warnings.Add(disagreementWarning!);
+            _explicitGeometryView = previousGeometryView;
         }
-
-        result = new VerticalCirculationVisibilityResult(
-            best.Polygons,
-            best.SourceKind,
-            best.Area,
-            best.EvidenceCount,
-            best.CoveredEvidenceCount,
-            best.EvidenceCoverageRatio,
-            candidates.Count,
-            maskApplied: false,
-            disagreementWarning,
-            best.Geometry,
-            evidence,
-            best.OverCoverageArea);
-        return true;
     }
 
     /// <summary>The floor of the stair a view shows under the drawing rule, or null where the rule does not apply.</summary>

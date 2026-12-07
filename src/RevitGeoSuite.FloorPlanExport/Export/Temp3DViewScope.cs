@@ -111,6 +111,9 @@ public sealed class Temp3DViewScope : IDisposable
     private readonly Document _document;
     private readonly Dictionary<long, ViewPlan> _planViewsById = new();
     private readonly List<SectionBoxDiagnostic> _diagnostics = new();
+    private readonly List<string> _warnings = new();
+    private readonly HashSet<string> _warningSet = new(StringComparer.Ordinal);
+    private readonly HashSet<long> _failedPlanViewIds = new();
     private readonly LazyViewScope<long, View3D> _scope;
     private readonly double _aboveFloorFeet;
     private readonly double _belowFloorFeet;
@@ -178,6 +181,8 @@ public sealed class Temp3DViewScope : IDisposable
     public bool HasCreatedViews => _scope.HasCreatedViews;
 
     public IReadOnlyList<SectionBoxDiagnostic> Diagnostics => _diagnostics;
+
+    public IReadOnlyList<string> Warnings => _warnings;
 
     /// <summary>
     /// Non-materializing lookup: returns the cached temporary 3D view for <paramref name="planView"/>
@@ -255,25 +260,35 @@ public sealed class Temp3DViewScope : IDisposable
 
     private View3D? CreateSingleViewLazily(long planViewId)
     {
-        if (!_planViewsById.TryGetValue(planViewId, out ViewPlan? planView) || planView.GenLevel == null)
+        if (_failedPlanViewIds.Contains(planViewId) ||
+            !_planViewsById.TryGetValue(planViewId, out ViewPlan? planView) ||
+            planView.GenLevel == null)
         {
+            return null;
+        }
+
+        if (!CanStartViewTransaction(out string? skipReason))
+        {
+            RecordWarningOnce(skipReason!);
             return null;
         }
 
         ElementId? viewFamilyTypeId = ResolveViewFamilyTypeId();
         if (viewFamilyTypeId == null)
         {
+            _failedPlanViewIds.Add(planViewId);
             return null;
         }
 
-        ProjectBounds bounds = ResolveProjectBounds();
         int diagnosticStart = _diagnostics.Count;
-
-        using Transaction transaction = new(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export view");
-        TransactionFailures failures = TransactionFailures.Attach(transaction);
-        transaction.Start();
+        Transaction? transaction = null;
         try
         {
+            ProjectBounds bounds = ResolveProjectBounds();
+            transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export view");
+            TransactionFailures failures = TransactionFailures.Attach(transaction);
+            transaction.Start();
+
             View3D? view3D = TryCreateBoxedView(
                 planView,
                 planView.GenLevel,
@@ -286,27 +301,27 @@ public sealed class Temp3DViewScope : IDisposable
 
             if (view3D == null)
             {
-                if (transaction.HasStarted() && !transaction.HasEnded())
-                {
-                    transaction.RollBack();
-                }
-
+                RollbackIfOpen(transaction);
                 TrimDiagnosticsTo(diagnosticStart);
+                _failedPlanViewIds.Add(planViewId);
                 return null;
             }
 
             failures.Commit(transaction);
             return view3D;
         }
-        catch
+        catch (Exception ex)
         {
-            if (transaction.HasStarted() && !transaction.HasEnded())
-            {
-                transaction.RollBack();
-            }
-
+            RollbackIfOpen(transaction);
             TrimDiagnosticsTo(diagnosticStart);
-            throw;
+            _failedPlanViewIds.Add(planViewId);
+            RecordWarningOnce(
+                $"Temporary 3D view creation failed for view '{planView.Name}' ({ex.GetType().Name}: {ex.Message}); falling back to 2D/model-space extraction.");
+            return null;
+        }
+        finally
+        {
+            transaction?.Dispose();
         }
     }
 
@@ -318,24 +333,33 @@ public sealed class Temp3DViewScope : IDisposable
             return created;
         }
 
+        if (!CanStartViewTransaction(out string? skipReason))
+        {
+            RecordWarningOnce(skipReason!);
+            return created;
+        }
+
         ElementId? viewFamilyTypeId = ResolveViewFamilyTypeId();
         if (viewFamilyTypeId == null)
         {
             return created;
         }
 
-        ProjectBounds bounds = ResolveProjectBounds();
         int diagnosticStart = _diagnostics.Count;
-
-        using Transaction transaction = new(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export views");
-        TransactionFailures failures = TransactionFailures.Attach(transaction);
-        transaction.Start();
+        Transaction? transaction = null;
         try
         {
+            ProjectBounds bounds = ResolveProjectBounds();
+            transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export views");
+            TransactionFailures failures = TransactionFailures.Attach(transaction);
+            transaction.Start();
+
             for (int i = 0; i < planViewIds.Count; i++)
             {
                 long id = planViewIds[i];
-                if (!_planViewsById.TryGetValue(id, out ViewPlan? planView) || planView.GenLevel == null)
+                if (_failedPlanViewIds.Contains(id) ||
+                    !_planViewsById.TryGetValue(id, out ViewPlan? planView) ||
+                    planView.GenLevel == null)
                 {
                     continue;
                 }
@@ -353,15 +377,15 @@ public sealed class Temp3DViewScope : IDisposable
                 {
                     created[id] = view3D;
                 }
+                else
+                {
+                    _failedPlanViewIds.Add(id);
+                }
             }
 
             if (created.Count == 0)
             {
-                if (transaction.HasStarted() && !transaction.HasEnded())
-                {
-                    transaction.RollBack();
-                }
-
+                RollbackIfOpen(transaction);
                 TrimDiagnosticsTo(diagnosticStart);
                 return created;
             }
@@ -369,23 +393,36 @@ public sealed class Temp3DViewScope : IDisposable
             failures.Commit(transaction);
             return created;
         }
-        catch
+        catch (Exception ex)
         {
-            if (transaction.HasStarted() && !transaction.HasEnded())
-            {
-                transaction.RollBack();
-            }
-
+            RollbackIfOpen(transaction);
             created.Clear();
             TrimDiagnosticsTo(diagnosticStart);
-            throw;
+            for (int i = 0; i < planViewIds.Count; i++)
+            {
+                _failedPlanViewIds.Add(planViewIds[i]);
+            }
+
+            RecordWarningOnce(
+                $"Batch temporary 3D view creation failed ({ex.GetType().Name}: {ex.Message}); falling back to 2D/model-space extraction.");
+            return created;
+        }
+        finally
+        {
+            transaction?.Dispose();
         }
     }
 
     private void DisposeCreatedViews(IReadOnlyCollection<View3D> views)
     {
-        if (views.Count == 0)
+        if (views.Count == 0 || _document.IsReadOnly)
         {
+            return;
+        }
+
+        if (_document.IsModifiable)
+        {
+            DeleteViewsDirectly(views);
             return;
         }
 
@@ -395,38 +432,73 @@ public sealed class Temp3DViewScope : IDisposable
             transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - delete temp 3D export views");
             TransactionFailures.Attach(transaction);
             transaction.Start();
-            foreach (View3D view in views)
-            {
-                try
-                {
-                    if (view != null && view.IsValidObject)
-                    {
-                        _document.Delete(view.Id);
-                    }
-                }
-                catch
-                {
-                }
-            }
-
+            DeleteViewsDirectly(views);
             transaction.Commit();
         }
         catch
         {
+            RollbackIfOpen(transaction);
+        }
+        finally
+        {
+            transaction?.Dispose();
+        }
+    }
+
+    private void DeleteViewsDirectly(IReadOnlyCollection<View3D> views)
+    {
+        foreach (View3D view in views)
+        {
             try
             {
-                if (transaction != null && transaction.HasStarted() && !transaction.HasEnded())
+                if (view != null && view.IsValidObject)
                 {
-                    transaction.RollBack();
+                    _document.Delete(view.Id);
                 }
             }
             catch
             {
             }
         }
-        finally
+    }
+
+    private bool CanStartViewTransaction(out string? skipReason)
+    {
+        if (_document.IsReadOnly)
         {
-            transaction?.Dispose();
+            skipReason = "Skipped temporary 3D view creation because the Revit document is read-only; falling back to 2D/model-space extraction.";
+            return false;
+        }
+
+        if (_document.IsModifiable)
+        {
+            skipReason = "Skipped temporary 3D view creation because a Revit transaction is already active; falling back to 2D/model-space extraction.";
+            return false;
+        }
+
+        skipReason = null;
+        return true;
+    }
+
+    private static void RollbackIfOpen(Transaction? transaction)
+    {
+        try
+        {
+            if (transaction != null && transaction.HasStarted() && !transaction.HasEnded())
+            {
+                transaction.RollBack();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void RecordWarningOnce(string warning)
+    {
+        if (!string.IsNullOrWhiteSpace(warning) && _warningSet.Add(warning))
+        {
+            _warnings.Add(warning);
         }
     }
 

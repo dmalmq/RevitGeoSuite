@@ -68,43 +68,30 @@ public sealed class UnitExtractor
     private readonly StairVisibilityResolver _stairVisibilityResolver;
 
     private View3D? _explicitGeometryView;
-    private Func<View3D?>? _geometryViewProvider;
-    private Func<View3D?>? _createdGeometryViewPeek;
+    private Func<View3D?>? _verticalFallbackGeometryViewProvider;
     private bool _suppressGeometryView;
 
     /// <summary>
-    /// Non-materializing access to the active 3D geometry view: returns an explicitly assigned view
-    /// or one that has already been lazily materialized, without triggering temporary 3D view creation.
+    /// Active 3D geometry view (explicitly assigned for 3D section-box mode, or temporarily scoped
+    /// during a single legacy vertical fallback call). Never triggers lazy creation on read.
     /// </summary>
     internal View3D? CurrentGeometryView =>
-        _suppressGeometryView ? null : (_explicitGeometryView ?? _createdGeometryViewPeek?.Invoke());
+        _suppressGeometryView ? null : _explicitGeometryView;
 
     internal void SetCurrentGeometryView(View3D? geometryView)
     {
         _explicitGeometryView = geometryView;
-        _geometryViewProvider = null;
-        _createdGeometryViewPeek = null;
+        _verticalFallbackGeometryViewProvider = null;
         _stairVisibilityResolver.CurrentGeometryView = geometryView;
     }
 
-    internal void SetGeometryViewProvider(
-        Func<View3D?>? getOrCreateView,
-        Func<View3D?>? tryGetCreatedView = null)
+    internal void SetGeometryViewContext(
+        View3D? explicitGeometryView,
+        Func<View3D?>? verticalFallbackGeometryViewProvider = null)
     {
-        _explicitGeometryView = null;
-        _geometryViewProvider = getOrCreateView;
-        _createdGeometryViewPeek = tryGetCreatedView;
-        _stairVisibilityResolver.SetGeometryViewProvider(getOrCreateView, tryGetCreatedView);
-    }
-
-    internal View3D? EnsureGeometryView()
-    {
-        if (_suppressGeometryView)
-        {
-            return null;
-        }
-
-        return _explicitGeometryView ?? _geometryViewProvider?.Invoke();
+        _explicitGeometryView = explicitGeometryView;
+        _verticalFallbackGeometryViewProvider = verticalFallbackGeometryViewProvider;
+        _stairVisibilityResolver.SetGeometryViewContext(explicitGeometryView, verticalFallbackGeometryViewProvider);
     }
 
     public UnitExtractor(
@@ -2570,28 +2557,41 @@ public sealed class UnitExtractor
 
         // Legacy fallback when Tier 1 (K_Footprint), Tier 2 (escalator-profiles.json), and Tier 3
         // (direct element mesh envelope) did not resolve this escalator: lazily request a 3D view
-        // only here if 3D section-box mode was enabled.
-        _ = EnsureGeometryView();
+        // scoped ONLY to this call so CurrentGeometryView is never mutated for subsequent floor/family extractions.
+        View3D? fallbackGeometryView = _suppressGeometryView
+            ? null
+            : (_explicitGeometryView ?? _verticalFallbackGeometryViewProvider?.Invoke());
+        View3D? previousGeometryView = _explicitGeometryView;
+        if (fallbackGeometryView != null)
+        {
+            _explicitGeometryView = fallbackGeometryView;
+        }
 
         List<Polygon2D> viewPolygons;
         VerticalCirculationVisibilitySourceKind sourceKind;
-
-        if (view != null &&
-            DocumentComparer.IsSameDocument(view.Document, _document) &&
-            TryExtractElementPolygonsInView(escalator, view, out viewPolygons) &&
-            viewPolygons.Count > 0)
+        try
         {
-            sourceKind = VerticalCirculationVisibilitySourceKind.ViewGeometry;
+            if (view != null &&
+                DocumentComparer.IsSameDocument(view.Document, _document) &&
+                TryExtractElementPolygonsInView(escalator, view, out viewPolygons) &&
+                viewPolygons.Count > 0)
+            {
+                sourceKind = VerticalCirculationVisibilitySourceKind.ViewGeometry;
+            }
+            else if (TryExtractElementPolygonsModelSpace(escalator, out viewPolygons) && viewPolygons.Count > 0)
+            {
+                warnings.Add($"Escalator {escalator.Id.Value} visible geometry could not be extracted from view '{(view?.Name ?? "<none>")}'. Using element geometry fallback.");
+                sourceKind = VerticalCirculationVisibilitySourceKind.RawGeometry;
+            }
+            else
+            {
+                warnings.Add($"Escalator {escalator.Id.Value} geometry could not be extracted.");
+                return false;
+            }
         }
-        else if (TryExtractElementPolygonsModelSpace(escalator, out viewPolygons) && viewPolygons.Count > 0)
+        finally
         {
-            warnings.Add($"Escalator {escalator.Id.Value} visible geometry could not be extracted from view '{(view?.Name ?? "<none>")}'. Using element geometry fallback.");
-            sourceKind = VerticalCirculationVisibilitySourceKind.RawGeometry;
-        }
-        else
-        {
-            warnings.Add($"Escalator {escalator.Id.Value} geometry could not be extracted.");
-            return false;
+            _explicitGeometryView = previousGeometryView;
         }
 
         if (!TryCreateVerticalCirculationGeometry(viewPolygons, out Geometry geometry, out double area))

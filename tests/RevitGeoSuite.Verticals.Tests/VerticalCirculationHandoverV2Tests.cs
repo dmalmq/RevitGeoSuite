@@ -440,4 +440,35 @@ public sealed class VerticalCirculationHandoverV2Tests
         };
         return EscalatorEnvelopeSolver.SolveFromEnvelopeSpec(spec, levels);
     }
+
+    [Fact]
+    public void Build_EmptyModelForUnprovisionedDocument_SerializesEmptyStringAndDeterministicHandoverId()
+    {
+        StairSpec stair = StairTestFixtures.CreateStraightStair("m|st-unprov|0", length: 6d, width: 2d);
+
+        VerticalHandoverV2Document emptyModelDoc = VerticalCirculationHandoverV2Exporter.Build(
+            new VerticalHandoverV2Options
+            {
+                Model = string.Empty,
+                Epsg = 6677,
+                Complete = false,
+            },
+            stairs: new[] { new VerticalHandoverStairInput("m|st-unprov|0", stair, "1F", "2F") });
+
+        VerticalHandoverV2Document guidModelDoc = VerticalCirculationHandoverV2Exporter.Build(
+            new VerticalHandoverV2Options
+            {
+                Model = "8d7f3c1e-2b4a-4f1e-9a51-0d3c2e1f4b6a",
+                Epsg = 6677,
+                Complete = false,
+            },
+            stairs: new[] { new VerticalHandoverStairInput("m|st-unprov|0", stair, "1F", "2F") });
+
+        string json = VerticalCirculationHandoverV2Exporter.Serialize(emptyModelDoc);
+        Assert.Equal(string.Empty, emptyModelDoc.Model);
+        Assert.Contains("\"model\": \"\"", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("doc:", json, StringComparison.Ordinal);
+        Assert.StartsWith("h:", emptyModelDoc.HandoverId, StringComparison.Ordinal);
+        Assert.NotEqual(emptyModelDoc.HandoverId, guidModelDoc.HandoverId);
+    }
 }

@@ -60,7 +60,8 @@ public sealed class FloorGeoPackageExporter
         double sectionBoxAboveFloorMeters = Temp3DViewScope.DefaultAboveFloorMeters,
         double sectionBoxBelowFloorMeters = Temp3DViewScope.DefaultBelowFloorMeters,
         bool keep3DTempViewsForDebug = false,
-        IReadOnlyList<string>? unitCategories = null)
+        IReadOnlyList<string>? unitCategories = null,
+        bool emitVerticalCirculationSidecar = true)
     {
         PreparedExportSession session = PrepareExport(
             outputDirectory,
@@ -88,7 +89,8 @@ public sealed class FloorGeoPackageExporter
             sectionBoxAboveFloorMeters: sectionBoxAboveFloorMeters,
             sectionBoxBelowFloorMeters: sectionBoxBelowFloorMeters,
             keep3DTempViewsForDebug: keep3DTempViewsForDebug,
-            unitCategories: unitCategories);
+            unitCategories: unitCategories,
+            emitVerticalCirculationSidecar: emitVerticalCirculationSidecar);
         return WritePreparedExport(session, progressCallback);
     }
 
@@ -121,7 +123,8 @@ public sealed class FloorGeoPackageExporter
         bool keep3DTempViewsForDebug = false,
         IReadOnlyList<string>? unitCategories = null,
         GisRulesSource? rulesSource = null,
-        bool requireCompleteLinkCoverage = false)
+        bool requireCompleteLinkCoverage = false,
+        bool emitVerticalCirculationSidecar = true)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
         {
@@ -193,6 +196,18 @@ public sealed class FloorGeoPackageExporter
         using Temp3DViewScope? threeDViewScope = use3DSectionBoxExport
             ? new Temp3DViewScope(_document, exportViews, sectionBoxAboveFloorMeters, sectionBoxBelowFloorMeters, keep3DTempViewsForDebug)
             : null;
+        if (threeDViewScope != null)
+        {
+            // Explicit 3D section-box opt-in: materialize 3D views upfront so section-box clip regions,
+            // floor/family/column extraction, and Keep3DTempViewsForDebug apply consistently across the view.
+            threeDViewScope.EnsureCreated();
+        }
+
+        // Standard 2D/parametric mode: keep a lazy fallback-only scope that creates ZERO temporary 3D views
+        // unless a non-parametric stair or escalator cannot be resolved parametrically or via envelope/mesh fallback.
+        using Temp3DViewScope? verticalFallbackScope = !use3DSectionBoxExport
+            ? new Temp3DViewScope(_document, exportViews, sectionBoxAboveFloorMeters, sectionBoxBelowFloorMeters, keepViewsForInspection: false)
+            : null;
 
         List<LinkCoverageProblem> linkReadFailures = new();
         IReadOnlyList<ViewExportContext> contexts = contextProvider.BuildContexts(
@@ -202,7 +217,8 @@ public sealed class FloorGeoPackageExporter
             mappingRules.AcceptedOpeningFamilies,
             effectiveLinkExportOptions,
             threeDViewScope,
-            linkReadFailures);
+            linkReadFailures,
+            verticalFallbackThreeDViewScope: verticalFallbackScope);
         if (requireCompleteLinkCoverage)
         {
             LinkCoverage.ThrowIfIncomplete(linkReadFailures);
@@ -236,6 +252,7 @@ public sealed class FloorGeoPackageExporter
                 SimplifyStairUnits = simplifyStairUnits,
                 SimplifyEscalatorUnits = simplifyEscalatorUnits,
                 StairDrawingSettings = gisModelSettings.StairDrawingSettings,
+                EmitVerticalCirculationSidecar = emitVerticalCirculationSidecar,
                 UnitCategories = unitCategories,
                 ViewContexts = contexts,
             });
@@ -244,6 +261,16 @@ public sealed class FloorGeoPackageExporter
 
         List<string> allWarnings = new(setupWarnings.Count + prepared.Warnings.Count);
         allWarnings.AddRange(setupWarnings);
+        if (threeDViewScope != null && threeDViewScope.Warnings.Count > 0)
+        {
+            allWarnings.AddRange(threeDViewScope.Warnings);
+        }
+
+        if (verticalFallbackScope != null && verticalFallbackScope.Warnings.Count > 0)
+        {
+            allWarnings.AddRange(verticalFallbackScope.Warnings);
+        }
+
         allWarnings.AddRange(prepared.Warnings);
         FloorExportPreparationResult resultWithSetupWarnings = new(
             prepared.Views,
@@ -252,6 +279,8 @@ public sealed class FloorGeoPackageExporter
             prepared.HandoverEscalators,
             prepared.HandoverShafts);
         string sourceModelName = GetSourceModelName(_document);
+        string hostModelKey = RevitModelKeyResolver.Resolve(_document);
+        string stableSourceModelId = RevitKey.IsDocumentModelKey(hostModelKey) ? string.Empty : hostModelKey;
         return new PreparedExportSession(
             outputDirectory,
             targetEpsg,
@@ -281,7 +310,9 @@ public sealed class FloorGeoPackageExporter
             effectiveLinkExportOptions,
             effectiveSchemaProfile,
             effectiveValidationPolicyProfile,
-            BuildIncludedLinks(contexts));
+            BuildIncludedLinks(contexts),
+            sourceModelId: stableSourceModelId,
+            emitVerticalCirculationSidecar: emitVerticalCirculationSidecar);
     }
 
     /// <summary>
@@ -421,14 +452,22 @@ public sealed class FloorGeoPackageExporter
             progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Exported {plan.ArtifactName}"));
         }
 
+        string sidecarPath = Path.Combine(
+            session.OutputDirectory,
+            VerticalCirculationHandoverV2Exporter.DefaultFileName);
         if (session.EmitVerticalCirculationSidecar && session.Prepared.HasVerticalHandoverElements)
         {
             TryWriteVerticalCirculationSidecar(
                 session,
+                sidecarPath,
                 shouldTransform,
                 sourceCoordinateSystem,
                 targetCoordinateSystem,
                 result);
+        }
+        else
+        {
+            TryDeleteStaleSidecar(sidecarPath, result);
         }
 
         result.SetPendingBaselineSnapshot(BuildBaselineSnapshot(session, viewDecisions, artifactPlans));
@@ -437,11 +476,20 @@ public sealed class FloorGeoPackageExporter
 
     private static void TryWriteVerticalCirculationSidecar(
         PreparedExportSession session,
+        string sidecarPath,
         bool shouldTransform,
         CoordinateSystem? sourceCoordinateSystem,
         CoordinateSystem? targetCoordinateSystem,
         FloorGeoPackageExportResult result)
     {
+        if (session.OutputEpsg <= 0)
+        {
+            result.AddWarning(
+                $"Skipped writing {VerticalCirculationHandoverV2Exporter.DefaultFileName} sidecar because the output projected CRS EPSG code is unknown ({session.OutputEpsg}).");
+            TryDeleteStaleSidecar(sidecarPath, result);
+            return;
+        }
+
         try
         {
             Func<VerticalPoint2D, VerticalPoint2D>? pointTransform = null;
@@ -457,12 +505,11 @@ public sealed class FloorGeoPackageExporter
                 };
             }
 
-            uint epsg = session.OutputEpsg > 0 ? (uint)session.OutputEpsg : 6677u;
             VerticalHandoverV2Options options = new()
             {
-                Epsg = epsg,
+                Epsg = (uint)session.OutputEpsg,
                 StationName = session.SourceModelName,
-                Model = session.SourceDocumentKey,
+                Model = session.SourceModelId,
                 Seq = 1,
                 Complete = true,
                 PointTransform = pointTransform,
@@ -475,18 +522,31 @@ public sealed class FloorGeoPackageExporter
                 session.Prepared.HandoverShafts);
             if (document.Elements.Count == 0)
             {
+                TryDeleteStaleSidecar(sidecarPath, result);
                 return;
             }
 
-            string sidecarPath = Path.Combine(
-                session.OutputDirectory,
-                VerticalCirculationHandoverV2Exporter.DefaultFileName);
             VerticalCirculationHandoverV2Exporter.WriteToFile(sidecarPath, document);
             result.SetVerticalCirculationSidecarPath(sidecarPath);
         }
         catch (Exception ex)
         {
             result.AddWarning($"Could not write {VerticalCirculationHandoverV2Exporter.DefaultFileName} sidecar: {ex.Message}");
+        }
+    }
+
+    private static void TryDeleteStaleSidecar(string sidecarPath, FloorGeoPackageExportResult result)
+    {
+        try
+        {
+            if (File.Exists(sidecarPath))
+            {
+                File.Delete(sidecarPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            result.AddWarning($"Could not remove stale {VerticalCirculationHandoverV2Exporter.DefaultFileName} sidecar: {ex.Message}");
         }
     }
 

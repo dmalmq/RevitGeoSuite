@@ -188,4 +188,40 @@ public sealed class LazyViewScopeTests
         Assert.Equal(0, scope.CreatedViewCount);
         Assert.Equal(0, disposeCalls);
     }
+
+    [Fact]
+    public void NullReturningFactory_DegradesGracefullyWithoutCachingOrDisposal()
+    {
+        int createCalls = 0;
+        int batchCalls = 0;
+        int disposeCalls = 0;
+
+        using (LazyViewScope<long, FakeView> scope = new LazyViewScope<long, FakeView>(
+            registeredKeys: new long[] { 11, 22 },
+            createSingleView: _ =>
+            {
+                createCalls++;
+                return null;
+            },
+            disposeViews: _ => disposeCalls++,
+            createBatchViews: _ =>
+            {
+                batchCalls++;
+                return new Dictionary<long, FakeView>();
+            }))
+        {
+            Assert.Null(scope.GetOrCreateView(11));
+            Assert.Null(scope.TryGetCreatedView(11));
+            Assert.Equal(0, scope.CreatedViewCount);
+            Assert.False(scope.HasCreatedViews);
+
+            scope.EnsureCreated();
+            Assert.Equal(0, scope.CreatedViewCount);
+            Assert.False(scope.HasCreatedViews);
+        }
+
+        Assert.Equal(1, createCalls);
+        Assert.Equal(1, batchCalls);
+        Assert.Equal(0, disposeCalls);
+    }
 }

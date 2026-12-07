@@ -39,11 +39,11 @@ public sealed class DetailExtractor
         _stairVisibilityResolver.CurrentGeometryView = geometryView;
     }
 
-    internal void SetGeometryViewProvider(
-        Func<View3D?>? getOrCreateView,
-        Func<View3D?>? tryGetCreatedView = null)
+    internal void SetGeometryViewContext(
+        View3D? explicitGeometryView,
+        Func<View3D?>? verticalFallbackGeometryViewProvider = null)
     {
-        _stairVisibilityResolver.SetGeometryViewProvider(getOrCreateView, tryGetCreatedView);
+        _stairVisibilityResolver.SetGeometryViewContext(explicitGeometryView, verticalFallbackGeometryViewProvider);
     }
 
     public DetailExtractor(

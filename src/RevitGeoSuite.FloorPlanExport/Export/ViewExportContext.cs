@@ -8,8 +8,7 @@ namespace RevitGeoSuite.FloorPlanExport.Export;
 public sealed class ViewExportContext
 {
     private readonly View3D? _explicitGeometryView;
-    private readonly Func<View3D?>? _geometryViewFactory;
-    private readonly Func<View3D?>? _createdGeometryViewPeek;
+    private readonly Func<View3D?>? _verticalFallbackGeometryViewFactory;
 
     public ViewExportContext(
         ViewPlan view,
@@ -26,8 +25,7 @@ public sealed class ViewExportContext
         View3D? geometryView = null,
         IReadOnlyList<FamilyInstance>? columns = null,
         IReadOnlyList<Element>? nonParametricStairs = null,
-        Func<View3D?>? geometryViewFactory = null,
-        Func<View3D?>? createdGeometryViewPeek = null)
+        Func<View3D?>? verticalFallbackGeometryViewFactory = null)
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
         Level = level ?? throw new ArgumentNullException(nameof(level));
@@ -41,8 +39,7 @@ public sealed class ViewExportContext
         DetailCurves = detailCurves ?? throw new ArgumentNullException(nameof(detailCurves));
         LinkedSources = linkedSources ?? Array.Empty<LinkedViewSourceContext>();
         _explicitGeometryView = geometryView;
-        _geometryViewFactory = geometryViewFactory;
-        _createdGeometryViewPeek = createdGeometryViewPeek;
+        _verticalFallbackGeometryViewFactory = verticalFallbackGeometryViewFactory;
         Columns = columns ?? Array.Empty<FamilyInstance>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
     }
@@ -50,28 +47,22 @@ public sealed class ViewExportContext
     public ViewPlan View { get; }
 
     /// <summary>
-    /// Non-materializing access to the 3D geometry view if one was explicitly supplied or already lazily created.
-    /// Does not trigger lazy temporary 3D view creation.
+    /// The materialized 3D section-box view when explicit 3D section-box export mode is active,
+    /// or <c>null</c> in standard 2D/parametric mode. Never mutates mid-view.
     /// </summary>
-    public View3D? GeometryView => _explicitGeometryView ?? _createdGeometryViewPeek?.Invoke();
+    public View3D? GeometryView => _explicitGeometryView;
 
-    /// <summary>True when a 3D geometry view is available directly or via a lazy factory.</summary>
-    public bool HasGeometryViewProvider => _explicitGeometryView != null || _geometryViewFactory != null;
-
-    /// <summary>
-    /// Lazily materializes and returns the temporary 3D geometry view when a non-parametric fallback requires it.
-    /// </summary>
-    public View3D? GetOrCreateGeometryView()
-    {
-        return _explicitGeometryView ?? _geometryViewFactory?.Invoke();
-    }
+    /// <summary>True when a 3D geometry view is available directly or via a lazy vertical fallback factory.</summary>
+    public bool HasVerticalFallbackGeometryViewProvider =>
+        _explicitGeometryView != null || _verticalFallbackGeometryViewFactory != null;
 
     /// <summary>
-    /// Non-materializing peek returning the temporary 3D view only if already created.
+    /// Returns the explicit 3D geometry view if active, or lazily materializes a fallback-only
+    /// temporary 3D view when a non-parametric stair/escalator fallback requires it.
     /// </summary>
-    public View3D? TryGetCreatedGeometryView()
+    public View3D? GetOrCreateVerticalFallbackGeometryView()
     {
-        return _explicitGeometryView ?? _createdGeometryViewPeek?.Invoke();
+        return _explicitGeometryView ?? _verticalFallbackGeometryViewFactory?.Invoke();
     }
 
     public View EffectiveGeometryView => (View?)GeometryView ?? View;

@@ -189,8 +189,8 @@ public sealed class FloorExportDataPreparer
         List<PreparedViewExportData> preparedViews = new(contexts.Count);
         foreach (ViewExportContext context in contexts)
         {
-            unitExtractor.SetGeometryViewProvider(context.GetOrCreateGeometryView, context.TryGetCreatedGeometryView);
-            detailExtractor.SetGeometryViewProvider(context.GetOrCreateGeometryView, context.TryGetCreatedGeometryView);
+            unitExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
+            detailExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
             List<string> viewWarnings = new();
             GeometryRepairResult geometryRepair = new();
             ExportLevelMetadata levelMetadata = metadataProvider.GetLevelMetadata(context.Level, viewWarnings);
@@ -251,7 +251,7 @@ public sealed class FloorExportDataPreparer
                         SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit,
                         EscalatorProfiles = escalatorProfiles,
                     };
-                    linkedExtractor.SetGeometryViewProvider(context.GetOrCreateGeometryView, context.TryGetCreatedGeometryView);
+                    linkedExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
                     linkedExtractorsByLinkId[linkedSource.LinkInstance.Id.Value] = linkedExtractor;
                 }
 
@@ -617,6 +617,10 @@ public sealed class FloorExportDataPreparer
                 }
             }
 
+            ExportLayer? uniqueUnitLayer = EnsureUniqueUnitKeys(
+                unitLayer,
+                handoverStairsByKey,
+                handoverEscalatorsByKey);
             warnings.AddRange(viewWarnings);
             preparedViews.Add(
                 new PreparedViewExportData(
@@ -624,7 +628,7 @@ public sealed class FloorExportDataPreparer
                     context.Level,
                     levelId,
                     levelOrdinal,
-                    EnsureUniqueKeys(unitLayer),
+                    uniqueUnitLayer,
                     EnsureUniqueKeys(detailLayer),
                     EnsureUniqueKeys(openingLayer),
                     EnsureUniqueKeys(levelLayer),
@@ -633,7 +637,11 @@ public sealed class FloorExportDataPreparer
                     viewWarnings.ToList()));
         }
 
-        IReadOnlyList<VerticalHandoverShaftInput> handoverShafts = BuildHandoverShafts(preparedViews);
+        IReadOnlyList<VerticalHandoverShaftInput> handoverShafts = BuildHandoverShafts(
+            preparedViews,
+            referenceLevels,
+            metadataProvider,
+            warnings);
         return new FloorExportPreparationResult(
             preparedViews,
             warnings,
@@ -660,6 +668,50 @@ public sealed class FloorExportDataPreparer
     private static ExportLayer? EnsureUniqueKeys(ExportLayer? layer)
     {
         return layer == null ? null : RevitKey.EnsureUnique(layer);
+    }
+
+    private static ExportLayer? EnsureUniqueUnitKeys(
+        ExportLayer? unitLayer,
+        IDictionary<string, VerticalHandoverStairInput> handoverStairsByKey,
+        IDictionary<string, VerticalHandoverEscalatorInput> handoverEscalatorsByKey)
+    {
+        if (unitLayer == null)
+        {
+            return null;
+        }
+
+        ExportLayer reconciled = VerticalKeyReconciler.EnsureUniqueAndReconcile(
+            unitLayer,
+            out IReadOnlyDictionary<string, string> rekeyedGroups);
+
+        foreach (KeyValuePair<string, string> kvp in rekeyedGroups)
+        {
+            if (handoverStairsByKey.TryGetValue(kvp.Key, out VerticalHandoverStairInput? stair) &&
+                !handoverStairsByKey.ContainsKey(kvp.Value))
+            {
+                handoverStairsByKey.Remove(kvp.Key);
+                handoverStairsByKey[kvp.Value] = new VerticalHandoverStairInput(
+                    groupKey: kvp.Value,
+                    spec: stair.Spec,
+                    baseLevelLabel: stair.BaseLevelLabel,
+                    topLevelLabel: stair.TopLevelLabel,
+                    stairsTypeName: stair.StairsTypeName);
+            }
+
+            if (handoverEscalatorsByKey.TryGetValue(kvp.Key, out VerticalHandoverEscalatorInput? escalator) &&
+                !handoverEscalatorsByKey.ContainsKey(kvp.Value))
+            {
+                handoverEscalatorsByKey.Remove(kvp.Key);
+                handoverEscalatorsByKey[kvp.Value] = new VerticalHandoverEscalatorInput(
+                    groupKey: kvp.Value,
+                    envelope: escalator.Envelope,
+                    baseLevelLabel: escalator.BaseLevelLabel,
+                    upperLevelLabel: escalator.UpperLevelLabel,
+                    familyName: escalator.FamilyName);
+            }
+        }
+
+        return reconciled;
     }
 
     private static bool NeedsUnitContext(ExportFeatureType featureTypes)
@@ -2432,7 +2484,10 @@ public sealed class FloorExportDataPreparer
     }
 
     private static IReadOnlyList<VerticalHandoverShaftInput> BuildHandoverShafts(
-        IReadOnlyList<PreparedViewExportData> preparedViews)
+        IReadOnlyList<PreparedViewExportData> preparedViews,
+        IReadOnlyList<Level> referenceLevels,
+        IExportMetadataProvider metadataProvider,
+        ICollection<string> warnings)
     {
         Dictionary<string, (string Name, double ElevationMeters)> levelByExportId = new(StringComparer.Ordinal);
         for (int i = 0; i < preparedViews.Count; i++)
@@ -2446,7 +2501,32 @@ public sealed class FloorExportDataPreparer
             }
         }
 
+        for (int i = 0; i < referenceLevels.Count; i++)
+        {
+            Level level = referenceLevels[i];
+            if (level == null)
+            {
+                continue;
+            }
+
+            string? exportId = metadataProvider.GetReferencedLevelId(level, warnings);
+            string label = string.IsNullOrWhiteSpace(level.Name)
+                ? (exportId ?? level.Id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                : level.Name;
+            double elevM = level.ProjectElevation * FeetToMeters;
+            if (!string.IsNullOrWhiteSpace(exportId) && !levelByExportId.ContainsKey(exportId!))
+            {
+                levelByExportId[exportId!] = (label, elevM);
+            }
+
+            if (!string.IsNullOrWhiteSpace(level.Name) && !levelByExportId.ContainsKey(level.Name))
+            {
+                levelByExportId[level.Name] = (label, elevM);
+            }
+        }
+
         Dictionary<string, VerticalHandoverShaftInput> shaftsByKey = new(StringComparer.Ordinal);
+        HashSet<string> warnedUnresolvedStops = new(StringComparer.Ordinal);
         for (int i = 0; i < preparedViews.Count; i++)
         {
             ExportLayer? unitLayer = preparedViews[i].UnitLayer;
@@ -2472,6 +2552,12 @@ public sealed class FloorExportDataPreparer
                     continue;
                 }
 
+                string? groupKey = VerticalKeyReconciler.ResolveShaftGroupKey(poly);
+                if (string.IsNullOrWhiteSpace(groupKey) || shaftsByKey.ContainsKey(groupKey!))
+                {
+                    continue;
+                }
+
                 List<(string Label, double ElevationMeters)> stopInfos = new();
                 foreach (string token in rawStops!.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
                 {
@@ -2485,26 +2571,14 @@ public sealed class FloorExportDataPreparer
                     {
                         stopInfos.Add(info);
                     }
-                    else
+                    else if (warnedUnresolvedStops.Add(trimmed))
                     {
-                        stopInfos.Add((trimmed, 0d));
+                        warnings.Add(
+                            $"Vertical handover shaft '{groupKey}' references level '{trimmed}' which could not be resolved to any document level; skipping unresolved stop.");
                     }
                 }
 
                 if (stopInfos.Count < 2)
-                {
-                    continue;
-                }
-
-                string? groupKey = poly.Attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey)
-                    ? rawKey?.ToString()
-                    : null;
-                if (string.IsNullOrWhiteSpace(groupKey))
-                {
-                    groupKey = poly.Attributes.TryGetValue("id", out object? rawId) ? rawId?.ToString() : null;
-                }
-
-                if (string.IsNullOrWhiteSpace(groupKey) || shaftsByKey.ContainsKey(groupKey!))
                 {
                     continue;
                 }
