@@ -18,6 +18,8 @@ using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Shapefile;
 using RevitGeoSuite.FloorPlanExport.Core.Validation;
+using RevitGeoSuite.Verticals.Geometry;
+using RevitGeoSuite.Verticals.Handover;
 using ProjNet.CoordinateSystems;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
@@ -243,7 +245,12 @@ public sealed class FloorGeoPackageExporter
         List<string> allWarnings = new(setupWarnings.Count + prepared.Warnings.Count);
         allWarnings.AddRange(setupWarnings);
         allWarnings.AddRange(prepared.Warnings);
-        FloorExportPreparationResult resultWithSetupWarnings = new(prepared.Views, allWarnings);
+        FloorExportPreparationResult resultWithSetupWarnings = new(
+            prepared.Views,
+            allWarnings,
+            prepared.HandoverStairs,
+            prepared.HandoverEscalators,
+            prepared.HandoverShafts);
         string sourceModelName = GetSourceModelName(_document);
         return new PreparedExportSession(
             outputDirectory,
@@ -414,8 +421,73 @@ public sealed class FloorGeoPackageExporter
             progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Exported {plan.ArtifactName}"));
         }
 
+        if (session.EmitVerticalCirculationSidecar && session.Prepared.HasVerticalHandoverElements)
+        {
+            TryWriteVerticalCirculationSidecar(
+                session,
+                shouldTransform,
+                sourceCoordinateSystem,
+                targetCoordinateSystem,
+                result);
+        }
+
         result.SetPendingBaselineSnapshot(BuildBaselineSnapshot(session, viewDecisions, artifactPlans));
         return result;
+    }
+
+    private static void TryWriteVerticalCirculationSidecar(
+        PreparedExportSession session,
+        bool shouldTransform,
+        CoordinateSystem? sourceCoordinateSystem,
+        CoordinateSystem? targetCoordinateSystem,
+        FloorGeoPackageExportResult result)
+    {
+        try
+        {
+            Func<VerticalPoint2D, VerticalPoint2D>? pointTransform = null;
+            if (shouldTransform && sourceCoordinateSystem != null && targetCoordinateSystem != null)
+            {
+                pointTransform = pt =>
+                {
+                    Point2D projected = CoordinateSystemCatalog.ReprojectPoint(
+                        new Point2D(pt.X, pt.Y),
+                        sourceCoordinateSystem,
+                        targetCoordinateSystem);
+                    return new VerticalPoint2D(projected.X, projected.Y);
+                };
+            }
+
+            uint epsg = session.OutputEpsg > 0 ? (uint)session.OutputEpsg : 6677u;
+            VerticalHandoverV2Options options = new()
+            {
+                Epsg = epsg,
+                StationName = session.SourceModelName,
+                Model = session.SourceDocumentKey,
+                Seq = 1,
+                Complete = true,
+                PointTransform = pointTransform,
+            };
+
+            VerticalHandoverV2Document document = VerticalCirculationHandoverV2Exporter.Build(
+                options,
+                session.Prepared.HandoverStairs,
+                session.Prepared.HandoverEscalators,
+                session.Prepared.HandoverShafts);
+            if (document.Elements.Count == 0)
+            {
+                return;
+            }
+
+            string sidecarPath = Path.Combine(
+                session.OutputDirectory,
+                VerticalCirculationHandoverV2Exporter.DefaultFileName);
+            VerticalCirculationHandoverV2Exporter.WriteToFile(sidecarPath, document);
+            result.SetVerticalCirculationSidecarPath(sidecarPath);
+        }
+        catch (Exception ex)
+        {
+            result.AddWarning($"Could not write {VerticalCirculationHandoverV2Exporter.DefaultFileName} sidecar: {ex.Message}");
+        }
     }
 
     public ExportExecutionSummary PreviewExecutionSummary(PreparedExportSession session)

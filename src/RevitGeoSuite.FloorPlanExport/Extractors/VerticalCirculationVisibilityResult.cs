@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Projection;
+using RevitGeoSuite.Verticals.Specs;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
 
@@ -39,7 +41,10 @@ internal sealed class VerticalCirculationVisibilityResult
         double overCoverageArea,
         ExportPolygon? exportFeature = null,
         StairFloorProjection? stairProjection = null,
-        EscalatorFloorProjection? escalatorProjection = null)
+        EscalatorFloorProjection? escalatorProjection = null,
+        StairSpec? stairSpec = null,
+        EscalatorEnvelopeResult? escalatorEnvelope = null,
+        VerticalCirculationExportAttributes? exportAttributes = null)
     {
         VisiblePolygons = visiblePolygons ?? throw new ArgumentNullException(nameof(visiblePolygons));
         if (visiblePolygons.Count == 0)
@@ -61,6 +66,9 @@ internal sealed class VerticalCirculationVisibilityResult
         ExportFeature = exportFeature;
         StairProjection = stairProjection;
         EscalatorProjection = escalatorProjection;
+        StairSpec = stairSpec;
+        EscalatorEnvelope = escalatorEnvelope;
+        ExportAttributes = exportAttributes;
     }
 
     public IReadOnlyList<Polygon2D> VisiblePolygons { get; }
@@ -102,6 +110,12 @@ internal sealed class VerticalCirculationVisibilityResult
 
     public EscalatorFloorProjection? EscalatorProjection { get; }
 
+    public StairSpec? StairSpec { get; }
+
+    public EscalatorEnvelopeResult? EscalatorEnvelope { get; }
+
+    public VerticalCirculationExportAttributes? ExportAttributes { get; }
+
     internal Geometry Geometry { get; }
 
     internal VerticalCirculationVisibilityEvidence Evidence { get; }
@@ -110,7 +124,9 @@ internal sealed class VerticalCirculationVisibilityResult
 
     internal bool HasEvidence => Evidence.HasEvidence;
 
-    public VerticalCirculationVisibilityResult WithExportFeature(ExportPolygon exportFeature)
+    public VerticalCirculationVisibilityResult WithExportFeature(
+        ExportPolygon exportFeature,
+        VerticalCirculationExportAttributes? exportAttributes = null)
     {
         return new VerticalCirculationVisibilityResult(
             VisiblePolygons,
@@ -127,7 +143,10 @@ internal sealed class VerticalCirculationVisibilityResult
             OverCoverageArea,
             exportFeature,
             StairProjection,
-            EscalatorProjection);
+            EscalatorProjection,
+            StairSpec,
+            EscalatorEnvelope,
+            exportAttributes ?? ExportAttributes);
     }
 
     public VerticalCirculationVisibilityResult WithClippedPolygons(
@@ -154,7 +173,10 @@ internal sealed class VerticalCirculationVisibilityResult
             OverCoverageArea,
             ExportFeature,
             StairProjection,
-            EscalatorProjection);
+            EscalatorProjection,
+            StairSpec,
+            EscalatorEnvelope,
+            ExportAttributes);
     }
 
     public VerticalCirculationVisibilityResult WithMaskApplied(
@@ -181,7 +203,10 @@ internal sealed class VerticalCirculationVisibilityResult
             overCoverageArea,
             ExportFeature,
             StairProjection,
-            EscalatorProjection);
+            EscalatorProjection,
+            StairSpec,
+            EscalatorEnvelope,
+            ExportAttributes);
     }
 
     public VerticalCirculationVisibilityResult WithWarning(string warning)
@@ -201,7 +226,10 @@ internal sealed class VerticalCirculationVisibilityResult
             OverCoverageArea,
             ExportFeature,
             StairProjection,
-            EscalatorProjection);
+            EscalatorProjection,
+            StairSpec,
+            EscalatorEnvelope,
+            ExportAttributes);
     }
 
     public IReadOnlyDictionary<string, object?> BuildDebugAttributes()

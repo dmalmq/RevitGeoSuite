@@ -215,8 +215,14 @@ public sealed class ExportPreviewService
         {
             try
             {
-                _projectBounds ??= Temp3DViewScope.ProjectBounds.Compute(_document);
-                threeDViewScope = new Temp3DViewScope(_document, new[] { view }, _sectionBoxAboveFloorMeters, _sectionBoxBelowFloorMeters, _keep3DTempViewsForDebug, _projectBounds);
+                threeDViewScope = new Temp3DViewScope(
+                    _document,
+                    new[] { view },
+                    _sectionBoxAboveFloorMeters,
+                    _sectionBoxBelowFloorMeters,
+                    _keep3DTempViewsForDebug,
+                    projectBounds: _projectBounds,
+                    projectBoundsFactory: () => _projectBounds ??= Temp3DViewScope.ProjectBounds.Compute(_document));
             }
             catch (Exception ex)
             {

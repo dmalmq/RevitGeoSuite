@@ -64,6 +64,24 @@ public sealed class ExportPackageService
             });
         }
 
+        string? verticalSidecarPath = exportResult.VerticalCirculationSidecarPath;
+        if (!string.IsNullOrWhiteSpace(verticalSidecarPath) && File.Exists(verticalSidecarPath))
+        {
+            string sidecarOutputPath = verticalSidecarPath!;
+            if (!string.IsNullOrWhiteSpace(packageDirectory))
+            {
+                sidecarOutputPath = Path.Combine(packageDirectory!, Path.GetFileName(verticalSidecarPath));
+                File.Copy(verticalSidecarPath, sidecarOutputPath, overwrite: true);
+            }
+
+            manifest.Files.Add(new ExportPackageManifestFile
+            {
+                Kind = "vertical-circulation-v2",
+                RelativePath = Path.GetFileName(sidecarOutputPath) ?? string.Empty,
+                OutputFilePath = sidecarOutputPath,
+            });
+        }
+
         if (!string.IsNullOrWhiteSpace(packageDirectory))
         {
             string packageDirectoryPath = packageDirectory!;

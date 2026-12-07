@@ -92,13 +92,20 @@ public sealed class ViewExportContextProvider
             }
 
             ClipRegion2D? clipRegion = TryGetViewClipRegion(view);
-            View3D? geometryView = threeDViewScope?.GetGeometryView(view);
-            if (clipRegion == null && geometryView != null)
+            View3D? existingGeometryView = threeDViewScope?.TryGetCreatedView(view);
+            if (clipRegion == null && existingGeometryView != null)
             {
-                clipRegion = TryGetSectionBoxClipRegion(geometryView);
+                clipRegion = TryGetSectionBoxClipRegion(existingGeometryView);
             }
 
             ViewVisibilityFilterState viewVisibility = ViewVisibilityFilterState.Create(_document, view);
+            ViewPlan capturedView = view;
+            Func<View3D?>? lazyGeometryViewFactory = threeDViewScope != null
+                ? () => threeDViewScope.GetOrCreateView(capturedView)
+                : null;
+            Func<View3D?>? createdGeometryViewPeek = threeDViewScope != null
+                ? () => threeDViewScope.TryGetCreatedView(capturedView)
+                : null;
 
             contexts.Add(
                 new ViewExportContext(
@@ -125,9 +132,11 @@ public sealed class ViewExportContextProvider
                         viewVisibility,
                         clipRegion,
                         linkReadFailures),
-                    geometryView,
-                    CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
-                    CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility)));
+                    geometryView: existingGeometryView,
+                    columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
+                    nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
+                    geometryViewFactory: lazyGeometryViewFactory,
+                    createdGeometryViewPeek: createdGeometryViewPeek));
         }
 
         return contexts;

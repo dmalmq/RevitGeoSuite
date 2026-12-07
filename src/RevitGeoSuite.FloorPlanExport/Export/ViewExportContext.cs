@@ -7,6 +7,10 @@ namespace RevitGeoSuite.FloorPlanExport.Export;
 
 public sealed class ViewExportContext
 {
+    private readonly View3D? _explicitGeometryView;
+    private readonly Func<View3D?>? _geometryViewFactory;
+    private readonly Func<View3D?>? _createdGeometryViewPeek;
+
     public ViewExportContext(
         ViewPlan view,
         Level level,
@@ -21,7 +25,9 @@ public sealed class ViewExportContext
         IReadOnlyList<LinkedViewSourceContext>? linkedSources = null,
         View3D? geometryView = null,
         IReadOnlyList<FamilyInstance>? columns = null,
-        IReadOnlyList<Element>? nonParametricStairs = null)
+        IReadOnlyList<Element>? nonParametricStairs = null,
+        Func<View3D?>? geometryViewFactory = null,
+        Func<View3D?>? createdGeometryViewPeek = null)
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
         Level = level ?? throw new ArgumentNullException(nameof(level));
@@ -34,14 +40,39 @@ public sealed class ViewExportContext
         UnsupportedOpenings = unsupportedOpenings ?? throw new ArgumentNullException(nameof(unsupportedOpenings));
         DetailCurves = detailCurves ?? throw new ArgumentNullException(nameof(detailCurves));
         LinkedSources = linkedSources ?? Array.Empty<LinkedViewSourceContext>();
-        GeometryView = geometryView;
+        _explicitGeometryView = geometryView;
+        _geometryViewFactory = geometryViewFactory;
+        _createdGeometryViewPeek = createdGeometryViewPeek;
         Columns = columns ?? Array.Empty<FamilyInstance>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
     }
 
     public ViewPlan View { get; }
 
-    public View3D? GeometryView { get; }
+    /// <summary>
+    /// Non-materializing access to the 3D geometry view if one was explicitly supplied or already lazily created.
+    /// Does not trigger lazy temporary 3D view creation.
+    /// </summary>
+    public View3D? GeometryView => _explicitGeometryView ?? _createdGeometryViewPeek?.Invoke();
+
+    /// <summary>True when a 3D geometry view is available directly or via a lazy factory.</summary>
+    public bool HasGeometryViewProvider => _explicitGeometryView != null || _geometryViewFactory != null;
+
+    /// <summary>
+    /// Lazily materializes and returns the temporary 3D geometry view when a non-parametric fallback requires it.
+    /// </summary>
+    public View3D? GetOrCreateGeometryView()
+    {
+        return _explicitGeometryView ?? _geometryViewFactory?.Invoke();
+    }
+
+    /// <summary>
+    /// Non-materializing peek returning the temporary 3D view only if already created.
+    /// </summary>
+    public View3D? TryGetCreatedGeometryView()
+    {
+        return _explicitGeometryView ?? _createdGeometryViewPeek?.Invoke();
+    }
 
     public View EffectiveGeometryView => (View?)GeometryView ?? View;
 

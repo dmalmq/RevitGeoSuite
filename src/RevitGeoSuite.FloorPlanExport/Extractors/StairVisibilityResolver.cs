@@ -42,7 +42,38 @@ internal sealed class StairVisibilityResolver
     private readonly Func<XYZ, Point2D> _projectPoint;
     private readonly Func<XYZ, XYZ> _transformPointToHost;
 
-    internal View3D? CurrentGeometryView { get; set; }
+    private View3D? _explicitGeometryView;
+    private Func<View3D?>? _geometryViewProvider;
+    private Func<View3D?>? _createdGeometryViewPeek;
+
+    /// <summary>
+    /// Non-materializing access to the active 3D geometry view (returns an explicitly assigned view or
+    /// one that has already been lazily created without triggering creation).
+    /// </summary>
+    internal View3D? CurrentGeometryView
+    {
+        get => _explicitGeometryView ?? _createdGeometryViewPeek?.Invoke();
+        set
+        {
+            _explicitGeometryView = value;
+            _geometryViewProvider = null;
+            _createdGeometryViewPeek = null;
+        }
+    }
+
+    internal void SetGeometryViewProvider(
+        Func<View3D?>? getOrCreateView,
+        Func<View3D?>? tryGetCreatedView = null)
+    {
+        _explicitGeometryView = null;
+        _geometryViewProvider = getOrCreateView;
+        _createdGeometryViewPeek = tryGetCreatedView;
+    }
+
+    internal View3D? EnsureGeometryView()
+    {
+        return _explicitGeometryView ?? _geometryViewProvider?.Invoke();
+    }
 
     /// <summary>
     /// The stair drawing rule's settings. On the stair's base and top levels the rule decides the
@@ -124,7 +155,11 @@ internal sealed class StairVisibilityResolver
             return true;
         }
 
-        bool useSectionBoxClipOnly = CurrentGeometryView != null;
+        // Only materialize a lazy temporary 3D view when both parametric stair projection AND
+        // MeshStairAnalyzer fallback could not resolve this element and legacy view-based
+        // section-box extraction is needed.
+        View3D? fallbackGeometryView = EnsureGeometryView();
+        bool useSectionBoxClipOnly = fallbackGeometryView != null;
         VerticalCirculationVisibilityEvidence evidence = useSectionBoxClipOnly
             ? VerticalCirculationVisibilityEvidence.Empty
             : ExtractEvidence(stairs, view);
@@ -201,7 +236,7 @@ internal sealed class StairVisibilityResolver
             return results;
         }
 
-        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> projected =
+        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons, StairSpec Spec)> projected =
             RevitStairsAdapter.ProjectAllStairsBatchForLevel(
                 stairsList,
                 activeMultistoryStoreysByStairId,
@@ -211,13 +246,14 @@ internal sealed class StairVisibilityResolver
                 _projectPoint,
                 _transformPointToHost);
 
-        foreach (KeyValuePair<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> kvp in projected)
+        foreach (KeyValuePair<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons, StairSpec Spec)> kvp in projected)
         {
             if (TryBuildProjectionVisibilityResult(
                     kvp.Value.Polygons,
                     VerticalCirculationVisibilitySourceKind.DrawingRule,
                     kvp.Value.Projection,
-                    out VerticalCirculationVisibilityResult? built) &&
+                    out VerticalCirculationVisibilityResult? built,
+                    kvp.Value.Spec) &&
                 built != null)
             {
                 results[kvp.Key] = built;
@@ -359,7 +395,8 @@ internal sealed class StairVisibilityResolver
                     polygons,
                     VerticalCirculationVisibilitySourceKind.MeshFallback,
                     elementProjection,
-                    out VerticalCirculationVisibilityResult? visibility) &&
+                    out VerticalCirculationVisibilityResult? visibility,
+                    spec) &&
                 visibility != null)
             {
                 resolved.Add(new NonParametricStairVisibilityResult(
@@ -460,7 +497,8 @@ internal sealed class StairVisibilityResolver
                 polygons,
                 VerticalCirculationVisibilitySourceKind.MeshFallback,
                 matching,
-                out VerticalCirculationVisibilityResult? built) ||
+                out VerticalCirculationVisibilityResult? built,
+                analysis.Spec) ||
             built == null)
         {
             return false;
@@ -500,12 +538,14 @@ internal sealed class StairVisibilityResolver
                 _projectPoint,
                 _transformPointToHost,
                 out StairFloorProjection? projection,
-                out IReadOnlyList<Polygon2D> projectedPolygons) &&
+                out IReadOnlyList<Polygon2D> projectedPolygons,
+                out StairSpec? stairSpec) &&
             TryBuildProjectionVisibilityResult(
                 projectedPolygons,
                 VerticalCirculationVisibilitySourceKind.DrawingRule,
                 projection,
-                out VerticalCirculationVisibilityResult? built) &&
+                out VerticalCirculationVisibilityResult? built,
+                stairSpec) &&
             built != null)
         {
             result = built;
@@ -531,7 +571,8 @@ internal sealed class StairVisibilityResolver
         IReadOnlyList<Polygon2D> polygons,
         VerticalCirculationVisibilitySourceKind sourceKind,
         StairFloorProjection? stairProjection,
-        out VerticalCirculationVisibilityResult? result)
+        out VerticalCirculationVisibilityResult? result,
+        StairSpec? stairSpec = null)
     {
         result = null;
         if (polygons == null || polygons.Count == 0)
@@ -566,7 +607,9 @@ internal sealed class StairVisibilityResolver
             VerticalCirculationVisibilityEvidence.Empty,
             0d,
             exportFeature: null,
-            stairProjection: stairProjection);
+            stairProjection: stairProjection,
+            escalatorProjection: null,
+            stairSpec: stairSpec);
         return true;
     }
 

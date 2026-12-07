@@ -20,6 +20,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Geometry;
 using RevitGeoSuite.Verticals.Mesh;
@@ -66,12 +67,44 @@ public sealed class UnitExtractor
     private readonly PreviewPaletteResolver _paletteResolver = new();
     private readonly StairVisibilityResolver _stairVisibilityResolver;
 
-    internal View3D? CurrentGeometryView { get; private set; }
+    private View3D? _explicitGeometryView;
+    private Func<View3D?>? _geometryViewProvider;
+    private Func<View3D?>? _createdGeometryViewPeek;
+    private bool _suppressGeometryView;
+
+    /// <summary>
+    /// Non-materializing access to the active 3D geometry view: returns an explicitly assigned view
+    /// or one that has already been lazily materialized, without triggering temporary 3D view creation.
+    /// </summary>
+    internal View3D? CurrentGeometryView =>
+        _suppressGeometryView ? null : (_explicitGeometryView ?? _createdGeometryViewPeek?.Invoke());
 
     internal void SetCurrentGeometryView(View3D? geometryView)
     {
-        CurrentGeometryView = geometryView;
+        _explicitGeometryView = geometryView;
+        _geometryViewProvider = null;
+        _createdGeometryViewPeek = null;
         _stairVisibilityResolver.CurrentGeometryView = geometryView;
+    }
+
+    internal void SetGeometryViewProvider(
+        Func<View3D?>? getOrCreateView,
+        Func<View3D?>? tryGetCreatedView = null)
+    {
+        _explicitGeometryView = null;
+        _geometryViewProvider = getOrCreateView;
+        _createdGeometryViewPeek = tryGetCreatedView;
+        _stairVisibilityResolver.SetGeometryViewProvider(getOrCreateView, tryGetCreatedView);
+    }
+
+    internal View3D? EnsureGeometryView()
+    {
+        if (_suppressGeometryView)
+        {
+            return null;
+        }
+
+        return _explicitGeometryView ?? _geometryViewProvider?.Invoke();
     }
 
     public UnitExtractor(
@@ -997,7 +1030,8 @@ public sealed class UnitExtractor
                         view.Name,
                         warnings,
                         out feature,
-                        out _);
+                        out _,
+                        envelope);
                 }
             }
 
@@ -1222,7 +1256,8 @@ public sealed class UnitExtractor
         string? viewName,
         ICollection<string> warnings,
         out ExportPolygon? feature,
-        out VerticalCirculationVisibilityResult? visibility)
+        out VerticalCirculationVisibilityResult? visibility,
+        EscalatorEnvelopeResult? envelope = null)
     {
         feature = null;
         visibility = null;
@@ -1267,6 +1302,23 @@ public sealed class UnitExtractor
             warnings: warnings);
         feature = WithDirection(feature, direction, projection.IsSingleFloorMovingWalkway ? null : toLevel);
 
+        VerticalCirculationExportAttributes? exportAttrs = null;
+        if (envelope != null)
+        {
+            string? groupKey = feature.Attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey)
+                ? rawKey?.ToString()
+                : null;
+            exportAttrs = VerticalCirculationExportAttributes.FromEscalatorProjection(envelope, projection, groupKey);
+            Dictionary<string, object?> attrsWithVc = new(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, object?> kvp in feature.Attributes)
+            {
+                attrsWithVc[kvp.Key] = kvp.Value;
+            }
+
+            exportAttrs.ApplyTo(attrsWithVc);
+            feature = new ExportPolygon(feature.Polygons, attrsWithVc);
+        }
+
         visibility = new VerticalCirculationVisibilityResult(
             effectivePolygons,
             VerticalCirculationVisibilitySourceKind.EscalatorEnvelope,
@@ -1282,7 +1334,10 @@ public sealed class UnitExtractor
             overCoverageArea: 0d,
             exportFeature: feature,
             stairProjection: null,
-            escalatorProjection: projection);
+            escalatorProjection: projection,
+            stairSpec: null,
+            escalatorEnvelope: envelope,
+            exportAttributes: exportAttrs);
         return true;
     }
 
@@ -2513,6 +2568,11 @@ public sealed class UnitExtractor
             return false;
         }
 
+        // Legacy fallback when Tier 1 (K_Footprint), Tier 2 (escalator-profiles.json), and Tier 3
+        // (direct element mesh envelope) did not resolve this escalator: lazily request a 3D view
+        // only here if 3D section-box mode was enabled.
+        _ = EnsureGeometryView();
+
         List<Polygon2D> viewPolygons;
         VerticalCirculationVisibilitySourceKind sourceKind;
 
@@ -3062,16 +3122,16 @@ public sealed class UnitExtractor
             return true;
         }
 
-        View3D? savedGeometryView = CurrentGeometryView;
+        bool savedSuppress = _suppressGeometryView;
         try
         {
-            CurrentGeometryView = null;
+            _suppressGeometryView = true;
             List<List<XYZ>> loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: false);
             return loops.Count > 0 && BuildPolygonsFromLoops(loops, out polygons);
         }
         finally
         {
-            CurrentGeometryView = savedGeometryView;
+            _suppressGeometryView = savedSuppress;
         }
     }
 

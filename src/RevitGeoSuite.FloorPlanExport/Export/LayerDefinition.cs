@@ -4,6 +4,7 @@ using RevitGeoSuite.FloorPlanExport.Core.GeoPackage;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.Verticals.Attributes;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -31,6 +32,15 @@ public static class LayerDefinition
                 new AttributeDefinition("source", ExportAttributeType.Text),
                 new AttributeDefinition("display_point", ExportAttributeType.Text),
                 new AttributeDefinition("preview_fill_color", ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.GroupField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.RoleField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.ShapeField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.SideField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.AzimuthField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.BaseElevationField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.TopElevationField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.RisersField, ExportAttributeType.Integer),
+                new AttributeDefinition(VerticalCirculationAttributes.WidthField, ExportAttributeType.Real),
             },
             schemaProfile,
             warnings);
@@ -50,6 +60,15 @@ public static class LayerDefinition
                 new AttributeDefinition(RevitKey.ParentAttributeName, ExportAttributeType.Text),
                 new AttributeDefinition("level_id", ExportAttributeType.Text),
                 new AttributeDefinition("element_id", ExportAttributeType.Integer),
+                new AttributeDefinition(VerticalCirculationAttributes.GroupField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.RoleField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.ShapeField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.SideField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.AzimuthField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.BaseElevationField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.TopElevationField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.RisersField, ExportAttributeType.Integer),
+                new AttributeDefinition(VerticalCirculationAttributes.WidthField, ExportAttributeType.Real),
             },
             schemaProfile,
             warnings);
@@ -68,6 +87,15 @@ public static class LayerDefinition
                 new AttributeDefinition("category", ExportAttributeType.Text),
                 new AttributeDefinition("level_id", ExportAttributeType.Text),
                 new AttributeDefinition("element_id", ExportAttributeType.Integer),
+                new AttributeDefinition(VerticalCirculationAttributes.GroupField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.RoleField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.ShapeField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.SideField, ExportAttributeType.Text),
+                new AttributeDefinition(VerticalCirculationAttributes.AzimuthField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.BaseElevationField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.TopElevationField, ExportAttributeType.Real),
+                new AttributeDefinition(VerticalCirculationAttributes.RisersField, ExportAttributeType.Integer),
+                new AttributeDefinition(VerticalCirculationAttributes.WidthField, ExportAttributeType.Real),
             },
             schemaProfile,
             warnings);

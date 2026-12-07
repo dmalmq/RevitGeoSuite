@@ -190,8 +190,32 @@ internal static class RevitStairsAdapter
         out StairFloorProjection? floorProjection,
         out IReadOnlyList<Polygon2D> polygons)
     {
+        return TryProjectSingleSide(
+            stairs,
+            side,
+            drawingSettings,
+            profile,
+            projectPoint,
+            toHost,
+            out floorProjection,
+            out polygons,
+            out _);
+    }
+
+    public static bool TryProjectSingleSide(
+        Stairs stairs,
+        StairFloorSide side,
+        StairDrawingSettings? drawingSettings,
+        StairProjectionProfile profile,
+        Func<XYZ, Point2D> projectPoint,
+        Func<XYZ, XYZ> toHost,
+        out StairFloorProjection? floorProjection,
+        out IReadOnlyList<Polygon2D> polygons,
+        out StairSpec? stairSpec)
+    {
         floorProjection = null;
         polygons = Array.Empty<Polygon2D>();
+        stairSpec = null;
 
         if (!TryReadAssembly(stairs, projectPoint, toHost, out RawStairAssemblyInput assembly))
         {
@@ -240,6 +264,7 @@ internal static class RevitStairsAdapter
 
         floorProjection = selected;
         polygons = converted;
+        stairSpec = specs[0];
         return true;
     }
 
@@ -251,7 +276,7 @@ internal static class RevitStairsAdapter
     /// base/top level matching, so non-zero <c>STAIRS_BASE_OFFSET</c> values (&gt; 0.45 m) and unpinned
     /// multistory storeys participate in stacked-stairwell non-overlap seamlessly.
     /// </summary>
-    public static Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> ProjectAllStairsBatchForLevel(
+    public static Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons, StairSpec Spec)> ProjectAllStairsBatchForLevel(
         IReadOnlyList<Stairs> stairsList,
         IReadOnlyDictionary<long, IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)>> activeMultistoryStoreysByStairId,
         ViewPlan? view,
@@ -260,7 +285,7 @@ internal static class RevitStairsAdapter
         Func<XYZ, Point2D> projectPoint,
         Func<XYZ, XYZ> toHost)
     {
-        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> results = new();
+        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons, StairSpec Spec)> results = new();
         if (stairsList == null || stairsList.Count == 0 || view?.GenLevel == null || drawingSettings == null)
         {
             return results;
@@ -410,7 +435,7 @@ internal static class RevitStairsAdapter
                 levelProjection.UpDirectionArrows,
                 levelProjection.Diagnostics);
 
-            results[slotKey] = (slice, polygons);
+            results[slotKey] = (slice, polygons, spec);
         }
 
         return results;

@@ -142,4 +142,10 @@ public sealed class PreparedExportSession
     public ExportFormat OutputFormat { get; set; } = ExportFormat.GeoPackage;
 
     public string OutputNamePrefix { get; set; } = string.Empty;
+
+    /// <summary>
+    /// When true (default), emits <c>vertical_circulation.v2.json</c> beside the exported artifacts
+    /// whenever vertical circulation elements are present.
+    /// </summary>
+    public bool EmitVerticalCirculationSidecar { get; set; } = true;
 }
