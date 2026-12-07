@@ -24,14 +24,28 @@ public static class VerticalOcclusionPolicy
     public const double ArrivalTopToleranceMeters = 0.50d;
 
     /// <summary>
-    /// Minimum fraction of an arriving stair's visible footprint covered by an un-cut floor slab
-    /// before emitting <see cref="MissingSlabOpeningDiagnosticCode"/>.
+    /// Tolerance above the exported level elevation within which an arriving vertical element's
+    /// top still counts as arriving at that level (rather than passing through or departing upward).
     /// </summary>
-    public const double MissingSlabOpeningMinimumOccludedRatio = 0.25d;
+    public const double ArrivalAboveToleranceMeters = 0.50d;
 
     /// <summary>
-    /// Maximum opening-mask coverage fraction considered "no slab/shaft opening present" when
-    /// diagnosing a missing slab opening over an arriving stair.
+    /// Minimum vertical rise below the exported level required for an element to count as arriving
+    /// from a lower floor (prevents departing flights anchored on a structural slab below finish
+    /// floor from being misclassified as arriving).
+    /// </summary>
+    public const double MinimumArrivalRiseMeters = 0.50d;
+
+    /// <summary>
+    /// Minimum fraction of an arriving stair's visible footprint covered by a solid upper floor
+    /// slab (after accounting for both explicit opening masks and unoccluded floor-sketch voids)
+    /// before emitting <see cref="MissingSlabOpeningDiagnosticCode"/>.
+    /// </summary>
+    public const double MissingSlabOpeningMinimumOccludedRatio = 0.85d;
+
+    /// <summary>
+    /// Maximum explicit opening-mask coverage fraction considered "no slab/shaft opening present"
+    /// when diagnosing a missing slab opening over an arriving stair.
     /// </summary>
     public const double MissingSlabOpeningMaximumOpeningRatio = 0.05d;
 
@@ -61,16 +75,20 @@ public static class VerticalOcclusionPolicy
     }
 
     /// <summary>
-    /// True when an element starts strictly below <paramref name="levelElevationMeters"/>
-    /// (beyond <paramref name="belowToleranceMeters"/>) and reaches up to or above
-    /// <c>levelElevationMeters - arrivalToleranceMeters</c>.
+    /// True when an element rises from meaningfully below <paramref name="levelElevationMeters"/>
+    /// (at least <paramref name="minimumRiseMeters"/> below the level) and terminates at
+    /// <paramref name="levelElevationMeters"/> within [<c>-arrivalToleranceMeters</c>,
+    /// <c>+aboveArrivalToleranceMeters</c>]. Excludes both pass-through express flights continuing
+    /// to higher levels and departing flights anchored slightly below finish floor on a structural slab.
     /// </summary>
     public static bool IsArrivingAtLevel(
         double elementMinZMeters,
         double elementMaxZMeters,
         double levelElevationMeters,
         double belowToleranceMeters = SameLevelSurfaceToleranceMeters,
-        double arrivalToleranceMeters = ArrivalTopToleranceMeters)
+        double arrivalToleranceMeters = ArrivalTopToleranceMeters,
+        double aboveArrivalToleranceMeters = ArrivalAboveToleranceMeters,
+        double minimumRiseMeters = MinimumArrivalRiseMeters)
     {
         if (double.IsNaN(elementMinZMeters) ||
             double.IsInfinity(elementMinZMeters) ||
@@ -84,13 +102,16 @@ public static class VerticalOcclusionPolicy
 
         double minZ = Math.Min(elementMinZMeters, elementMaxZMeters);
         double maxZ = Math.Max(elementMinZMeters, elementMaxZMeters);
+        double effectiveMinRise = Math.Max(Math.Max(0d, belowToleranceMeters), Math.Max(0d, minimumRiseMeters));
         return CanSlabOccludeSurface(minZ, levelElevationMeters, belowToleranceMeters) &&
-               maxZ >= levelElevationMeters - Math.Max(0d, arrivalToleranceMeters);
+               (levelElevationMeters - minZ) >= effectiveMinRise &&
+               maxZ >= levelElevationMeters - Math.Max(0d, arrivalToleranceMeters) &&
+               maxZ <= levelElevationMeters + Math.Max(0d, aboveArrivalToleranceMeters);
     }
 
     /// <summary>
-    /// True when an arriving stair/vertical element is substantially covered by an upper floor slab
-    /// without a corresponding host or linked shaft/floor opening.
+    /// True when an arriving stair/vertical element is genuinely mostly occluded by a solid upper
+    /// floor slab without either an explicit host/linked opening or an unoccluded floor-sketch void.
     /// </summary>
     public static bool ShouldWarnMissingSlabOpening(
         double elementMinZMeters,
@@ -100,18 +121,32 @@ public static class VerticalOcclusionPolicy
         double occludedBySlabAreaSquareMeters,
         double coveredByOpeningAreaSquareMeters,
         double minimumOccludedRatio = MissingSlabOpeningMinimumOccludedRatio,
-        double maximumOpeningRatio = MissingSlabOpeningMaximumOpeningRatio)
+        double maximumOpeningRatio = MissingSlabOpeningMaximumOpeningRatio,
+        double aboveArrivalToleranceMeters = ArrivalAboveToleranceMeters)
     {
-        if (!IsArrivingAtLevel(elementMinZMeters, elementMaxZMeters, levelElevationMeters) ||
+        if (!IsArrivingAtLevel(
+                elementMinZMeters,
+                elementMaxZMeters,
+                levelElevationMeters,
+                aboveArrivalToleranceMeters: aboveArrivalToleranceMeters) ||
             totalFootprintAreaSquareMeters <= 1e-6d ||
             occludedBySlabAreaSquareMeters <= 0d)
         {
             return false;
         }
 
-        double occludedRatio = occludedBySlabAreaSquareMeters / totalFootprintAreaSquareMeters;
+        double clampedOccluded = Math.Max(0d, Math.Min(totalFootprintAreaSquareMeters, occludedBySlabAreaSquareMeters));
+        double openVoidArea = Math.Max(0d, totalFootprintAreaSquareMeters - clampedOccluded);
+        double occludedRatio = clampedOccluded / totalFootprintAreaSquareMeters;
         double openingRatio = Math.Max(0d, coveredByOpeningAreaSquareMeters) / totalFootprintAreaSquareMeters;
-        return occludedRatio >= minimumOccludedRatio && openingRatio < maximumOpeningRatio;
+        double openVoidRatio = openVoidArea / totalFootprintAreaSquareMeters;
+
+        // If the floor sketch already leaves a real open stairwell void (or an explicit opening
+        // covers part of the stair), do not emit a false missing-opening warning.
+        double maxAllowedOpenVoidRatio = Math.Max(0d, 1d - minimumOccludedRatio);
+        return occludedRatio >= minimumOccludedRatio &&
+               openVoidRatio <= maxAllowedOpenVoidRatio + 1e-9d &&
+               openingRatio < maximumOpeningRatio;
     }
 
     /// <summary>Formats a structured <see cref="MissingSlabOpeningDiagnosticCode"/> warning.</summary>

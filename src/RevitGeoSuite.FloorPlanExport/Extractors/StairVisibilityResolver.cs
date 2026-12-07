@@ -213,7 +213,7 @@ internal sealed class StairVisibilityResolver
         return true;
     }
 
-    public VerticalCirculationVisibilityResult ApplyOcclusionMask(
+    public VerticalCirculationVisibilityResult? ApplyOcclusionMask(
         Stairs stairs,
         VerticalCirculationVisibilityResult baseResult,
         Geometry? stairOcclusionMask,
@@ -232,13 +232,13 @@ internal sealed class StairVisibilityResolver
         Geometry visible = SafeDifferenceOrOriginal(baseResult.Geometry, stairOcclusionMask);
         if (visible.IsEmpty)
         {
-            return HandleCollapsedOcclusion(stairs, baseResult, warnings, "removed the entire stair footprint");
+            return HandleCollapsedOcclusion(stairs, warnings, "removed the entire stair footprint");
         }
 
         List<Polygon2D> visiblePolygons = ExtractPolygons(visible);
         if (visiblePolygons.Count == 0)
         {
-            return HandleCollapsedOcclusion(stairs, baseResult, warnings, "produced no valid stair polygons");
+            return HandleCollapsedOcclusion(stairs, warnings, "produced no valid stair polygons");
         }
 
         StairVisibilityCandidate refined = CreateCandidate(
@@ -249,7 +249,7 @@ internal sealed class StairVisibilityResolver
             "occlusion-refined");
         if (refined.Area < MinPolygonAreaSquareMeters)
         {
-            return HandleCollapsedOcclusion(stairs, baseResult, warnings, "collapsed below the minimum visible stair area");
+            return HandleCollapsedOcclusion(stairs, warnings, "collapsed below the minimum visible stair area");
         }
 
         if (Math.Abs(refined.Area - baseResult.Area) <= 1e-6d)
@@ -1048,22 +1048,23 @@ internal sealed class StairVisibilityResolver
     {
         polygons = null!;
 
-        if (CurrentGeometryView != null &&
-            TryExtractProjectedSolidFootprint(element, includeNonVisibleObjects: false, view: null, out polygons))
+        // RawGeometry fallback always reads true model-space geometry (never clipped to
+        // CurrentGeometryView's section box Z-range), so an arriving flight that stops slightly
+        // below floorTopZ still produces a valid fallback footprint.
+        if (TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: false, out polygons))
         {
             return true;
         }
 
-        if (CurrentGeometryView != null &&
-            TryExtractProjectedSolidFootprint(element, includeNonVisibleObjects: true, view: null, out polygons))
+        if (TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: true, out polygons))
         {
             return true;
         }
 
-        List<List<XYZ>> loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: false);
+        List<List<XYZ>> loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: false, view: null, ignoreCurrentGeometryView: true);
         if (loops.Count == 0)
         {
-            loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: true);
+            loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: true, view: null, ignoreCurrentGeometryView: true);
         }
 
         if (loops.Count == 0)
@@ -1072,6 +1073,90 @@ internal sealed class StairVisibilityResolver
         }
 
         return BuildPolygonsFromLoops(loops, out polygons);
+    }
+
+    private bool TryExtractProjectedModelSpaceSolidFootprint(
+        Element element,
+        bool includeNonVisibleObjects,
+        out List<Polygon2D> polygons)
+    {
+        polygons = null!;
+        if (element == null)
+        {
+            return false;
+        }
+
+        Options options = new()
+        {
+            ComputeReferences = false,
+            IncludeNonVisibleObjects = includeNonVisibleObjects,
+            DetailLevel = ViewDetailLevel.Fine,
+        };
+
+        GeometryElement? geometry;
+        try
+        {
+            geometry = element.get_Geometry(options);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (geometry == null)
+        {
+            return false;
+        }
+
+        List<Solid> solids = CollectSolids(geometry);
+        if (solids.Count == 0)
+        {
+            return false;
+        }
+
+        List<Geometry> triangles = new();
+        foreach (Solid solid in solids)
+        {
+            if (solid.Volume <= 0d)
+            {
+                continue;
+            }
+
+            foreach (Face face in solid.Faces)
+            {
+                Mesh mesh;
+                try
+                {
+                    mesh = face.Triangulate();
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < mesh.NumTriangles; i++)
+                {
+                    MeshTriangle triangle = mesh.get_Triangle(i);
+                    XYZ v0 = triangle.get_Vertex(0);
+                    XYZ v1 = triangle.get_Vertex(1);
+                    XYZ v2 = triangle.get_Vertex(2);
+                    if (TryCreateProjectedTriangleGeometry(v0, v1, v2, out Geometry? triangleGeometry) &&
+                        triangleGeometry != null)
+                    {
+                        triangles.Add(triangleGeometry);
+                    }
+                }
+            }
+        }
+
+        Geometry? unioned = UnionProjectedTriangles(triangles);
+        if (unioned == null || unioned.IsEmpty)
+        {
+            return false;
+        }
+
+        polygons = ExtractPolygons(unioned);
+        return polygons.Count > 0;
     }
 
     private bool BuildPolygonsFromLoops(List<List<XYZ>> loops, out List<Polygon2D> polygons)
@@ -1277,9 +1362,10 @@ internal sealed class StairVisibilityResolver
     private List<List<XYZ>> ExtractLoopsFromSolidGeometry(
         Element element,
         bool includeNonVisibleObjects,
-        View? view = null)
+        View? view = null,
+        bool ignoreCurrentGeometryView = false)
     {
-        View? effectiveView = (View?)CurrentGeometryView ?? view;
+        View? effectiveView = ignoreCurrentGeometryView ? view : ((View?)CurrentGeometryView ?? view);
         Options options = new()
         {
             ComputeReferences = false,
@@ -1871,16 +1957,15 @@ internal sealed class StairVisibilityResolver
         return length;
     }
 
-    private VerticalCirculationVisibilityResult HandleCollapsedOcclusion(
+    private static VerticalCirculationVisibilityResult? HandleCollapsedOcclusion(
         Stairs stairs,
-        VerticalCirculationVisibilityResult baseResult,
         ICollection<string> warnings,
         string collapseReason)
     {
-        string keepWarning =
-            $"Stairs {stairs.Id.Value} floor/opening occlusion {collapseReason}. Keeping the pre-mask stair footprint.";
-        warnings.Add(keepWarning);
-        return baseResult.WithWarning(keepWarning);
+        string omitWarning =
+            $"Stairs {stairs.Id.Value} is fully occluded by an upper floor slab ({collapseReason}); omitting from this floor.";
+        warnings.Add(omitWarning);
+        return null;
     }
 
     private static StairVisibilityCandidate CreateCandidate(VerticalCirculationVisibilityResult result)

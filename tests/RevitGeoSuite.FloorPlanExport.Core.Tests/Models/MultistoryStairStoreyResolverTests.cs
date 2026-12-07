@@ -116,4 +116,20 @@ public sealed class MultistoryStairStoreyResolverTests
         Assert.Equal((10L, StairFloorSide.Upper), (active[0].Storey.BaseLevelId, active[0].Side));
         Assert.Equal((20L, StairFloorSide.Lower), (active[1].Storey.BaseLevelId, active[1].Side));
     }
+
+    [Fact]
+    public void CreateStoreyFeatureId_IsUniqueAcrossLevelsAndDualPlacedLinks()
+    {
+        string l1Host = MultistoryStairStoreyResolver.CreateStoreyFeatureId("base-id", 101L, "L1");
+        string l2Host = MultistoryStairStoreyResolver.CreateStoreyFeatureId("base-id", 101L, "L2");
+        string l2NextStorey = MultistoryStairStoreyResolver.CreateStoreyFeatureId("base-id", 102L, "L2");
+        string l1LinkA = MultistoryStairStoreyResolver.CreateStoreyFeatureId("base-id", 101L, "L1", "link-a");
+        string l1LinkB = MultistoryStairStoreyResolver.CreateStoreyFeatureId("base-id", 101L, "L1", "link-b");
+
+        Assert.Equal(l1Host, MultistoryStairStoreyResolver.CreateStoreyFeatureId("base-id", 101L, "L1"));
+        Assert.NotEqual(l1Host, l2Host);
+        Assert.NotEqual(l2Host, l2NextStorey);
+        Assert.NotEqual(l1Host, l1LinkA);
+        Assert.NotEqual(l1LinkA, l1LinkB);
+    }
 }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Models;
 
@@ -62,6 +64,26 @@ public static class MultistoryStairStoreyResolver
 {
     public const double DefaultLevelMatchToleranceFeet = 0.15d;
     public const double DefaultSideToleranceFeet = 0.05d;
+
+    /// <summary>
+    /// Creates a deterministic, collision-free feature <c>id</c> for one floor view of an expanded
+    /// <c>MultistoryStairs</c> storey, incorporating the link instance UniqueId and exported
+    /// <paramref name="levelId"/> so dual-placed links and lower/upper ends never collide on
+    /// <c>DuplicateStableId</c> while sharing the same <c>revit_key</c> across floors.
+    /// </summary>
+    public static string CreateStoreyFeatureId(
+        string baseExportId,
+        long baseLevelId,
+        string levelId,
+        string? linkInstanceUniqueId = null)
+    {
+        return DeterministicIdGenerator.CreateGuid(
+            "stairs.ms",
+            baseExportId ?? string.Empty,
+            linkInstanceUniqueId ?? string.Empty,
+            baseLevelId.ToString(CultureInfo.InvariantCulture),
+            levelId ?? string.Empty);
+    }
 
     /// <summary>
     /// Expands <paramref name="placementLevels"/> (from <c>MultistoryStairs.GetStairsPlacementLevels</c>)

@@ -29,10 +29,14 @@ public sealed class VerticalOcclusionPolicyTests
     }
 
     [Theory]
-    [InlineData(0.0d, 4.0d, 4.0d, true)]   // Arriving exactly at L2
-    [InlineData(0.0d, 3.8d, 4.0d, true)]   // Arriving 0.2 m below L2 (last riser)
-    [InlineData(4.0d, 8.0d, 4.0d, false)]  // Departing from L2
-    [InlineData(0.0d, 2.0d, 4.0d, false)]  // Completely below L2
+    [InlineData(0.0d, 4.0d, 4.0d, true)]    // Arriving exactly at L2
+    [InlineData(0.0d, 3.8d, 4.0d, true)]    // Arriving 0.2 m below L2 (last riser)
+    [InlineData(0.0d, 4.15d, 4.0d, true)]   // Arriving within +0.5 m top tolerance
+    [InlineData(4.0d, 8.0d, 4.0d, false)]   // Departing from L2
+    [InlineData(0.0d, 2.0d, 4.0d, false)]   // Completely below L2
+    [InlineData(0.0d, 8.0d, 4.0d, false)]   // Express pass-through flight (0..8 m on L2 = 4 m)
+    [InlineData(3.80d, 8.0d, 4.0d, false)]  // Departing flight anchored -0.20 m on structural slab
+    [InlineData(3.80d, 4.0d, 4.0d, false)]  // Shallow -0.20 m structural offset (below 0.50 m min rise)
     public void IsArrivingAtLevel_ClassifiesVerticalSpanAccurately(
         double minZ,
         double maxZ,
@@ -43,33 +47,71 @@ public sealed class VerticalOcclusionPolicyTests
     }
 
     [Fact]
-    public void ShouldWarnMissingSlabOpening_FiresWhenUpperSlabCoversArrivingStairWithoutOpening()
+    public void ShouldWarnMissingSlabOpening_FiresOnlyWhenArrivingFlightIsMostlyOccludedWithoutOpeningOrSketchVoid()
     {
+        // Solid upper slab covers 90% of arriving stair with no opening/void -> warn.
         Assert.True(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
             elementMinZMeters: 0.0d,
             elementMaxZMeters: 4.0d,
             levelElevationMeters: 4.0d,
             totalFootprintAreaSquareMeters: 10.0d,
-            occludedBySlabAreaSquareMeters: 8.5d,
+            occludedBySlabAreaSquareMeters: 9.0d,
             coveredByOpeningAreaSquareMeters: 0.0d));
 
-        // Linked or host shaft opening covers part/all of the stair: no missing-opening warning.
+        // Floor-sketch interior cutout leaves 70% open void (only 30% slab overhang, OpeningMask null) -> no false positive.
         Assert.False(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
             elementMinZMeters: 0.0d,
             elementMaxZMeters: 4.0d,
             levelElevationMeters: 4.0d,
             totalFootprintAreaSquareMeters: 10.0d,
             occludedBySlabAreaSquareMeters: 3.0d,
-            coveredByOpeningAreaSquareMeters: 7.0d));
+            coveredByOpeningAreaSquareMeters: 0.0d));
 
-        // Departing stair on lower floor: never warns.
+        // Floor-sketch interior cutout leaves 50% open void -> no false positive.
         Assert.False(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
-            elementMinZMeters: 4.0d,
+            elementMinZMeters: 0.0d,
+            elementMaxZMeters: 4.0d,
+            levelElevationMeters: 4.0d,
+            totalFootprintAreaSquareMeters: 10.0d,
+            occludedBySlabAreaSquareMeters: 5.0d,
+            coveredByOpeningAreaSquareMeters: 0.0d));
+
+        // Linked or host shaft opening covers part/all of the stair -> no warning.
+        Assert.False(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
+            elementMinZMeters: 0.0d,
+            elementMaxZMeters: 4.0d,
+            levelElevationMeters: 4.0d,
+            totalFootprintAreaSquareMeters: 10.0d,
+            occludedBySlabAreaSquareMeters: 9.0d,
+            coveredByOpeningAreaSquareMeters: 1.0d));
+
+        // Express pass-through flight under solid L2 bridge -> never warns (omitted cleanly).
+        Assert.False(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
+            elementMinZMeters: 0.0d,
             elementMaxZMeters: 8.0d,
             levelElevationMeters: 4.0d,
             totalFootprintAreaSquareMeters: 10.0d,
             occludedBySlabAreaSquareMeters: 10.0d,
             coveredByOpeningAreaSquareMeters: 0.0d));
+
+        // Departing flight anchored -0.20 m on structural slab below finish floor -> never warns.
+        Assert.False(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
+            elementMinZMeters: 3.80d,
+            elementMaxZMeters: 8.0d,
+            levelElevationMeters: 4.0d,
+            totalFootprintAreaSquareMeters: 10.0d,
+            occludedBySlabAreaSquareMeters: 10.0d,
+            coveredByOpeningAreaSquareMeters: 0.0d));
+
+        // Arriving escalator with 1.1 m balustrade headroom covered 100% by solid slab -> warns.
+        Assert.True(VerticalOcclusionPolicy.ShouldWarnMissingSlabOpening(
+            elementMinZMeters: 0.0d,
+            elementMaxZMeters: 5.1d,
+            levelElevationMeters: 4.0d,
+            totalFootprintAreaSquareMeters: 10.0d,
+            occludedBySlabAreaSquareMeters: 10.0d,
+            coveredByOpeningAreaSquareMeters: 0.0d,
+            aboveArrivalToleranceMeters: VerticalSpanFilter.EscalatorBalustradeHeadroomMeters));
     }
 
     [Fact]

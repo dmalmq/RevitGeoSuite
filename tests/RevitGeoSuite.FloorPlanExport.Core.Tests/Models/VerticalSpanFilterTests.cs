@@ -31,4 +31,26 @@ public sealed class VerticalSpanFilterTests
         Assert.False(VerticalSpanFilter.OverlapsLevel(clamped, 8.0d, levelElevationMeters: 2.8d));
         Assert.True(VerticalSpanFilter.OverlapsLevel(clamped, 8.0d, levelElevationMeters: 4.0d));
     }
+
+    [Theory]
+    [InlineData(0.0d, 0.0d, 8.0d, 9.0d, true)]  // Express L1->L3 escalator on lower landing L1
+    [InlineData(4.0d, 0.0d, 8.0d, 9.0d, false)] // Skipped intermediate level L2 -> suppress phantom unit
+    [InlineData(8.0d, 0.0d, 8.0d, 9.0d, true)]  // Express L1->L3 escalator on upper landing L3
+    [InlineData(4.0d, 0.0d, null, 9.0d, false)] // Skipped intermediate level L2 when top level unmatched
+    [InlineData(8.0d, 0.0d, null, 9.0d, true)]  // Upper landing L3 when top level unmatched (1 m balustrade)
+    public void IsEscalatorServedLevel_SuppressesSkippedIntermediateExpressLevels(
+        double viewElevationMeters,
+        double bottomElevationMeters,
+        double? topElevationMeters,
+        double geometryMaxZMeters,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            VerticalSpanFilter.IsEscalatorServedLevel(
+                viewElevationMeters,
+                bottomElevationMeters,
+                topElevationMeters,
+                geometryMaxZMeters));
+    }
 }

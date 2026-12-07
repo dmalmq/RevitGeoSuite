@@ -373,4 +373,35 @@ public sealed class GisDriftHostScopeTests
         Assert.Same(file, scope.File);
         Assert.Empty(scope.Problems);
     }
+
+    [Fact]
+    public void GisDriftParse_NormalizesMultistoryUniqueIdToBaseRevitElementUniqueId()
+    {
+        string msKey = RevitKey.CreateForMultistory(Host, "u-stair", 101L)!;
+        string json = $$"""
+        {
+          "schema": "kanizu.gis-drift",
+          "version": 1,
+          "model": "{{Host}}",
+          "appliedVersion": "1",
+          "rows": [
+            { "revitKey": "{{msKey}}", "layer": "unit", "field": "name", "parameter": "name", "binding": "instance", "revit": "", "gdb": "East Stairs" },
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms101", "layer": "unit", "field": "alt_name", "parameter": "alt_name", "binding": "instance", "revit": "", "gdb": "Stair A" }
+          ],
+          "shapes": [
+            { "edit": "reshaped", "revitKey": "{{msKey}}", "layer": "unit", "levelId": "L1" },
+            { "edit": "reshaped", "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms101", "layer": "unit", "levelId": "L2" }
+          ]
+        }
+        """;
+
+        GisDriftFile parsed = GisDrift.Parse(json);
+
+        Assert.All(parsed.Rows, row => Assert.Equal("u-stair", row.UniqueId));
+        Assert.All(parsed.Shapes, shape => Assert.Equal("u-stair", shape.UniqueId));
+        GisDriftHostScope scope = GisDriftHostScope.Of(parsed, Host);
+        Assert.Empty(scope.Problems);
+        Assert.Equal(2, scope.File.Rows.Count);
+        Assert.Equal(2, scope.File.Shapes.Count);
+    }
 }

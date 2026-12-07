@@ -50,6 +50,32 @@ public sealed class ViewExportContextProvider
             : new HashSet<long>();
 
         int? hostStandardVersion = GisStandardStateReader.ReadStandardVersion(_document);
+        IReadOnlyDictionary<string, string> overrides = familyCategoryOverrides ??
+            new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Pre-index document-wide stairs, moving-circulation instances, and slab/shaft openings
+        // ONCE per document outside the view loop to avoid O(V * N) scans across multi-floor exports.
+        DocumentVerticalIndex hostVerticalIndex = BuildDocumentVerticalIndex(_document, zoneCatalog, overrides);
+        Dictionary<long, DocumentVerticalIndex> linkedVerticalIndices = new();
+        if (includeLinks && selectedLinkIds.Count > 0)
+        {
+            foreach (RevitLinkInstance linkInstance in loadedLinkInstances)
+            {
+                if (!selectedLinkIds.Contains(linkInstance.Id.Value))
+                {
+                    continue;
+                }
+
+                Document? linkedDocument = linkInstance.GetLinkDocument();
+                if (linkedDocument == null || RevitShowcaseElementFilter.IsShowcaseDocument(linkedDocument))
+                {
+                    continue;
+                }
+
+                linkedVerticalIndices[linkInstance.Id.Value] = BuildDocumentVerticalIndex(linkedDocument, zoneCatalog, overrides);
+            }
+        }
+
         List<ViewExportContext> contexts = new(selectedViews.Count);
         foreach (ViewPlan? candidate in selectedViews)
         {
@@ -72,31 +98,35 @@ public sealed class ViewExportContextProvider
                 clipRegion = TryGetSectionBoxClipRegion(geometryView);
             }
 
+            ViewVisibilityFilterState viewVisibility = ViewVisibilityFilterState.Create(_document, view);
+
             contexts.Add(
                 new ViewExportContext(
                     view,
                     level,
                     CollectFloorsInView(view.Id, clipRegion),
-                    CollectHostOpeningsForLevel(view, level, clipRegion),
+                    CollectHostOpeningsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
                     CollectRoomsInView(view.Id, clipRegion),
-                    CollectStairsForLevel(view, level, clipRegion),
-                    CollectFamilyUnitsForLevel(view, level, zoneCatalog, familyCategoryOverrides, clipRegion),
+                    CollectStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
+                    CollectFamilyUnitsForLevel(view, level, zoneCatalog, overrides, clipRegion, hostVerticalIndex, viewVisibility),
                     CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
                     CollectUnsupportedOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
                     CollectDetailCurvesInView(view.Id, clipRegion),
                     CollectLinkedSourcesInView(
-                        view.Id,
+                        view,
                         level,
                         zoneCatalog,
-                        familyCategoryOverrides,
+                        overrides,
                         acceptedOpeningFamilies,
                         linkExportOptions,
                         loadedLinkInstances,
                         selectedLinkIds,
+                        linkedVerticalIndices,
+                        viewVisibility,
                         clipRegion,
                         linkReadFailures),
                     geometryView,
-                    CollectColumnsInView(view.Id, zoneCatalog, familyCategoryOverrides, clipRegion)));
+                    CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion)));
         }
 
         return contexts;
@@ -164,7 +194,12 @@ public sealed class ViewExportContextProvider
             .ToList();
     }
 
-    private List<Opening> CollectHostOpeningsForLevel(ViewPlan view, Level level, ClipRegion2D? clipRegion)
+    private List<Opening> CollectHostOpeningsForLevel(
+        ViewPlan view,
+        Level level,
+        ClipRegion2D? clipRegion,
+        DocumentVerticalIndex hostIndex,
+        ViewVisibilityFilterState viewVisibility)
     {
         Dictionary<long, Opening> openingsById = new();
 
@@ -182,21 +217,17 @@ public sealed class ViewExportContextProvider
             }
         }
 
-        // Document-wide pass ensures shaft and floor openings hidden by a plan view's visibility
-        // settings still cut the slab occlusion mask on levels they vertically intersect.
-        foreach (Opening opening in new FilteredElementCollector(_document)
-                     .OfClass(typeof(Opening))
-                     .WhereElementIsNotElementType()
-                     .Cast<Opening>())
+        // Document-wide pass ensures shaft and floor openings hidden by a plan view's graphics
+        // template still cut the slab occlusion mask on levels they vertically intersect, while
+        // respecting phase, design option, workset, and per-element hide rules.
+        foreach (Opening opening in hostIndex.SlabOpenings)
         {
             if (openingsById.ContainsKey(opening.Id.Value))
             {
                 continue;
             }
 
-            if ((opening.Host is Floor || opening.Host == null) &&
-                !RevitShowcaseElementFilter.IsShowcaseElement(opening) &&
-                !IsElementHiddenInView(opening, view) &&
+            if (viewVisibility.IsHostElementVisible(opening, checkCategoryVisibility: false) &&
                 IsElementInClipRegion(opening, clipRegion) &&
                 DoesOpeningOverlapLevel(opening, level, transformToHost: null))
             {
@@ -220,37 +251,46 @@ public sealed class ViewExportContextProvider
     }
 
     /// <summary>
-    /// Collects stairs document-wide filtered by 2D clip bounds and vertical Z-span overlap with
-    /// <paramref name="level"/> (plus multistory placement expansion), so a view's ViewDepth never
-    /// silently drops arriving flights whose base level sits below.
+    /// Collects stairs from the pre-indexed document-wide set filtered by Revit view visibility
+    /// rules (design options, phases, worksets, category &amp; per-element hide), 2D clip bounds,
+    /// and vertical Z-span overlap with <paramref name="level"/>, bypassing only ViewDepth.
     /// </summary>
-    private List<Stairs> CollectStairsForLevel(ViewPlan view, Level level, ClipRegion2D? clipRegion)
+    private List<Stairs> CollectStairsForLevel(
+        ViewPlan view,
+        Level level,
+        ClipRegion2D? clipRegion,
+        DocumentVerticalIndex hostIndex,
+        ViewVisibilityFilterState viewVisibility)
     {
-        return new FilteredElementCollector(_document)
-            .OfClass(typeof(Stairs))
-            .WhereElementIsNotElementType()
-            .Cast<Stairs>()
-            .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
-            .Where(element => !IsElementHiddenInView(element, view))
-            .Where(element => IsElementInClipRegion(element, clipRegion))
-            .Where(stair => DoesStairOverlapLevel(stair, level, transformToHost: null))
-            .ToList();
+        List<Stairs> collected = new();
+        foreach (Stairs stair in hostIndex.Stairs)
+        {
+            if (viewVisibility.IsHostElementVisible(stair, checkCategoryVisibility: true) &&
+                IsElementInClipRegion(stair, clipRegion) &&
+                DoesStairOverlapLevel(stair, level, transformToHost: null))
+            {
+                collected.Add(stair);
+            }
+        }
+
+        return collected;
     }
 
     private List<FamilyInstance> CollectFamilyUnitsForLevel(
         ViewPlan view,
         Level level,
         ZoneCatalog zoneCatalog,
-        IReadOnlyDictionary<string, string>? familyCategoryOverrides,
-        ClipRegion2D? clipRegion)
+        IReadOnlyDictionary<string, string> overrides,
+        ClipRegion2D? clipRegion,
+        DocumentVerticalIndex hostIndex,
+        ViewVisibilityFilterState viewVisibility)
     {
-        IReadOnlyDictionary<string, string> overrides = familyCategoryOverrides ??
-            new Dictionary<string, string>(StringComparer.Ordinal);
         List<FamilyInstance> collected = new();
         HashSet<long> seenIds = new();
 
         // Regular family units remain view-scoped, while moving circulation (escalators and moving
-        // walkways) is collected document-wide below so ViewDepth never drops arriving escalators.
+        // walkways) is collected from the pre-indexed document-wide list below so ViewDepth never
+        // drops arriving escalators while all other view filters still apply.
         foreach (FamilyInstance instance in new FilteredElementCollector(_document, view.Id)
                      .OfClass(typeof(FamilyInstance))
                      .WhereElementIsNotElementType()
@@ -279,15 +319,10 @@ public sealed class ViewExportContextProvider
             }
         }
 
-        // Document-wide BBox + Z-span collection for escalators & moving walkways.
-        foreach (FamilyInstance instance in new FilteredElementCollector(_document)
-                     .OfClass(typeof(FamilyInstance))
-                     .WhereElementIsNotElementType()
-                     .Cast<FamilyInstance>())
+        // Document-wide BBox + Z-span + view-visibility collection for escalators & moving walkways.
+        foreach (FamilyInstance instance in hostIndex.MovingCirculation)
         {
-            if (RevitShowcaseElementFilter.IsShowcaseElement(instance) ||
-                !UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides) ||
-                IsElementHiddenInView(instance, view) ||
+            if (!viewVisibility.IsHostElementVisible(instance, checkCategoryVisibility: true) ||
                 !IsElementInClipRegion(instance, clipRegion) ||
                 !DoesEscalatorOverlapLevel(instance, level, transformToHost: null))
             {
@@ -378,14 +413,16 @@ public sealed class ViewExportContextProvider
     }
 
     private List<LinkedViewSourceContext> CollectLinkedSourcesInView(
-        ElementId viewId,
+        ViewPlan hostView,
         Level hostLevel,
         ZoneCatalog zoneCatalog,
-        IReadOnlyDictionary<string, string>? familyCategoryOverrides,
+        IReadOnlyDictionary<string, string> overrides,
         IReadOnlyList<string>? acceptedOpeningFamilies,
         LinkExportOptions? linkExportOptions,
         IReadOnlyList<RevitLinkInstance> loadedLinkInstances,
         ISet<long> selectedLinkIds,
+        IReadOnlyDictionary<long, DocumentVerticalIndex> linkedVerticalIndices,
+        ViewVisibilityFilterState viewVisibility,
         ClipRegion2D? clipRegion,
         ICollection<LinkCoverageProblem>? linkReadFailures)
     {
@@ -399,6 +436,7 @@ public sealed class ViewExportContextProvider
             return new List<LinkedViewSourceContext>();
         }
 
+        ElementId viewId = hostView.Id;
         List<LinkedViewSourceContext> linkedSources = new();
         foreach (RevitLinkInstance linkInstance in loadedLinkInstances)
         {
@@ -418,10 +456,16 @@ public sealed class ViewExportContextProvider
                 continue;
             }
 
+            if (!linkedVerticalIndices.TryGetValue(linkInstance.Id.Value, out DocumentVerticalIndex? linkedIndex))
+            {
+                linkedIndex = BuildDocumentVerticalIndex(linkedDocument, zoneCatalog, overrides);
+            }
+
             try
             {
                 Transform linkTransform = linkInstance.GetTotalTransform();
                 int? linkedStandardVersion = GisStandardStateReader.ReadStandardVersion(linkedDocument);
+                ElementId? linkedPhaseId = viewVisibility.ResolveLinkedPhaseId(linkedDocument);
 
                 linkedSources.Add(
                     new LinkedViewSourceContext(
@@ -432,13 +476,13 @@ public sealed class ViewExportContextProvider
                         DocumentProjectKeyBuilder.CreateDisplayName(linkedDocument),
                         CollectFloorsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
                         CollectRoomsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectStairsInLink(linkedDocument, linkTransform, hostLevel, clipRegion),
-                        CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, linkedDocument, hostLevel, zoneCatalog, familyCategoryOverrides, linkTransform, clipRegion),
+                        CollectStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId),
+                        CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, linkedIndex, hostLevel, zoneCatalog, overrides, linkTransform, clipRegion, viewVisibility, linkedPhaseId),
                         CollectOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectUnsupportedOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectDetailCurvesInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, familyCategoryOverrides, linkTransform, clipRegion),
-                        CollectSlabOpeningsInLink(linkedDocument, linkTransform, hostLevel, clipRegion)));
+                        CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, overrides, linkTransform, clipRegion),
+                        CollectSlabOpeningsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)));
             }
             catch (Exception ex)
             {
@@ -448,7 +492,7 @@ public sealed class ViewExportContextProvider
                 linkReadFailures?.Add(new LinkCoverageProblem(
                     GetLinkDisplayName(linkInstance),
                     LinkCoverageProblemKind.ReadFailed,
-                    $"view '{_document.GetElement(viewId)?.Name}': {ex.Message}"));
+                    $"view '{hostView.Name}': {ex.Message}"));
             }
         }
 
@@ -481,44 +525,61 @@ public sealed class ViewExportContextProvider
     }
 
     private List<Stairs> CollectStairsInLink(
-        Document linkedDocument, Transform linkTransform, Level hostLevel, ClipRegion2D? clipRegion)
+        DocumentVerticalIndex linkedIndex,
+        Transform linkTransform,
+        Level hostLevel,
+        ClipRegion2D? clipRegion,
+        ViewVisibilityFilterState viewVisibility,
+        ElementId? linkedPhaseId)
     {
-        return new FilteredElementCollector(linkedDocument)
-            .OfClass(typeof(Stairs))
-            .WhereElementIsNotElementType()
-            .Cast<Stairs>()
-            .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
-            .Where(element => IsLinkedElementInClipRegion(element, linkTransform, clipRegion))
-            .Where(stair => DoesStairOverlapLevel(stair, hostLevel, linkTransform))
-            .ToList();
+        List<Stairs> collected = new();
+        foreach (Stairs stair in linkedIndex.Stairs)
+        {
+            if (viewVisibility.IsLinkedElementVisible(stair, linkedPhaseId, checkCategoryVisibility: true) &&
+                IsLinkedElementInClipRegion(stair, linkTransform, clipRegion) &&
+                DoesStairOverlapLevel(stair, hostLevel, linkTransform))
+            {
+                collected.Add(stair);
+            }
+        }
+
+        return collected;
     }
 
     private List<Opening> CollectSlabOpeningsInLink(
-        Document linkedDocument, Transform linkTransform, Level hostLevel, ClipRegion2D? clipRegion)
+        DocumentVerticalIndex linkedIndex,
+        Transform linkTransform,
+        Level hostLevel,
+        ClipRegion2D? clipRegion,
+        ViewVisibilityFilterState viewVisibility,
+        ElementId? linkedPhaseId)
     {
-        return new FilteredElementCollector(linkedDocument)
-            .OfClass(typeof(Opening))
-            .WhereElementIsNotElementType()
-            .Cast<Opening>()
-            .Where(opening => opening.Host is Floor || opening.Host == null)
-            .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
-            .Where(element => IsLinkedElementInClipRegion(element, linkTransform, clipRegion))
-            .Where(opening => DoesOpeningOverlapLevel(opening, hostLevel, linkTransform))
-            .ToList();
+        List<Opening> collected = new();
+        foreach (Opening opening in linkedIndex.SlabOpenings)
+        {
+            if (viewVisibility.IsLinkedElementVisible(opening, linkedPhaseId, checkCategoryVisibility: false) &&
+                IsLinkedElementInClipRegion(opening, linkTransform, clipRegion) &&
+                DoesOpeningOverlapLevel(opening, hostLevel, linkTransform))
+            {
+                collected.Add(opening);
+            }
+        }
+
+        return collected;
     }
 
     private List<FamilyInstance> CollectFamilyUnitsInLinkView(
         ElementId viewId,
         ElementId linkInstanceId,
-        Document linkedDocument,
+        DocumentVerticalIndex linkedIndex,
         Level hostLevel,
         ZoneCatalog zoneCatalog,
-        IReadOnlyDictionary<string, string>? familyCategoryOverrides,
+        IReadOnlyDictionary<string, string> overrides,
         Transform linkTransform,
-        ClipRegion2D? clipRegion)
+        ClipRegion2D? clipRegion,
+        ViewVisibilityFilterState viewVisibility,
+        ElementId? linkedPhaseId)
     {
-        IReadOnlyDictionary<string, string> overrides = familyCategoryOverrides ??
-            new Dictionary<string, string>(StringComparer.Ordinal);
         List<FamilyInstance> collected = new();
         HashSet<long> seenIds = new();
 
@@ -546,14 +607,10 @@ public sealed class ViewExportContextProvider
             }
         }
 
-        // Document-wide BBox + Z-span collection for linked escalators & moving walkways.
-        foreach (FamilyInstance instance in new FilteredElementCollector(linkedDocument)
-                     .OfClass(typeof(FamilyInstance))
-                     .WhereElementIsNotElementType()
-                     .Cast<FamilyInstance>())
+        // Document-wide BBox + Z-span + view-visibility collection for linked escalators & walkways.
+        foreach (FamilyInstance instance in linkedIndex.MovingCirculation)
         {
-            if (RevitShowcaseElementFilter.IsShowcaseElement(instance) ||
-                !UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides) ||
+            if (!viewVisibility.IsLinkedElementVisible(instance, linkedPhaseId, checkCategoryVisibility: true) ||
                 !IsLinkedElementInClipRegion(instance, linkTransform, clipRegion) ||
                 !DoesEscalatorOverlapLevel(instance, hostLevel, linkTransform))
             {
@@ -1140,5 +1197,412 @@ public sealed class ViewExportContextProvider
         minZMeters = minZ * FeetToMeters;
         maxZMeters = maxZ * FeetToMeters;
         return true;
+    }
+
+    private static DocumentVerticalIndex BuildDocumentVerticalIndex(
+        Document document,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string> overrides)
+    {
+        List<Stairs> stairs = new FilteredElementCollector(document)
+            .OfClass(typeof(Stairs))
+            .WhereElementIsNotElementType()
+            .Cast<Stairs>()
+            .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
+            .ToList();
+
+        List<FamilyInstance> movingCirculation = new FilteredElementCollector(document)
+            .OfClass(typeof(FamilyInstance))
+            .WhereElementIsNotElementType()
+            .Cast<FamilyInstance>()
+            .Where(instance => !RevitShowcaseElementFilter.IsShowcaseElement(instance) &&
+                               UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides))
+            .ToList();
+
+        List<Opening> slabOpenings = new FilteredElementCollector(document)
+            .OfClass(typeof(Opening))
+            .WhereElementIsNotElementType()
+            .Cast<Opening>()
+            .Where(opening => (opening.Host is Floor || opening.Host == null) &&
+                              !RevitShowcaseElementFilter.IsShowcaseElement(opening))
+            .ToList();
+
+        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings);
+    }
+
+    private sealed class DocumentVerticalIndex
+    {
+        public DocumentVerticalIndex(
+            IReadOnlyList<Stairs> stairs,
+            IReadOnlyList<FamilyInstance> movingCirculation,
+            IReadOnlyList<Opening> slabOpenings)
+        {
+            Stairs = stairs;
+            MovingCirculation = movingCirculation;
+            SlabOpenings = slabOpenings;
+        }
+
+        public IReadOnlyList<Stairs> Stairs { get; }
+
+        public IReadOnlyList<FamilyInstance> MovingCirculation { get; }
+
+        public IReadOnlyList<Opening> SlabOpenings { get; }
+    }
+
+    /// <summary>
+    /// Evaluates Revit view visibility constraints (per-element hide, category hide, design
+    /// options, phases/phase filter, and worksets) for document-wide vertical collectors so only
+    /// ViewDepth is bypassed.
+    /// </summary>
+    private sealed class ViewVisibilityFilterState
+    {
+        private readonly Document _hostDocument;
+        private readonly ViewPlan _hostView;
+        private readonly ElementId? _hostPhaseId;
+        private readonly string? _hostPhaseName;
+        private readonly PhaseFilter? _phaseFilter;
+        private readonly ElementId? _viewDesignOptionId;
+        private readonly ElementId? _activeDesignOptionId;
+
+        private ViewVisibilityFilterState(
+            Document hostDocument,
+            ViewPlan hostView,
+            ElementId? hostPhaseId,
+            string? hostPhaseName,
+            PhaseFilter? phaseFilter,
+            ElementId? viewDesignOptionId,
+            ElementId? activeDesignOptionId)
+        {
+            _hostDocument = hostDocument;
+            _hostView = hostView;
+            _hostPhaseId = hostPhaseId;
+            _hostPhaseName = hostPhaseName;
+            _phaseFilter = phaseFilter;
+            _viewDesignOptionId = viewDesignOptionId;
+            _activeDesignOptionId = activeDesignOptionId;
+        }
+
+        public static ViewVisibilityFilterState Create(Document hostDocument, ViewPlan hostView)
+        {
+            ElementId? hostPhaseId = null;
+            string? hostPhaseName = null;
+            PhaseFilter? phaseFilter = null;
+            ElementId? viewDesignOptionId = null;
+            ElementId? activeDesignOptionId = null;
+
+            try
+            {
+                ElementId? parsedPhase = hostView.get_Parameter(BuiltInParameter.VIEW_PHASE)?.AsElementId();
+                if (parsedPhase != null && parsedPhase != ElementId.InvalidElementId)
+                {
+                    hostPhaseId = parsedPhase;
+                    hostPhaseName = (hostDocument.GetElement(parsedPhase) as Phase)?.Name?.Trim();
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                ElementId? filterId = hostView.get_Parameter(BuiltInParameter.VIEW_PHASE_FILTER)?.AsElementId();
+                if (filterId != null && filterId != ElementId.InvalidElementId)
+                {
+                    phaseFilter = hostDocument.GetElement(filterId) as PhaseFilter;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                ElementId? optionId = hostView.get_Parameter(BuiltInParameter.VIEWER_OPTION_VISIBILITY)?.AsElementId();
+                if (optionId != null && optionId != ElementId.InvalidElementId)
+                {
+                    viewDesignOptionId = optionId;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                ElementId activeOption = DesignOption.GetActiveDesignOptionId(hostDocument);
+                if (activeOption != ElementId.InvalidElementId)
+                {
+                    activeDesignOptionId = activeOption;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return new ViewVisibilityFilterState(
+                hostDocument,
+                hostView,
+                hostPhaseId,
+                hostPhaseName,
+                phaseFilter,
+                viewDesignOptionId,
+                activeDesignOptionId);
+        }
+
+        public bool IsHostElementVisible(Element element, bool checkCategoryVisibility)
+        {
+            if (element == null)
+            {
+                return false;
+            }
+
+            if (IsElementHiddenInView(element, _hostView))
+            {
+                return false;
+            }
+
+            if (checkCategoryVisibility && IsCategoryHiddenInHostView(element))
+            {
+                return false;
+            }
+
+            if (!IsDesignOptionVisible(element, isLinked: false))
+            {
+                return false;
+            }
+
+            if (!IsPhaseVisible(element, _hostPhaseId))
+            {
+                return false;
+            }
+
+            if (!IsHostWorksetVisible(element))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public bool IsLinkedElementVisible(Element element, ElementId? linkedPhaseId, bool checkCategoryVisibility)
+        {
+            if (element == null)
+            {
+                return false;
+            }
+
+            if (checkCategoryVisibility && IsCategoryHiddenInHostView(element))
+            {
+                return false;
+            }
+
+            if (!IsDesignOptionVisible(element, isLinked: true))
+            {
+                return false;
+            }
+
+            if (!IsPhaseVisible(element, linkedPhaseId))
+            {
+                return false;
+            }
+
+            if (!IsLinkedWorksetVisible(element))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        public ElementId? ResolveLinkedPhaseId(Document linkedDocument)
+        {
+            try
+            {
+                PhaseArray? linkedPhases = linkedDocument.Phases;
+                if (linkedPhases == null || linkedPhases.IsEmpty)
+                {
+                    return null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(_hostPhaseName))
+                {
+                    foreach (Phase phase in linkedPhases)
+                    {
+                        if (string.Equals(phase.Name?.Trim(), _hostPhaseName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return phase.Id;
+                        }
+                    }
+                }
+
+                // Fallback to the latest phase in the linked document when phase names differ.
+                Phase? lastPhase = null;
+                foreach (Phase phase in linkedPhases)
+                {
+                    lastPhase = phase;
+                }
+
+                return lastPhase?.Id;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private bool IsCategoryHiddenInHostView(Element element)
+        {
+            try
+            {
+                ElementId? categoryId = element.Category?.Id;
+                if (categoryId == null || categoryId == ElementId.InvalidElementId)
+                {
+                    return false;
+                }
+
+                return _hostView.GetCategoryHidden(categoryId);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private bool IsDesignOptionVisible(Element element, bool isLinked)
+        {
+            try
+            {
+                DesignOption? option = element.DesignOption;
+                if (option == null)
+                {
+                    return true;
+                }
+
+                if (isLinked)
+                {
+                    return option.IsPrimary;
+                }
+
+                if (_viewDesignOptionId != null && _viewDesignOptionId != ElementId.InvalidElementId)
+                {
+                    return option.Id == _viewDesignOptionId;
+                }
+
+                if (_activeDesignOptionId != null && _activeDesignOptionId != ElementId.InvalidElementId)
+                {
+                    return option.Id == _activeDesignOptionId || option.IsPrimary;
+                }
+
+                return option.IsPrimary;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        private bool IsPhaseVisible(Element element, ElementId? phaseId)
+        {
+            if (phaseId == null || phaseId == ElementId.InvalidElementId)
+            {
+                return true;
+            }
+
+            try
+            {
+                if (element.CreatedPhaseId == ElementId.InvalidElementId &&
+                    element.DemolishedPhaseId == ElementId.InvalidElementId)
+                {
+                    return true;
+                }
+
+                ElementOnPhaseStatus status = element.GetPhaseStatus(phaseId);
+                if (status == ElementOnPhaseStatus.None)
+                {
+                    return true;
+                }
+
+                if (status == ElementOnPhaseStatus.Future || status == ElementOnPhaseStatus.Past)
+                {
+                    return false;
+                }
+
+                if (_phaseFilter != null)
+                {
+                    return _phaseFilter.GetPhaseStatusPresentation(status) != PhaseStatusPresentation.DontShow;
+                }
+
+                return status != ElementOnPhaseStatus.Demolished && status != ElementOnPhaseStatus.Temporary;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        private bool IsHostWorksetVisible(Element element)
+        {
+            try
+            {
+                if (!_hostDocument.IsWorkshared)
+                {
+                    return true;
+                }
+
+                WorksetId worksetId = element.WorksetId;
+                if (worksetId == WorksetId.InvalidWorksetId)
+                {
+                    return true;
+                }
+
+                Workset? workset = _hostDocument.GetWorksetTable().GetWorkset(worksetId);
+                if (workset == null || workset.Kind != WorksetKind.UserWorkset)
+                {
+                    return true;
+                }
+
+                WorksetVisibility visibility = _hostView.GetWorksetVisibility(worksetId);
+                return visibility switch
+                {
+                    WorksetVisibility.Hidden => false,
+                    WorksetVisibility.Visible => true,
+                    _ => _hostView.IsWorksetVisible(worksetId),
+                };
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        private static bool IsLinkedWorksetVisible(Element element)
+        {
+            try
+            {
+                Document doc = element.Document;
+                if (!doc.IsWorkshared)
+                {
+                    return true;
+                }
+
+                WorksetId worksetId = element.WorksetId;
+                if (worksetId == WorksetId.InvalidWorksetId)
+                {
+                    return true;
+                }
+
+                Workset? workset = doc.GetWorksetTable().GetWorkset(worksetId);
+                if (workset == null || workset.Kind != WorksetKind.UserWorkset)
+                {
+                    return true;
+                }
+
+                return workset.IsOpen && workset.IsVisibleByDefault;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
     }
 }

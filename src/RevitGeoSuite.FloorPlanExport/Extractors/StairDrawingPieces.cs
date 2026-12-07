@@ -44,6 +44,31 @@ internal static class StairDrawingPieces
     }
 
     /// <summary>
+    /// True when <paramref name="stairs"/> branches into two or more runs at the same base
+    /// elevation (e.g., T/Y/split-landing stairs), where <see cref="TryRead"/> cannot build a
+    /// single linear walking path.
+    /// </summary>
+    public static bool HasParallelRuns(Stairs stairs)
+    {
+        if (stairs == null)
+        {
+            return false;
+        }
+
+        Document document = stairs.Document;
+        List<double> baseElevations = new();
+        foreach (ElementId runId in stairs.GetStairsRuns())
+        {
+            if (document.GetElement(runId) is StairsRun run)
+            {
+                baseElevations.Add(Math.Round(run.BaseElevation / ElevationGridFeet));
+            }
+        }
+
+        return baseElevations.Count > 1 && baseElevations.GroupBy(value => value).Any(group => group.Count() > 1);
+    }
+
+    /// <summary>
     /// Expands a <see cref="MultistoryStairs"/> member into its individual placement storeys when
     /// it spans more than one placement level. Returns false for regular single-storey stairs.
     /// </summary>

@@ -367,9 +367,10 @@ public static class GisDrift
             {
                 string revitKey = Text(entry["revitKey"]);
                 string uniqueId = Text(entry["uniqueId"]);
+                string resolvedUniqueId = RevitKey.BaseUniqueIdOf(uniqueId.Length > 0 ? uniqueId : UniqueIdOf(revitKey));
                 rows.Add(new GisDriftRow(
                     revitKey,
-                    uniqueId.Length > 0 ? uniqueId : UniqueIdOf(revitKey),
+                    resolvedUniqueId,
                     Text(entry["layer"]),
                     Text(entry["field"]),
                     Text(entry["parameter"]),
@@ -392,10 +393,11 @@ public static class GisDrift
             {
                 string revitKey = Text(entry["revitKey"]);
                 string uniqueId = Text(entry["uniqueId"]);
+                string resolvedUniqueId = RevitKey.BaseUniqueIdOf(uniqueId.Length > 0 ? uniqueId : UniqueIdOf(revitKey));
                 shapes.Add(new GisDriftShape(
                     Text(entry["edit"]),
                     revitKey,
-                    uniqueId.Length > 0 ? uniqueId : UniqueIdOf(revitKey),
+                    resolvedUniqueId,
                     Text(entry["layer"]),
                     Text(entry["label"]),
                     Text(entry["levelId"]),
@@ -605,7 +607,7 @@ public static class GisDrift
     private static string UniqueIdOf(string revitKey)
     {
         string[] parts = revitKey.Split('|');
-        return parts.Length >= 3 ? parts[1] : string.Empty;
+        return parts.Length >= 3 ? RevitKey.BaseUniqueIdOf(parts[1]) : string.Empty;
     }
 
     private static string Text(JToken? token)
