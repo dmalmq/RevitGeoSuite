@@ -34,6 +34,9 @@ public sealed class FloorGeoPackageExportResult
 
     public string? PackageManifestPath { get; private set; }
 
+    /// <summary>The QGIS project written beside the exported files, when QGIS artifacts were asked for.</summary>
+    public string? QgisProjectPath { get; private set; }
+
     /// <summary>The rules this export used, as the package manifest's <c>gis.rules</c> says it.</summary>
     public GisRulesStamp? GisRules { get; set; }
 
@@ -89,6 +92,11 @@ public sealed class FloorGeoPackageExportResult
     {
         PackageDirectoryPath = string.IsNullOrWhiteSpace(packageDirectoryPath) ? null : packageDirectoryPath!.Trim();
         PackageManifestPath = string.IsNullOrWhiteSpace(packageManifestPath) ? null : packageManifestPath!.Trim();
+    }
+
+    public void SetQgisProjectPath(string? qgisProjectPath)
+    {
+        QgisProjectPath = string.IsNullOrWhiteSpace(qgisProjectPath) ? null : qgisProjectPath!.Trim();
     }
 
     public void SetChangeSummary(ExportChangeSummary? changeSummary)

@@ -88,7 +88,7 @@ public sealed class LevelBoundaryBuilder
         string? viewName,
         ICollection<string> warnings)
     {
-        Geometry normalized = unioned.Buffer(0d);
+        Geometry normalized = Core.Geometry.LevelBoundaryRepair.RemoveCollinearVertices(unioned.Buffer(0d));
         if (gapClosingThresholdMeters <= 0d)
         {
             return normalized;
@@ -125,19 +125,7 @@ public sealed class LevelBoundaryBuilder
 
     private static Geometry ApplyLevelBoundaryRepair(Geometry geometry, double gapClosingThresholdMeters)
     {
-        if (geometry == null || geometry.IsEmpty)
-        {
-            return GeometryFactory.CreateGeometryCollection();
-        }
-
-        Geometry repaired = geometry;
-        if (gapClosingThresholdMeters > 0d)
-        {
-            double halfGap = gapClosingThresholdMeters / 2d;
-            repaired = repaired.Buffer(halfGap).Buffer(-halfGap);
-        }
-
-        return repaired.Buffer(0d);
+        return Core.Geometry.LevelBoundaryRepair.CloseGaps(geometry, gapClosingThresholdMeters);
     }
 
     private static string? ReadShortName(Level level)

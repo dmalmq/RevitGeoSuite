@@ -213,17 +213,18 @@ public static class LegacyShapefileLayerConverter
 
     /// <summary>
     /// Resolves the legacy MLIT/GSI floor file token (<c>1</c>, <c>5</c>, <c>B1</c>, <c>M2</c>)
-    /// from the Revit level name, view name, or level ordinal so output filenames follow
-    /// <c>&lt;prefix&gt;_&lt;floor&gt;_Space.shp</c>.
+    /// so output filenames follow <c>&lt;prefix&gt;_&lt;floor&gt;_Space.shp</c>. The Revit view
+    /// name leads, because exports are named after the views they come from; the level name
+    /// and then the level ordinal only fill in when the view name carries no floor token.
     /// </summary>
-    public static string ResolveFloorToken(string? levelName, string? viewName, int? ordinal = null)
+    public static string ResolveFloorToken(string? viewName, string? levelName, int? ordinal = null)
     {
-        if (TryExtractFloorToken(levelName, out string token))
+        if (TryExtractFloorToken(viewName, out string token))
         {
             return token;
         }
 
-        if (TryExtractFloorToken(viewName, out token))
+        if (TryExtractFloorToken(levelName, out token))
         {
             return token;
         }
@@ -235,9 +236,9 @@ public static class LegacyShapefileLayerConverter
                 : (ordinal.Value + 1).ToString(CultureInfo.InvariantCulture);
         }
 
-        string fallback = !string.IsNullOrWhiteSpace(levelName)
-            ? levelName!.Trim()
-            : (viewName ?? string.Empty).Trim();
+        string fallback = !string.IsNullOrWhiteSpace(viewName)
+            ? viewName!.Trim()
+            : (levelName ?? string.Empty).Trim();
         return fallback.Length > 0 ? fallback : "1";
     }
 

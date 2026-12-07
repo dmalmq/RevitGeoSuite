@@ -43,17 +43,56 @@ public sealed class LegacyShapefileLayerConverterTests
     [InlineData("M2F", null, null, "M2")]
     [InlineData("GF", null, null, "1")]
     [InlineData("BuildingA 3F", null, null, "3")]
-    [InlineData(null, "Plan - 5階", null, "5")]
-    [InlineData(null, "Plan 地下2階", null, "B2")]
-    [InlineData("Ground", null, 0, "1")]
-    [InlineData("Basement", null, -1, "B1")]
+    [InlineData("Plan - 5階", null, null, "5")]
+    [InlineData("Plan 地下2階", null, null, "B2")]
+    [InlineData(null, "Ground", 0, "1")]
+    [InlineData(null, "Basement", -1, "B1")]
     public void ResolveFloorToken_ExtractsCleanLegacyToken(
-        string? levelName,
         string? viewName,
+        string? levelName,
         int? ordinal,
         string expected)
     {
-        Assert.Equal(expected, LegacyShapefileLayerConverter.ResolveFloorToken(levelName, viewName, ordinal));
+        Assert.Equal(expected, LegacyShapefileLayerConverter.ResolveFloorToken(viewName, levelName, ordinal));
+    }
+
+    [Theory]
+    [InlineData("B1F Platform Plan", "Level 3F", null, "B1")]
+    [InlineData("Concourse 2F", "GL", 0, "2")]
+    [InlineData("Plan 地下1階", "4F", null, "B1")]
+    public void ResolveFloorToken_PrefersViewNameOverLevelName(
+        string viewName,
+        string levelName,
+        int? ordinal,
+        string expected)
+    {
+        Assert.Equal(expected, LegacyShapefileLayerConverter.ResolveFloorToken(viewName, levelName, ordinal));
+    }
+
+    [Theory]
+    [InlineData("Concourse Plan", "3F", 7, "3")]
+    [InlineData("", "M2F", null, "M2")]
+    [InlineData(null, "B2F", null, "B2")]
+    public void ResolveFloorToken_FallsBackToLevelNameWhenViewNameHasNoToken(
+        string? viewName,
+        string levelName,
+        int? ordinal,
+        string expected)
+    {
+        Assert.Equal(expected, LegacyShapefileLayerConverter.ResolveFloorToken(viewName, levelName, ordinal));
+    }
+
+    [Theory]
+    [InlineData("Concourse Plan", "Upper Deck", null, "Concourse Plan")]
+    [InlineData(null, "Upper Deck", null, "Upper Deck")]
+    [InlineData(null, null, null, "1")]
+    public void ResolveFloorToken_RawFallbackUsesViewNameFirst(
+        string? viewName,
+        string? levelName,
+        int? ordinal,
+        string expected)
+    {
+        Assert.Equal(expected, LegacyShapefileLayerConverter.ResolveFloorToken(viewName, levelName, ordinal));
     }
 
     [Fact]
