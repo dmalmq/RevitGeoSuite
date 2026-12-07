@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -671,7 +673,13 @@ public sealed class FloorPlanExportSession : IDisposable
         {
             _saveSettingsRequested?.Invoke(BuildSettings());
             FloorGeoPackageExportResult result = _runExportRequested(request, UpdateProgress);
+            if (request.PostExportActions.LaunchQgis)
+            {
+                LaunchQgisProject(result);
+            }
+
             _lastResultPayload = WebExportResultPayloadBuilder.Build(result, request.OutputDirectory, request.UiLanguage);
+
             return new ExporterRunResponse
             {
                 Success = true,
@@ -704,6 +712,30 @@ public sealed class FloorPlanExportSession : IDisposable
             Language = language == UiLanguage.Japanese ? "japanese" : "english",
             Progress = _latestProgress,
         };
+    }
+
+    /// <summary>Opens the export's QGIS project in the program Windows opens .qgs files with.</summary>
+    private static void LaunchQgisProject(FloorGeoPackageExportResult result)
+    {
+        string? projectPath = result.QgisProjectPath;
+        if (string.IsNullOrWhiteSpace(projectPath) || !File.Exists(projectPath))
+        {
+            result.AddWarning("Launch QGIS needs a QGIS project: turn on Generate QGIS artifacts.");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = projectPath,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            result.AddWarning($"QGIS could not be launched: {ex.Message}");
+        }
     }
 
     public ExportResultInitialStateResponse BuildResultInitialState()

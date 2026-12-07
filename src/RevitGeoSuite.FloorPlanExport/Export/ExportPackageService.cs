@@ -5,9 +5,12 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
+using RevitGeoSuite.FloorPlanExport.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Diagnostics;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Preview;
+using RevitGeoSuite.FloorPlanExport.Core.Qgis;
+using RevitGeoSuite.FloorPlanExport.Core.Shapefile;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -81,10 +84,14 @@ public sealed class ExportPackageService
                 WriteLegendFile(session, manifest, packageDirectoryPath);
             }
 
-            if (session.PackageOptions.GenerateQgisArtifacts)
-            {
-                WriteQgisArtifacts(session, manifest, packageDirectoryPath);
-            }
+        }
+
+        // The QGIS project goes beside the files it opens: into the package when there is one,
+        // else into the output folder next to the exported files.
+        string? qgisProjectPath = null;
+        if (session.PackageOptions.GenerateQgisArtifacts)
+        {
+            qgisProjectPath = WriteQgisArtifacts(session, manifest, packageDirectory ?? session.OutputDirectory);
         }
 
         string? manifestPath = null;
@@ -120,7 +127,7 @@ public sealed class ExportPackageService
             File.WriteAllText(manifestPath!, JsonConvert.SerializeObject(manifest, Formatting.Indented));
         }
 
-        return new ExportPackageResult(manifest, packageDirectory, manifestPath, validationResult);
+        return new ExportPackageResult(manifest, packageDirectory, manifestPath, validationResult, qgisProjectPath);
     }
 
     private static ExportPackageManifest BuildManifest(
@@ -296,18 +303,86 @@ public sealed class ExportPackageService
         });
     }
 
-    private static void WriteQgisArtifacts(PreparedExportSession session, ExportPackageManifest manifest, string packageDirectory)
+    private static string WriteQgisArtifacts(PreparedExportSession session, ExportPackageManifest manifest, string targetDirectory)
     {
-        HashSet<string> layerNames = manifest.Files
-            .Where(file => file.IsArtifact)
-            .SelectMany(file => file.ContainedLayers)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Directory.CreateDirectory(targetDirectory);
+        bool isLegacy = session.OutputFormat == ExportFormat.LegacyShapefile;
+        List<ExportPackageManifestFile> artifactFiles = manifest.Files.Where(file => file.IsArtifact).ToList();
+        IReadOnlyList<AttributeDefinition>? unitAttributes = session.Prepared.Views
+            .Select(view => view.UnitLayer?.Attributes)
+            .FirstOrDefault(attributes => attributes != null);
 
-        foreach (string layerName in layerNames.OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
+        List<QgisArtifactSource> artifacts = artifactFiles
+            .Select(file =>
+            {
+                bool isShapefile = string.Equals(Path.GetExtension(file.RelativePath), ".shp", StringComparison.OrdinalIgnoreCase);
+                List<QgisArtifactLayer> layers = file.ContainedLayers
+                    .Select(layerName => (LayerName: layerName, Kind: ToQgisLayerKind(layerName)))
+                    .Where(entry => entry.Kind.HasValue)
+                    .Select(entry => new QgisArtifactLayer(
+                        entry.LayerName,
+                        entry.Kind!.Value,
+                        entry.Kind == QgisLayerKind.Unit ? ResolveUnitColorField(isShapefile, isLegacy, unitAttributes) : null))
+                    .ToList();
+                return new QgisArtifactSource(file.RelativePath, isShapefile, isLegacy, file.ContributingViewIds, layers);
+            })
+            .ToList();
+
+        List<QgisFloorSource> floors = session.Prepared.Views
+            .Select(view => new QgisFloorSource(
+                view.View.Id.Value,
+                view.View.Name,
+                view.LevelId,
+                view.LevelOrdinal,
+                (view.UnitLayer?.Features ?? Array.Empty<IExportFeature>())
+                    .Select(feature => new QgisUnitColor(
+                        ReadText(feature.Attributes, "id"),
+                        ReadText(feature.Attributes, "category"),
+                        ReadText(feature.Attributes, "preview_fill_color")))
+                    .ToList()))
+            .ToList();
+
+        Bounds2D extent = FeatureBoundsCalculator.FromFeatures(session.Prepared.Views.SelectMany(view =>
+            (view.LevelLayer?.Features ?? Array.Empty<IExportFeature>())
+                .Concat(view.UnitLayer?.Features ?? Array.Empty<IExportFeature>())));
+        string title = string.IsNullOrWhiteSpace(session.OutputNamePrefix) ? session.SourceModelName : session.OutputNamePrefix.Trim();
+        // QGIS restores a CRS from its WKT, not from an EPSG code alone.
+        string? crsWkt = CoordinateSystemCatalog.TryGetDefinitionWkt(session.OutputEpsg, out string wkt) ? wkt : null;
+        QgisProject project = QgisProjectPlanner.Plan(title, session.OutputEpsg, crsWkt, extent, floors, artifacts);
+
+        string projectFileName = $"{ToSafeFileName(title)}.qgs";
+        string projectPath = Path.Combine(targetDirectory, projectFileName);
+        File.WriteAllText(projectPath, QgisProjectWriter.WriteProject(project));
+        manifest.Files.Add(new ExportPackageManifestFile
         {
-            string styleFileName = $"{layerName}.qml";
-            string stylePath = Path.Combine(packageDirectory, styleFileName);
-            File.WriteAllText(stylePath, BuildQgisStyleTemplate(layerName));
+            Kind = "qgis-project",
+            RelativePath = projectFileName,
+            OutputFilePath = projectPath,
+        });
+
+        // One style per layer name, for loading onto the files by hand. Unit styles carry every
+        // floor's colours.
+        foreach (IGrouping<string, QgisLayer> layerGroup in project.Floors
+            .SelectMany(floor => floor.Layers)
+            .GroupBy(layer => layer.FileLayerName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            QgisLayer first = layerGroup.First();
+            QgisLayer style = first.Kind == QgisLayerKind.Unit
+                ? new QgisLayer(
+                    first.Id,
+                    layerGroup.Key,
+                    layerGroup.Key,
+                    first.DataSource,
+                    first.Kind,
+                    QgisProjectPlanner.BuildColorRules(
+                        artifacts.SelectMany(artifact => artifact.Layers)
+                            .FirstOrDefault(layer => layer.Kind == QgisLayerKind.Unit)?.ColorField,
+                        floors.SelectMany(floor => floor.UnitColors)))
+                : first;
+            string styleFileName = $"{ToSafeFileName(layerGroup.Key)}.qml";
+            string stylePath = Path.Combine(targetDirectory, styleFileName);
+            File.WriteAllText(stylePath, QgisProjectWriter.WriteLayerStyle(style));
             manifest.Files.Add(new ExportPackageManifestFile
             {
                 Kind = "qgis-style",
@@ -316,19 +391,16 @@ public sealed class ExportPackageService
             });
         }
 
-        string metadataPath = Path.Combine(packageDirectory, "layer-groups.json");
+        string metadataPath = Path.Combine(targetDirectory, "layer-groups.json");
         File.WriteAllText(
             metadataPath,
             JsonConvert.SerializeObject(
-                manifest.Files
-                    .Where(file => file.IsArtifact)
-                    .Select(file => new
-                    {
-                        file.ArtifactKey,
-                        file.ContributingViewNames,
-                        file.ContributingLevelNames,
-                        file.ContainedLayers,
-                    }),
+                project.Floors.Select(floor => new
+                {
+                    Floor = floor.Name,
+                    floor.Ordinal,
+                    Layers = floor.Layers.Select(layer => new { layer.Name, layer.DataSource }),
+                }),
                 Formatting.Indented));
         manifest.Files.Add(new ExportPackageManifestFile
         {
@@ -336,6 +408,57 @@ public sealed class ExportPackageService
             RelativePath = "layer-groups.json",
             OutputFilePath = metadataPath,
         });
+
+        return projectPath;
+    }
+
+    private static QgisLayerKind? ToQgisLayerKind(string layerName)
+    {
+        return (layerName ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "unit" or "space" => QgisLayerKind.Unit,
+            "level" or "floor" => QgisLayerKind.Level,
+            "detail" or "drawing" => QgisLayerKind.Detail,
+            "opening" => QgisLayerKind.Opening,
+            "fixture" => QgisLayerKind.Fixture,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The column the unit fill colour is in: <c>preview_fill_color</c> in a GeoPackage, its
+    /// shortened DBF name in a shapefile, and none in a legacy Space shapefile, whose units the
+    /// project then matches by id.
+    /// </summary>
+    private static string? ResolveUnitColorField(bool isShapefile, bool isLegacy, IReadOnlyList<AttributeDefinition>? unitAttributes)
+    {
+        const string colorAttribute = "preview_fill_color";
+        if (isLegacy)
+        {
+            return null;
+        }
+
+        if (!isShapefile)
+        {
+            return colorAttribute;
+        }
+
+        return unitAttributes != null &&
+               ShapefileWriter.BuildColumnNameMap(unitAttributes).TryGetValue(colorAttribute, out string? column)
+            ? column
+            : null;
+    }
+
+    private static string ReadText(IReadOnlyDictionary<string, object?> attributes, string name)
+    {
+        return attributes.TryGetValue(name, out object? value) ? value?.ToString() ?? string.Empty : string.Empty;
+    }
+
+    private static string ToSafeFileName(string value)
+    {
+        char[] invalid = Path.GetInvalidFileNameChars();
+        string safe = new((value ?? string.Empty).Trim().Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray());
+        return safe.Length > 0 ? safe : "Model";
     }
 
     private static void WriteReadmeFile(PreparedExportSession session, ExportPackageManifest manifest, string packageDirectory)
@@ -382,15 +505,6 @@ public sealed class ExportPackageService
             yield return $"Validation errors: {manifest.ValidationResult.Issues.Count(issue => issue.Severity == PackageValidationSeverity.Error)}";
             yield return $"Validation warnings: {manifest.ValidationResult.Issues.Count(issue => issue.Severity == PackageValidationSeverity.Warning)}";
         }
-    }
-
-    private static string BuildQgisStyleTemplate(string layerName)
-    {
-        return
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-            "<qgis styleCategories=\"AllStyleCategories\" version=\"3.34\">\n" +
-            $"  <renderer-v2 type=\"singleSymbol\" symbollevels=\"0\" referencescale=\"-1\" forceraster=\"0\" enableorderby=\"0\" attr=\"{layerName}\"/>\n" +
-            "</qgis>\n";
     }
 
     private static Bitmap RenderPreviewBitmap(PreparedViewExportData view)
@@ -564,12 +678,14 @@ public sealed class ExportPackageResult
         ExportPackageManifest manifest,
         string? packageDirectory,
         string? manifestPath,
-        PackageValidationResult? validationResult)
+        PackageValidationResult? validationResult,
+        string? qgisProjectPath = null)
     {
         Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
         PackageDirectory = packageDirectory;
         ManifestPath = manifestPath;
         ValidationResult = validationResult;
+        QgisProjectPath = qgisProjectPath;
     }
 
     public ExportPackageManifest Manifest { get; }
@@ -579,4 +695,7 @@ public sealed class ExportPackageResult
     public string? ManifestPath { get; }
 
     public PackageValidationResult? ValidationResult { get; }
+
+    /// <summary>The QGIS project written for this export, or null when none was asked for.</summary>
+    public string? QgisProjectPath { get; }
 }

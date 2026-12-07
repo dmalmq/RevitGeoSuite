@@ -260,7 +260,11 @@ public sealed class ShapefileWriter
         }
     }
 
-    private static Dictionary<string, string> BuildColumnNameMap(IReadOnlyList<AttributeDefinition> attributes)
+    /// <summary>
+    /// The DBF column each attribute is written to: names over ten characters are shortened,
+    /// and a clash gets a number. Readers of the written file, such as the QGIS project, use it.
+    /// </summary>
+    public static Dictionary<string, string> BuildColumnNameMap(IReadOnlyList<AttributeDefinition> attributes)
     {
         Dictionary<string, string> map = new(StringComparer.Ordinal);
         HashSet<string> usedNames = new(StringComparer.OrdinalIgnoreCase);
