@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Cross-platform modern .NET target matching the repository's BuildToolTargetFramework
+         (net8.0 for Revit 2024 CI / default; net10.0 for Revit 2027 CI) with Major roll-forward
+         so Linux/macOS/Windows .NET 8+ SDKs run dotnet test cleanly with zero overrides. -->
+    <TargetFramework>$(BuildToolTargetFramework)</TargetFramework>
+    <RuntimeIdentifier></RuntimeIdentifier>
+    <RollForward>Major</RollForward>
+    <RootNamespace>RevitGeoSuite.Verticals.Tests</RootNamespace>
+    <AssemblyName>RevitGeoSuite.Verticals.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RevitGeoSuite.Verticals\RevitGeoSuite.Verticals.csproj" />
+  </ItemGroup>
+</Project>

@@ -18,6 +18,7 @@
       "src\\RevitGeoSuite.Shell\\RevitGeoSuite.Shell.csproj",
       "src\\RevitGeoSuite.Tiles3DExport\\RevitGeoSuite.Tiles3DExport.csproj",
       "src\\RevitGeoSuite.Validation\\RevitGeoSuite.Validation.csproj",
+      "src\\RevitGeoSuite.Verticals\\RevitGeoSuite.Verticals.csproj",
       "tests\\RevitGeoSuite.CesiumHandoff.Tests\\RevitGeoSuite.CesiumHandoff.Tests.csproj",
       "tests\\RevitGeoSuite.CityGmlExport.Tests\\RevitGeoSuite.CityGmlExport.Tests.csproj",
       "tests\\RevitGeoSuite.Core.Plateau.Tests\\RevitGeoSuite.Core.Plateau.Tests.csproj",
@@ -28,7 +29,8 @@
       "tests\\RevitGeoSuite.PlateauImport.Tests\\RevitGeoSuite.PlateauImport.Tests.csproj",
       "tests\\RevitGeoSuite.SharedUI.Tests\\RevitGeoSuite.SharedUI.Tests.csproj",
       "tests\\RevitGeoSuite.Tiles3DExport.Tests\\RevitGeoSuite.Tiles3DExport.Tests.csproj",
-      "tests\\RevitGeoSuite.Validation.Tests\\RevitGeoSuite.Validation.Tests.csproj"
+      "tests\\RevitGeoSuite.Validation.Tests\\RevitGeoSuite.Validation.Tests.csproj",
+      "tests\\RevitGeoSuite.Verticals.Tests\\RevitGeoSuite.Verticals.Tests.csproj"
     ]
   }
 }
