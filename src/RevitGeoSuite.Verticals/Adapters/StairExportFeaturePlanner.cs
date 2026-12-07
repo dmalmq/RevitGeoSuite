@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Geometry;
 using RevitGeoSuite.Verticals.Projection;
 using RevitGeoSuite.Verticals.Topology;
@@ -137,6 +138,30 @@ public static class StairExportFeaturePlanner
     /// </summary>
     public static IReadOnlyList<PlannedStairMouthOpening> PlanMouthOpenings(
         StairFloorProjection projection,
+        IReadOnlyList<VerticalSegment2D>? existingOpenings = null,
+        double minimumLengthMeters = DefaultMinimumSegmentLengthMeters,
+        double duplicateDistanceMeters = DefaultMouthDuplicateDistanceMeters,
+        double duplicateAngleDegrees = DefaultMouthDuplicateAngleDegrees)
+    {
+        if (projection is null)
+        {
+            throw new ArgumentNullException(nameof(projection));
+        }
+
+        return FilterAndDeduplicateMouths(
+            projection.Mouths,
+            existingOpenings,
+            minimumLengthMeters,
+            duplicateDistanceMeters,
+            duplicateAngleDegrees);
+    }
+
+    /// <summary>
+    /// Extracts deduplicated Entry/Exit comb-plateau mouth opening segments from an
+    /// <see cref="EscalatorFloorProjection"/> without duplicating existing doors or stair mouths.
+    /// </summary>
+    public static IReadOnlyList<PlannedStairMouthOpening> PlanEscalatorMouthOpenings(
+        EscalatorFloorProjection projection,
         IReadOnlyList<VerticalSegment2D>? existingOpenings = null,
         double minimumLengthMeters = DefaultMinimumSegmentLengthMeters,
         double duplicateDistanceMeters = DefaultMouthDuplicateDistanceMeters,

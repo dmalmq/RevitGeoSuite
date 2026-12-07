@@ -1047,7 +1047,9 @@ public sealed class FloorGeoPackageExporter
             AddUniqueElements(uniqueElements, context.Floors);
             AddUniqueElements(uniqueElements, context.Rooms);
             AddUniqueElements(uniqueElements, context.Stairs);
+            AddUniqueElements(uniqueElements, context.NonParametricStairs);
             AddUniqueElements(uniqueElements, context.FamilyUnits);
+            AddNestedFamilySubComponents(uniqueElements, manager.Document, context.FamilyUnits);
             AddUniqueElements(uniqueElements, context.Openings);
             AddUniqueElements(uniqueElements, context.Columns);
         }
@@ -1056,6 +1058,54 @@ public sealed class FloorGeoPackageExporter
         manager.ReissueCopiedIds(uniqueElements.Values, warnings);
         failures.Commit(transaction, manager.AlignedPerGroup);
         AddWarnings(warnings, failures);
+    }
+
+    private static void AddNestedFamilySubComponents(
+        IDictionary<long, Element> uniqueElements,
+        Document document,
+        IEnumerable<FamilyInstance> familyUnits)
+    {
+        if (document == null || familyUnits == null)
+        {
+            return;
+        }
+
+        foreach (FamilyInstance instance in familyUnits)
+        {
+            if (instance == null)
+            {
+                continue;
+            }
+
+            ICollection<ElementId>? subIds;
+            try
+            {
+                subIds = instance.GetSubComponentIds();
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (subIds == null || subIds.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (ElementId subId in subIds)
+            {
+                if (subId == null || subId == ElementId.InvalidElementId)
+                {
+                    continue;
+                }
+
+                if (document.GetElement(subId) is FamilyInstance subInstance &&
+                    !uniqueElements.ContainsKey(subInstance.Id.Value))
+                {
+                    uniqueElements[subInstance.Id.Value] = subInstance;
+                }
+            }
+        }
     }
 
     private static void AddWarnings(ICollection<string> warnings, TransactionFailures failures)

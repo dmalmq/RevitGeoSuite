@@ -81,7 +81,8 @@ public sealed class DetailExtractor
         string? viewName = null,
         IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults = null,
         bool skipLevelFilter = false,
-        IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults = null)
+        IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults = null,
+        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults = null)
     {
         if (level is null)
         {
@@ -158,6 +159,16 @@ public sealed class DetailExtractor
         {
             features.AddRange(ExtractNonParametricStairDetailLines(
                 nonParametricStairResults,
+                levelId,
+                geometryRepair,
+                warnings,
+                viewName));
+        }
+
+        if (escalatorVisibilityResults != null && escalatorVisibilityResults.Count > 0)
+        {
+            features.AddRange(ExtractEscalatorBreakLines(
+                escalatorVisibilityResults,
                 levelId,
                 geometryRepair,
                 warnings,
@@ -484,6 +495,72 @@ public sealed class DetailExtractor
                 entry.Visibility.BuildDebugAttributes(),
                 geometryRepair,
                 warnings);
+        }
+
+        return features;
+    }
+
+    private IReadOnlyList<ExportLineString> ExtractEscalatorBreakLines(
+        IReadOnlyList<EscalatorVisibilityResult> escalatorResults,
+        string levelId,
+        GeometryRepairResult geometryRepair,
+        ICollection<string> warnings,
+        string? viewName)
+    {
+        List<ExportLineString> features = new();
+        for (int i = 0; i < escalatorResults.Count; i++)
+        {
+            EscalatorVisibilityResult entry = escalatorResults[i];
+            if (entry.FloorProjection.Profile != StairProjectionProfile.CutPlane ||
+                !entry.FloorProjection.BreakLine.HasValue)
+            {
+                continue;
+            }
+
+            Geometry? visibleFootprintMask = entry.Visibility.VisiblePolygons.Count > 0
+                ? CreatePolygonMask(entry.Visibility.VisiblePolygons)
+                : null;
+            Geometry? breakLineMask = visibleFootprintMask != null && !visibleFootprintMask.IsEmpty
+                ? visibleFootprintMask.Buffer(0.02d)
+                : null;
+            if (breakLineMask == null || breakLineMask.IsEmpty)
+            {
+                continue;
+            }
+
+            LineString2D breakLine = RevitStairsAdapter.ToLineString2D(entry.FloorProjection.BreakLine.Value);
+            if (!TryClipRunStepLines(new[] { breakLine }, breakLineMask, geometryRepair, out List<LineString2D> clippedBreaks))
+            {
+                continue;
+            }
+
+            string? parentKey = RevitKey.Create(_modelKey, entry.SourceElement.UniqueId);
+            IReadOnlyDictionary<string, object?> debugAttributes = entry.Visibility.BuildDebugAttributes();
+            for (int b = 0; b < clippedBreaks.Count; b++)
+            {
+                string featureId = DeterministicIdGenerator.CreateGuid(
+                    "detail.escalator.break",
+                    _sourceDocumentKey,
+                    _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    entry.SourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
+                    (b + 1).ToString(CultureInfo.InvariantCulture),
+                    levelId);
+                string? breakRevitKey = RevitKey.Create(_modelKey, entry.SourceElement.UniqueId, b);
+
+                features.Add(
+                    CreateFeature(
+                        entry.SourceElement,
+                        clippedBreaks[b],
+                        featureId,
+                        levelId,
+                        "escalator-break-line",
+                        breakRevitKey,
+                        DetailCategory.Line,
+                        parentKey,
+                        viewName,
+                        warnings,
+                        debugAttributes));
+            }
         }
 
         return features;

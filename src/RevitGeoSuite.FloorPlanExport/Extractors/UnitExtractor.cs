@@ -20,6 +20,8 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.Verticals.Escalators;
+using RevitGeoSuite.Verticals.Geometry;
 using RevitGeoSuite.Verticals.Mesh;
 using RevitGeoSuite.Verticals.Projection;
 
@@ -115,7 +117,25 @@ public sealed class UnitExtractor
     /// <summary>Stair projection profile (<see cref="StairProjectionProfile.ReferenceGdb"/> default or <see cref="StairProjectionProfile.CutPlane"/> opt-in).</summary>
     internal StairProjectionProfile StairProjectionProfile
     {
+        get => _stairVisibilityResolver.ProjectionProfile;
         set => _stairVisibilityResolver.ProjectionProfile = value;
+    }
+
+    internal bool SubtractEscalatorOpenSoffit { get; set; }
+
+    internal EscalatorProfileCatalog EscalatorProfiles { get; set; } = EscalatorProfileCatalog.Empty;
+
+    internal Func<XYZ, Point2D> GetProjectPointDelegate() => ProjectPoint;
+
+    internal Func<XYZ, XYZ> GetTransformToHostDelegate() => point => _sourceDescriptor.TransformToHost.OfPoint(point);
+
+    internal EscalatorAnalysisOptions BuildEscalatorAnalysisOptions()
+    {
+        return new EscalatorAnalysisOptions
+        {
+            ProjectionProfile = StairProjectionProfile,
+            SubtractOpenSoffitInCutPlane = SubtractEscalatorOpenSoffit,
+        };
     }
 
     /// <summary>
@@ -820,7 +840,8 @@ public sealed class UnitExtractor
 
         if (element is FamilyInstance familyInstance)
         {
-            if (IsMovingCirculationFamilyInstance(familyInstance, zoneCatalog, familyCategoryOverrides))
+            if (IsMovingCirculationFamilyInstance(familyInstance, zoneCatalog, familyCategoryOverrides) ||
+                HasMovingCirculationAncestor(familyInstance, zoneCatalog, familyCategoryOverrides))
             {
                 return false;
             }
@@ -935,6 +956,51 @@ public sealed class UnitExtractor
 
         if (VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
         {
+            if (view?.GenLevel != null)
+            {
+                IReadOnlyList<KnownLevelElevation> knownLevels = RevitMeshStairCollector.CollectKnownLevels(view.Document);
+                ResolvedRevitEscalatorTarget singleTarget = new(
+                    familyInstance,
+                    familyName,
+                    zoneInfo.Category,
+                    VerticalCirculation.NormalizeDirection(ReadStringParameter(familyInstance, VerticalCirculation.GisDirectionParameterName)),
+                    disaggregatedFromParentId: null,
+                    bankIndex: 0,
+                    bankCount: 1);
+                if (RevitEscalatorAdapter.TrySolveEnvelope(
+                        singleTarget,
+                        ProjectPoint,
+                        GetTransformToHostDelegate(),
+                        knownLevels,
+                        EscalatorProfiles,
+                        BuildEscalatorAnalysisOptions(),
+                        warnings,
+                        sourceCacheKey: 0L,
+                        cache: null,
+                        out EscalatorEnvelopeResult envelope))
+                {
+                    string hostLevelKey = RevitMeshStairCollector.FormatLevelId(view.GenLevel.Id.Value);
+                    EscalatorFloorProjection? floorProjection = envelope.FindProjectionForLevel(
+                        hostLevelKey,
+                        view.GenLevel.ProjectElevation * FeetToMeters);
+                    if (floorProjection == null)
+                    {
+                        // Express-atrium intermediate skipped floor: emit 0 units.
+                        return false;
+                    }
+
+                    return TryCreateEscalatorUnitFromProjection(
+                        singleTarget,
+                        floorProjection,
+                        levelId,
+                        view.Document,
+                        view.Name,
+                        warnings,
+                        out feature,
+                        out _);
+                }
+            }
+
             if (TryResolveEscalatorVisibility(
                     familyInstance,
                     view,
@@ -1148,6 +1214,216 @@ public sealed class UnitExtractor
         return string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
     }
 
+    internal bool TryCreateEscalatorUnitFromProjection(
+        ResolvedRevitEscalatorTarget target,
+        EscalatorFloorProjection projection,
+        string levelId,
+        Document hostDocument,
+        string? viewName,
+        ICollection<string> warnings,
+        out ExportPolygon? feature,
+        out VerticalCirculationVisibilityResult? visibility)
+    {
+        feature = null;
+        visibility = null;
+        if (target == null || projection == null)
+        {
+            return false;
+        }
+
+        Polygon2D? footprint = RevitEscalatorAdapter.ToPolygon2D(projection.Footprint);
+        if (footprint == null)
+        {
+            return false;
+        }
+
+        IReadOnlyList<Polygon2D> effectivePolygons = ClipPolygonsToSectionBox(
+            new[] { footprint },
+            $"Escalator {target.Instance.Id.Value}",
+            warnings);
+        if (effectivePolygons.Count == 0)
+        {
+            return false;
+        }
+
+        if (!TryCreateVerticalCirculationGeometry(effectivePolygons, out Geometry geometry, out double area))
+        {
+            return false;
+        }
+
+        ZoneInfo zoneInfo = ResolveMovingCirculationZoneInfo(target);
+        string? toLevel = ResolveToLevelFromKnownHostLevelId(projection.ToLevelId, hostDocument, warnings);
+        string? direction = projection.Direction ?? target.EffectiveDirection ??
+            VerticalCirculation.NormalizeDirection(ReadStringParameter(target.Instance, VerticalCirculation.GisDirectionParameterName));
+
+        feature = CreateFeatureWithParentFallback(
+            sourceElement: target.Instance,
+            parentElement: target.ParentInstance,
+            polygons: effectivePolygons,
+            levelId: levelId,
+            zoneInfo: zoneInfo,
+            sourceLabel: target.FamilyName,
+            viewName: viewName,
+            warnings: warnings);
+        feature = WithDirection(feature, direction, projection.IsSingleFloorMovingWalkway ? null : toLevel);
+
+        visibility = new VerticalCirculationVisibilityResult(
+            effectivePolygons,
+            VerticalCirculationVisibilitySourceKind.EscalatorEnvelope,
+            area,
+            evidenceCount: 0,
+            coveredEvidenceCount: 0,
+            evidenceCoverageRatio: 0d,
+            candidateCount: 1,
+            maskApplied: false,
+            warning: null,
+            geometry,
+            VerticalCirculationVisibilityEvidence.Empty,
+            overCoverageArea: 0d,
+            exportFeature: feature,
+            stairProjection: null,
+            escalatorProjection: projection);
+        return true;
+    }
+
+    internal Geometry? TryBuildClippedSoffitGeometry(
+        VerticalPolygon2D? lowHeadroomSoffit,
+        long elementId,
+        ICollection<string> warnings)
+    {
+        Polygon2D? poly = RevitEscalatorAdapter.ToPolygon2D(lowHeadroomSoffit);
+        if (poly == null)
+        {
+            return null;
+        }
+
+        List<Polygon2D> clipped = ClipPolygonsToSectionBox(
+            new[] { poly },
+            $"Escalator {elementId} open-soffit",
+            warnings);
+        if (clipped.Count == 0)
+        {
+            return null;
+        }
+
+        return TryCreateVerticalCirculationGeometry(clipped, out Geometry geom, out _)
+            ? geom
+            : null;
+    }
+
+    internal ZoneInfo ResolveMovingCirculationZoneInfo(ResolvedRevitEscalatorTarget target)
+    {
+        if (TryResolveFamilyUnitZoneInfo(target.Instance, out _, out ZoneInfo direct) &&
+            VerticalCirculation.IsMovingCirculation(direct.Category))
+        {
+            // Preserve parent restriction when subcomponent has none.
+            if (string.IsNullOrWhiteSpace(direct.Restriction) &&
+                target.ParentInstance != null &&
+                TryResolveFamilyUnitZoneInfo(target.ParentInstance, out _, out ZoneInfo parentForRestriction) &&
+                !string.IsNullOrWhiteSpace(parentForRestriction.Restriction))
+            {
+                return new ZoneInfo(direct.Category, direct.FillColor, parentForRestriction.Restriction);
+            }
+
+            return direct;
+        }
+
+        if (target.ParentInstance != null &&
+            TryResolveFamilyUnitZoneInfo(target.ParentInstance, out _, out ZoneInfo parentZone) &&
+            VerticalCirculation.IsMovingCirculation(parentZone.Category))
+        {
+            return string.Equals(parentZone.Category, target.Category, StringComparison.OrdinalIgnoreCase)
+                ? parentZone
+                : new ZoneInfo(target.Category, parentZone.FillColor, parentZone.Restriction);
+        }
+
+        ZoneInfo catalogFallback = _zoneCatalog.GetZoneInfoOrDefault(target.Category);
+        return VerticalCirculation.IsMovingCirculation(catalogFallback.Category)
+            ? catalogFallback
+            : new ZoneInfo(target.Category, catalogFallback.FillColor, catalogFallback.Restriction);
+    }
+
+    private ExportPolygon CreateFeatureWithParentFallback(
+        Element sourceElement,
+        Element? parentElement,
+        IReadOnlyList<Polygon2D> polygons,
+        string levelId,
+        ZoneInfo zoneInfo,
+        string? sourceLabel,
+        string? viewName,
+        ICollection<string> warnings)
+    {
+        ExportElementMetadata metadata = _metadataProvider.GetElementMetadata(sourceElement, warnings);
+        string? name = _metadataProvider.GetOptionalStringParameter(sourceElement, SharedParameterManager.ImdfNameParameterName);
+        if (string.IsNullOrWhiteSpace(name) && parentElement != null)
+        {
+            name = _metadataProvider.GetOptionalStringParameter(parentElement, SharedParameterManager.ImdfNameParameterName);
+        }
+
+        string? altName = _metadataProvider.GetOptionalStringParameter(sourceElement, SharedParameterManager.ImdfAltNameParameterName);
+        if (string.IsNullOrWhiteSpace(altName) && parentElement != null)
+        {
+            altName = _metadataProvider.GetOptionalStringParameter(parentElement, SharedParameterManager.ImdfAltNameParameterName);
+        }
+
+        return CreateFeature(
+            metadata.ExportId,
+            polygons,
+            levelId,
+            zoneInfo,
+            name,
+            altName,
+            sourceElement,
+            sourceElement.Id.Value,
+            metadata,
+            null,
+            sourceLabel,
+            viewName,
+            warnings);
+    }
+
+    private static bool HasMovingCirculationAncestor(
+        FamilyInstance instance,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string>? familyCategoryOverrides)
+    {
+        Element? current = instance.SuperComponent;
+        HashSet<long> visited = new() { instance.Id.Value };
+        int depth = 0;
+        while (current is FamilyInstance parent && depth < 8 && visited.Add(parent.Id.Value))
+        {
+            if (IsMovingCirculationFamilyInstance(parent, zoneCatalog, familyCategoryOverrides))
+            {
+                return true;
+            }
+
+            current = parent.SuperComponent;
+            depth++;
+        }
+
+        return false;
+    }
+
+    private string? ResolveToLevelFromKnownHostLevelId(
+        string? knownLevelId,
+        Document? hostDocument,
+        ICollection<string> warnings)
+    {
+        if (hostDocument == null ||
+            !RevitEscalatorAdapter.TryParseKnownHostLevelId(knownLevelId, out long hostLevelElementId))
+        {
+            return null;
+        }
+
+        if (hostDocument.GetElement(new ElementId(hostLevelElementId)) is not Level hostLevel)
+        {
+            return null;
+        }
+
+        string? exportId = _metadataProvider.GetReferencedLevelId(hostLevel, warnings)?.Trim();
+        return string.IsNullOrWhiteSpace(exportId) ? null : exportId;
+    }
+
     internal bool TryCreateEscalatorUnit(
         FamilyInstance escalator,
         IReadOnlyList<Polygon2D> polygons,
@@ -1156,7 +1432,10 @@ public sealed class UnitExtractor
         ICollection<string> warnings,
         out ExportPolygon? feature,
         ViewPlan? view = null,
-        double? linkZOffset = null)
+        double? linkZOffset = null,
+        ZoneInfo? zoneInfoOverride = null,
+        string? directionOverride = null,
+        FamilyInstance? parentInstance = null)
     {
         feature = null;
         if (escalator is null || polygons == null || polygons.Count == 0)
@@ -1164,8 +1443,15 @@ public sealed class UnitExtractor
             return false;
         }
 
-        if (!TryResolveFamilyUnitZoneInfo(escalator, out string familyName, out ZoneInfo zoneInfo) ||
-            !VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
+        string familyName;
+        ZoneInfo zoneInfo;
+        if (zoneInfoOverride != null && VerticalCirculation.IsMovingCirculation(zoneInfoOverride.Category))
+        {
+            familyName = GetFamilyName(escalator);
+            zoneInfo = zoneInfoOverride;
+        }
+        else if (!TryResolveFamilyUnitZoneInfo(escalator, out familyName, out zoneInfo) ||
+                 !VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
         {
             return false;
         }
@@ -1215,17 +1501,20 @@ public sealed class UnitExtractor
             return false;
         }
 
-        feature = CreateFeature(
+        feature = CreateFeatureWithParentFallback(
             sourceElement: escalator,
+            parentElement: parentInstance,
             polygons: effectivePolygons,
             levelId: levelId,
             zoneInfo: zoneInfo,
             sourceLabel: familyName,
             viewName: viewName,
             warnings: warnings);
+        string? effectiveDirection = VerticalCirculation.NormalizeDirection(directionOverride) ??
+            VerticalCirculation.NormalizeDirection(ReadStringParameter(escalator, VerticalCirculation.GisDirectionParameterName));
         feature = WithDirection(
             feature,
-            VerticalCirculation.NormalizeDirection(ReadStringParameter(escalator, VerticalCirculation.GisDirectionParameterName)),
+            effectiveDirection,
             isEscalator ? ResolveEscalatorToLevel(escalator, levelId, warnings) : null);
         return true;
     }
@@ -1544,11 +1833,13 @@ public sealed class UnitExtractor
 
     private static double? TryReadPlacementOffsetFeet(FamilyInstance escalator)
     {
+        // Prefer relative level-offset parameters first; INSTANCE_ELEVATION_PARAM can carry absolute
+        // elevation above datum on some hosted families and double-count Level.ProjectElevation.
         BuiltInParameter[] offsetParams =
         {
-            BuiltInParameter.INSTANCE_ELEVATION_PARAM,
-            BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
             BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM,
+            BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
+            BuiltInParameter.INSTANCE_ELEVATION_PARAM,
         };
 
         for (int i = 0; i < offsetParams.Length; i++)
@@ -2104,20 +2395,33 @@ public sealed class UnitExtractor
     {
         var result = new List<(Point2D Projected, double Z)>();
 
+        // Never read hidden construction, truss, or clearance boxes (IncludeNonVisibleObjects = false).
         Options options = new()
         {
             ComputeReferences = false,
-            IncludeNonVisibleObjects = true,
-            DetailLevel = ViewDetailLevel.Fine,
+            IncludeNonVisibleObjects = false,
+            DetailLevel = ViewDetailLevel.Medium,
         };
 
         GeometryElement? geometry = escalator.get_Geometry(options);
-        if (geometry == null)
+        List<Solid> solids = geometry != null ? CollectSolids(geometry) : new List<Solid>();
+        if (solids.Count == 0)
+        {
+            Options fineOptions = new()
+            {
+                ComputeReferences = false,
+                IncludeNonVisibleObjects = false,
+                DetailLevel = ViewDetailLevel.Fine,
+            };
+            geometry = escalator.get_Geometry(fineOptions);
+            solids = geometry != null ? CollectSolids(geometry) : new List<Solid>();
+        }
+
+        if (solids.Count == 0)
         {
             return result;
         }
 
-        List<Solid> solids = CollectSolids(geometry);
         HashSet<string> seen = new();
 
         foreach (Solid solid in solids)
@@ -2134,8 +2438,9 @@ public sealed class UnitExtractor
                     continue;
                 }
 
+                // Retain upward walkable tread/comb faces (normal.Z > +0.50), filtering out downward/vertical truss faces.
                 XYZ normal = planarFace.FaceNormal;
-                if (normal.Z >= -0.9d)
+                if (normal.Z <= EscalatorAnalysisOptions.DefaultMinWalkableNormalZ)
                 {
                     continue;
                 }
@@ -2752,8 +3057,7 @@ public sealed class UnitExtractor
             return false;
         }
 
-        if (TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: false, out polygons) ||
-            TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: true, out polygons))
+        if (TryExtractProjectedModelSpaceSolidFootprint(element, includeNonVisibleObjects: false, out polygons))
         {
             return true;
         }
@@ -2763,11 +3067,6 @@ public sealed class UnitExtractor
         {
             CurrentGeometryView = null;
             List<List<XYZ>> loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: false);
-            if (loops.Count == 0)
-            {
-                loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: true);
-            }
-
             return loops.Count > 0 && BuildPolygonsFromLoops(loops, out polygons);
         }
         finally
