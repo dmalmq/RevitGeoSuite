@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\RevitGeoSuite.CesiumHandoff\RevitGeoSuite.CesiumHandoff.csproj" SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="..\RevitGeoSuite.Core\RevitGeoSuite.Core.csproj" SkipGetTargetFrameworkProperties="true" />
+    <ProjectReference Include="..\RevitGeoSuite.Verticals\RevitGeoSuite.Verticals.csproj" />
   </ItemGroup>
 
   <ItemGroup>

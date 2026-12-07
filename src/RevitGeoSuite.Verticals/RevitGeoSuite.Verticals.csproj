@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Pure, Revit-API-free library targeting netstandard2.0 so it links cleanly into net48 Revit 2024+,
+         net10.0-windows Revit 2027+, and cross-platform Linux/macOS test hosts. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RuntimeIdentifier></RuntimeIdentifier>
+    <RootNamespace>RevitGeoSuite.Verticals</RootNamespace>
+    <AssemblyName>RevitGeoSuite.Verticals</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+  </ItemGroup>
+
+  <Target Name="CopyReferenceAssembliesToCommonOutput" AfterTargets="Build">
+    <Copy
+      SourceFiles="@(ReferenceCopyLocalPaths)"
+      DestinationFolder="$(OutputPath)"
+      SkipUnchangedFiles="true"
+      Condition="'@(ReferenceCopyLocalPaths)' != ''" />
+  </Target>
+</Project>

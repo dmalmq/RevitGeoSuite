@@ -1,0 +1,252 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using RevitGeoSuite.Verticals.Attributes;
+using RevitGeoSuite.Verticals.Geometry;
+using RevitGeoSuite.Verticals.Projection;
+using RevitGeoSuite.Verticals.Specs;
+using RevitGeoSuite.Verticals.Topology;
+using Xunit;
+
+namespace RevitGeoSuite.Verticals.Tests;
+
+public sealed class StairEdgeCaseTests
+{
+    [Theory]
+    [InlineData(StairProjectionProfile.ReferenceGdb)]
+    [InlineData(StairProjectionProfile.CutPlane)]
+    public void Rotated37DegreeStraightStair_PreservesExactAreaOverlapAndAzimuth(StairProjectionProfile profile)
+    {
+        double angleRad = 37.0d * (Math.PI / 180d);
+        VerticalPoint2D dir = new VerticalPoint2D(Math.Cos(angleRad), Math.Sin(angleRad));
+        VerticalPoint2D start = new VerticalPoint2D(10d, 5d);
+        VerticalPoint2D end = start + (dir * 6.0d);
+
+        StairRunSpec run = StairTestFixtures.BuildOrientedRibbonRun("rot-run", new[] { start, end }, 2.0d, 0d, 3.6d, 18);
+        StairSpec spec = new StairSpec("rot-37", "L1", 0d, "L2", 3.6d, new[] { run });
+
+        StairTopology topo = StairTopologyBuilder.Build(spec);
+        Assert.Equal(StairKind.Straight, topo.StairKind);
+        double expectedAz = VerticalCirculationAttributes.ComputeAzimuthDegrees(dir.X, dir.Y);
+        Assert.Equal(expectedAz, topo.ClimbAzimuthDegrees, 2);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(spec, new StairProjectionOptions { Profile = profile });
+        StairFloorProjection lower = floors[0];
+        StairFloorProjection upper = floors[1];
+
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(lower);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(upper);
+        Assert.Equal(12.0d, StairTestFixtures.ComputeUnionArea(lower, upper), 3);
+
+        if (profile == StairProjectionProfile.ReferenceGdb)
+        {
+            Assert.Equal(3.60d, StairTestFixtures.ComputeOverlapArea(lower, upper), 3);
+        }
+        else
+        {
+            Assert.Equal(0.0d, StairTestFixtures.ComputeOverlapArea(lower, upper), 5);
+        }
+    }
+
+    [Theory]
+    [InlineData(StairProjectionProfile.ReferenceGdb)]
+    [InlineData(StairProjectionProfile.CutPlane)]
+    public void TightInnerRadiusSpiralStair_NeverCrossesOppositeArm(StairProjectionProfile profile)
+    {
+        StairSpec tightSpiral = StairTestFixtures.CreateSpiralStair(
+            "tight-spiral",
+            sweepDegrees: 300d,
+            innerRadius: 0.25d,
+            outerRadius: 1.65d,
+            segments: 48);
+
+        double originalArea = tightSpiral.Runs[0].Footprint.AreaSquareMeters;
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(
+            tightSpiral,
+            new StairProjectionOptions { Profile = profile });
+
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[1]);
+        Assert.Equal(originalArea, StairTestFixtures.ComputeUnionArea(floors[0], floors[1]), 2);
+
+        if (profile == StairProjectionProfile.CutPlane)
+        {
+            Assert.Equal(0.0d, StairTestFixtures.ComputeOverlapArea(floors[0], floors[1]), 4);
+        }
+    }
+
+    [Fact]
+    public void StackedStairwellWithoutMultistoryKey_StillResolvesZeroOverlapAndMiddleSide()
+    {
+        StairSpec lowerFlight = StairTestFixtures.CreateStraightStair("indep-12", "L1", 0d, "L2", 3.6d, multistoryKey: null);
+        StairSpec upperFlight = StairTestFixtures.CreateStraightStair("indep-23", "L2", 3.6d, "L3", 7.2d, multistoryKey: null);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.ProjectStack(new[] { lowerFlight, upperFlight });
+        StairFloorProjection l2 = floors[1];
+
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(l2);
+        Assert.Equal(12.0d, StairTestFixtures.TotalUnitArea(l2), 3);
+        Assert.All(l2.Units, u => Assert.Equal("middle", u.Attributes.SideCode));
+        Assert.Single(l2.Mouths, m => m.Role == MouthRole.Entry);
+        Assert.Single(l2.Mouths, m => m.Role == MouthRole.Exit);
+    }
+
+    [Fact]
+    public void DisjointSideBySideStairsOnSameIntermediateLevel_KeepDistinctLowerAndUpperSides()
+    {
+        StairSpec coreA = StairTestFixtures.CreateStraightStair("core-a", "L1", 0d, "L2", 3.6d);
+
+        // Core B is offset by +20 m in X, departing from L2 -> L3.
+        StairRunSpec runB = new StairRunSpec(
+            "core-b-run",
+            new[] { new VerticalPoint2D(20d, 1d), new VerticalPoint2D(26d, 1d) },
+            StairTestFixtures.Rect(20d, 0d, 26d, 2d),
+            2.0d, 3.6d, 7.2d, 18, 0.33d);
+        StairSpec coreB = new StairSpec("core-b", "L2", 3.6d, "L3", 7.2d, new[] { runB });
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.ProjectStack(new[] { coreA, coreB });
+        StairFloorProjection l2 = floors[1];
+
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(l2);
+        ProjectedStairUnit unitA = Assert.Single(l2.Units, u => u.GroupId == "core-a");
+        ProjectedStairUnit unitB = Assert.Single(l2.Units, u => u.GroupId == "core-b");
+
+        Assert.Equal("upper", unitA.Attributes.SideCode);
+        Assert.Equal("lower", unitB.Attributes.SideCode);
+    }
+
+    [Fact]
+    public void AsymmetricLStairWithOffMidLanding_SlicesStraddlingUpperRunWithExactOverlap()
+    {
+        // Run 1: z=0..1.2 (2 m long), Landing: z=1.2, Run 2: z=1.2..4.0 (5.6 m long). midZ = 2.0 falls inside Run 2.
+        StairRunSpec r1 = new StairRunSpec(
+            "r1",
+            new[] { new VerticalPoint2D(0d, 0.75d), new VerticalPoint2D(2d, 0.75d) },
+            StairTestFixtures.Rect(0d, 0d, 2d, 1.5d),
+            1.5d, 0d, 1.2d, 6, 0.33d);
+        StairLandingSpec landing = new StairLandingSpec("l1", StairTestFixtures.Rect(2d, 0d, 3.5d, 1.5d), 1.2d);
+        StairRunSpec r2 = new StairRunSpec(
+            "r2",
+            new[] { new VerticalPoint2D(2.75d, 1.5d), new VerticalPoint2D(2.75d, 7.1d) },
+            StairTestFixtures.Rect(2d, 1.5d, 3.5d, 7.1d),
+            1.5d, 1.2d, 4.0d, 14, 0.40d);
+
+        StairSpec spec = new StairSpec("asym-l", "L1", 0d, "L2", 4.0d, new[] { r1, r2 }, new[] { landing });
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(spec);
+
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[1]);
+
+        // Exact 1.80 m overlap * 1.50 m width = 2.70 m² inside Run 2!
+        Assert.Equal(2.70d, StairTestFixtures.ComputeOverlapArea(floors[0], floors[1]), 3);
+        Assert.Equal(3.0d + 2.25d + 8.4d, StairTestFixtures.ComputeUnionArea(floors[0], floors[1]), 3);
+
+        // Per-run azimuths: Run 1 climbs +X (90 deg), Run 2 climbs +Y (0 deg).
+        ProjectedStairUnit r1Unit = Assert.Single(floors[0].Units, u => u.SourceComponentId == "r1");
+        ProjectedStairUnit r2Unit = Assert.Single(floors[1].Units, u => u.SourceComponentId == "r2");
+        Assert.Equal(90.0d, r1Unit.Attributes.AzimuthDegrees, 2);
+        Assert.Equal(0.0d, r2Unit.Attributes.AzimuthDegrees, 2);
+    }
+
+    [Fact]
+    public void ShortMezzanineStairBelowCutHeight_FallsBackCleanlyToMidHeightCut()
+    {
+        StairSpec shortStair = StairTestFixtures.CreateStraightStair(
+            groupId: "mezzanine",
+            baseZ: 0d,
+            topZ: 0.90d,
+            length: 2.0d,
+            width: 1.5d,
+            risers: 5);
+
+        StairProjectionOptions options = new StairProjectionOptions
+        {
+            Profile = StairProjectionProfile.CutPlane,
+            CutHeightMeters = 1.20d, // Exceeds total rise (0.90 m)
+            SnapCutToRiser = true,
+        };
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(shortStair, options);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[1]);
+
+        Assert.NotEmpty(floors[0].Units);
+        Assert.NotEmpty(floors[1].Units);
+        Assert.Equal(0.0d, StairTestFixtures.ComputeOverlapArea(floors[0], floors[1]), 5);
+        Assert.Equal(3.0d, StairTestFixtures.ComputeUnionArea(floors[0], floors[1]), 3);
+    }
+
+    [Fact]
+    public void DirectRunToRunTransitionWithoutLanding_ProducesExactOverlapInReferenceGdb()
+    {
+        // Two runs meeting directly at z=2.0 m with no explicit landing.
+        StairRunSpec r1 = new StairRunSpec(
+            "r1",
+            new[] { new VerticalPoint2D(0d, 1d), new VerticalPoint2D(3d, 1d) },
+            StairTestFixtures.Rect(0d, 0d, 3d, 2d),
+            2.0d, 0d, 2d, 10, 0.30d);
+        StairRunSpec r2 = new StairRunSpec(
+            "r2",
+            new[] { new VerticalPoint2D(3d, 1d), new VerticalPoint2D(6d, 1d) },
+            StairTestFixtures.Rect(3d, 0d, 6d, 2d),
+            2.0d, 2d, 4d, 10, 0.30d);
+
+        StairSpec spec = new StairSpec("direct-2run", "L1", 0d, "L2", 4d, new[] { r1, r2 });
+        StairTopology topo = StairTopologyBuilder.Build(spec);
+        Assert.Equal(StairKind.Straight, topo.StairKind);
+        Assert.Contains(topo.Nodes, n => n.Kind == StairNodeKind.RunTransition);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(spec);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[1]);
+
+        // 0.90 m head into r2 + 0.90 m tail into r1 = 1.80 m * 2.0 m = 3.60 m² overlap!
+        Assert.Equal(3.60d, StairTestFixtures.ComputeOverlapArea(floors[0], floors[1]), 3);
+        Assert.Equal(12.0d, StairTestFixtures.ComputeUnionArea(floors[0], floors[1]), 3);
+    }
+
+    [Fact]
+    public void LandingWithInteriorColumnCutoutHole_PreservesHoleCleanly()
+    {
+        VerticalPolygon2D landingWithHole = new VerticalPolygon2D(
+            new[]
+            {
+                new VerticalPoint2D(4d, 0d),
+                new VerticalPoint2D(7d, 0d),
+                new VerticalPoint2D(7d, 3.5d),
+                new VerticalPoint2D(4d, 3.5d),
+                new VerticalPoint2D(4d, 0d),
+            },
+            new IReadOnlyList<VerticalPoint2D>[]
+            {
+                new[]
+                {
+                    new VerticalPoint2D(5.2d, 1.4d),
+                    new VerticalPoint2D(5.8d, 1.4d),
+                    new VerticalPoint2D(5.8d, 2.0d),
+                    new VerticalPoint2D(5.2d, 2.0d),
+                    new VerticalPoint2D(5.2d, 1.4d),
+                },
+            });
+
+        StairRunSpec r1 = new StairRunSpec(
+            "r1",
+            new[] { new VerticalPoint2D(0d, 0.75d), new VerticalPoint2D(4d, 0.75d) },
+            StairTestFixtures.Rect(0d, 0d, 4d, 1.5d),
+            1.5d, 0d, 2d, 10, 0.30d);
+        StairRunSpec r2 = new StairRunSpec(
+            "r2",
+            new[] { new VerticalPoint2D(4d, 2.75d), new VerticalPoint2D(0d, 2.75d) },
+            StairTestFixtures.Rect(0d, 2d, 4d, 3.5d),
+            1.5d, 2d, 4d, 10, 0.30d);
+
+        StairSpec spec = new StairSpec("u-hole", "L1", 0d, "L2", 4d, new[] { r1, r2 }, new[] { new StairLandingSpec("l-hole", landingWithHole, 2d) });
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(spec);
+
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        ProjectedStairUnit landingUnit = Assert.Single(floors[0].Units, u => u.Role == VerticalUnitRole.Landing);
+        Assert.Single(landingUnit.Footprint.InteriorRings);
+        // 3.0 * 3.5 - 0.6 * 0.6 = 10.5 - 0.36 = 10.14 m²
+        Assert.Equal(10.14d, landingUnit.Footprint.AreaSquareMeters, 3);
+    }
+}

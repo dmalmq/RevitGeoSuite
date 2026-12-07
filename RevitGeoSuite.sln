@@ -57,6 +57,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RevitGeoSuite.FloorPlanExpo
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RevitGeoSuite.FloorPlanExport.Core.Tests", "tests\RevitGeoSuite.FloorPlanExport.Core.Tests\RevitGeoSuite.FloorPlanExport.Core.Tests.csproj", "{7073748D-AF2B-4B47-BDAE-BD54F225346A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RevitGeoSuite.Verticals", "src\RevitGeoSuite.Verticals\RevitGeoSuite.Verticals.csproj", "{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RevitGeoSuite.Verticals.Tests", "tests\RevitGeoSuite.Verticals.Tests\RevitGeoSuite.Verticals.Tests.csproj", "{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RevitGeoSuite.CesiumHandoff", "src\RevitGeoSuite.CesiumHandoff\RevitGeoSuite.CesiumHandoff.csproj", "{C5B1B61B-4870-4BF9-BE60-76D438F94C98}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RevitGeoSuite.CesiumHandoff.Tests", "tests\RevitGeoSuite.CesiumHandoff.Tests\RevitGeoSuite.CesiumHandoff.Tests.csproj", "{13C8DFFE-3157-4119-A112-CEB0FFF44798}"
@@ -453,6 +457,30 @@ Global
 		{FE1454FB-3B27-4620-A50E-04EAB34752BF}.Release|x64.Build.0 = Release|Any CPU
 		{FE1454FB-3B27-4620-A50E-04EAB34752BF}.Release|x86.ActiveCfg = Release|Any CPU
 		{FE1454FB-3B27-4620-A50E-04EAB34752BF}.Release|x86.Build.0 = Release|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Debug|x64.Build.0 = Debug|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Debug|x86.Build.0 = Debug|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Release|x64.ActiveCfg = Release|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Release|x64.Build.0 = Release|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Release|x86.ActiveCfg = Release|Any CPU
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10}.Release|x86.Build.0 = Release|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Debug|x64.Build.0 = Debug|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Debug|x86.Build.0 = Debug|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Release|x64.ActiveCfg = Release|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Release|x64.Build.0 = Release|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Release|x86.ActiveCfg = Release|Any CPU
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -490,5 +518,7 @@ Global
 		{8D88D2A8-F875-4EC7-9104-FA58BB6E72D6} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{14E502A2-9F45-45E7-8DE7-B73E27CE7B0B} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{FE1454FB-3B27-4620-A50E-04EAB34752BF} = {14E502A2-9F45-45E7-8DE7-B73E27CE7B0B}
+		{9D4A6B8E-3F12-4C7A-8E51-2A9B4C6D8E10} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{7E3C5A91-4B28-4F6D-9A12-5C8E7B4A2D31} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal
