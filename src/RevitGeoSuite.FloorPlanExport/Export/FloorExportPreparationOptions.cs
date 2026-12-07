@@ -50,10 +50,23 @@ public sealed class FloorExportPreparationOptions
     public StairProjectionProfile StairProjectionProfile { get; set; } = StairProjectionProfile.ReferenceGdb;
 
     /// <summary>
-    /// When true (default), emits stair entry/exit mouth segments as <c>opening</c> features aligned
-    /// to projected run endpoints without duplicating existing doors or emitting mid-flight junctions.
+    /// When true (default), emits stair and escalator/moving-walkway entry/exit mouth segments as
+    /// <c>opening</c> features aligned to projected run/comb endpoints without duplicating existing doors.
     /// </summary>
     public bool EmitStairMouthOpenings { get; set; } = true;
+
+    /// <summary>
+    /// When true in <see cref="StairProjectionProfile.CutPlane"/> mode, subtracts under-escalator
+    /// low-headroom open-soffit regions (&lt; 2.0 m clearance) from lower-floor walkable units.
+    /// Ignored in <see cref="StairProjectionProfile.ReferenceGdb"/> mode to preserve default parity.
+    /// </summary>
+    public bool SubtractEscalatorOpenSoffit { get; set; }
+
+    /// <summary>
+    /// Optional explicit path to a lightweight <c>escalator-profiles.json</c> fast-path catalog.
+    /// When null, auto-discovers <c>escalator-profiles.json</c> beside the station folder or model if present.
+    /// </summary>
+    public string? EscalatorProfilesPath { get; set; }
 
     /// <summary>
     /// Include list of unit categories to export. Empty or null exports every category.

@@ -13,6 +13,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.Verticals.Adapters;
+using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Geometry;
 using RevitGeoSuite.Verticals.Projection;
 using RevitGeoSuite.Verticals.Topology;
@@ -97,7 +98,8 @@ public sealed class OpeningExtractor
             stairs: null,
             stairVisibilityResults: null,
             nonParametricStairResults: null,
-            emitStairMouthOpenings: false);
+            emitStairMouthOpenings: false,
+            escalatorVisibilityResults: null);
     }
 
     internal IReadOnlyList<ExportLineString> ExtractForLevel(
@@ -112,7 +114,8 @@ public sealed class OpeningExtractor
         IReadOnlyList<Stairs>? stairs,
         IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults,
         IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults,
-        bool emitStairMouthOpenings)
+        bool emitStairMouthOpenings,
+        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults = null)
     {
         if (level is null)
         {
@@ -204,6 +207,7 @@ public sealed class OpeningExtractor
                 stairs,
                 stairVisibilityResults,
                 nonParametricStairResults,
+                escalatorVisibilityResults,
                 viewName,
                 warnings);
         }
@@ -220,6 +224,7 @@ public sealed class OpeningExtractor
         IReadOnlyList<Stairs>? stairs,
         IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults,
         IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults,
+        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults,
         string? viewName,
         ICollection<string> warnings)
     {
@@ -349,6 +354,40 @@ public sealed class OpeningExtractor
                     warnings);
             }
         }
+
+        if (escalatorVisibilityResults != null)
+        {
+            for (int i = 0; i < escalatorVisibilityResults.Count; i++)
+            {
+                EscalatorVisibilityResult esc = escalatorVisibilityResults[i];
+                IReadOnlyList<PlannedStairMouthOpening> planned = StairExportFeaturePlanner.PlanEscalatorMouthOpenings(
+                    esc.FloorProjection,
+                    existingSegments,
+                    minimumLengthMeters: minOpeningLength);
+                if (planned.Count == 0)
+                {
+                    continue;
+                }
+
+                string labelPrefix = esc.Envelope.Kind == MovingCirculationKind.MovingWalkway
+                    ? "movingwalkway-mouth"
+                    : "escalator-mouth";
+                EmitPlannedStairMouths(
+                    features,
+                    seenGeometryKeys,
+                    existingSegments,
+                    boundarySegments,
+                    esc.SourceElement,
+                    multistoryStorey: null,
+                    esc.Visibility.Geometry,
+                    planned,
+                    levelId,
+                    viewName,
+                    warnings,
+                    idPrefix: "opening.escalator.mouth",
+                    sourceLabelPrefix: labelPrefix);
+            }
+        }
     }
 
     private IReadOnlyList<PlannedStairMouthOpening> BuildFallbackRunEndpointMouths(
@@ -443,7 +482,9 @@ public sealed class OpeningExtractor
         IReadOnlyList<PlannedStairMouthOpening> plannedMouths,
         string levelId,
         string? viewName,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        string idPrefix = "opening.stair.mouth",
+        string? sourceLabelPrefix = null)
     {
         if (plannedMouths.Count == 0)
         {
@@ -478,9 +519,12 @@ public sealed class OpeningExtractor
 
             existingSegments.Add(snappedSeg);
             string roleToken = mouth.Role == MouthRole.Exit ? "exit" : "entry";
+            string sourceLabel = string.IsNullOrWhiteSpace(sourceLabelPrefix)
+                ? mouth.SourceLabel
+                : $"{sourceLabelPrefix}-{roleToken}";
             string openingId = multistoryStorey.HasValue
                 ? DeterministicIdGenerator.CreateGuid(
-                    "opening.stair.mouth.ms",
+                    $"{idPrefix}.ms",
                     metadata.SourceDocumentKey,
                     _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
                     sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
@@ -489,7 +533,7 @@ public sealed class OpeningExtractor
                     mouth.RunId,
                     levelId)
                 : DeterministicIdGenerator.CreateGuid(
-                    "opening.stair.mouth",
+                    idPrefix,
                     metadata.SourceDocumentKey,
                     _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
                     sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
@@ -511,7 +555,7 @@ public sealed class OpeningExtractor
                 ["element_id"] = sourceElement.Id.Value,
                 ["is_snapped_to_outline"] = wasSnapped,
                 ["is_elevator_door"] = false,
-                ["source_label"] = mouth.SourceLabel,
+                ["source_label"] = sourceLabel,
                 ["source_document_key"] = metadata.SourceDocumentKey,
                 ["source_document_name"] = metadata.SourceDocumentName,
                 ["has_persisted_export_id"] = false,

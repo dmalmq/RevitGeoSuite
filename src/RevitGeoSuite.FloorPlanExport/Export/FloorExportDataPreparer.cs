@@ -16,6 +16,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Extractors;
 using RevitGeoSuite.FloorPlanExport.GisTools;
+using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Mesh;
 using RevitGeoSuite.Verticals.Projection;
 using NetTopologySuite.Simplify;
@@ -153,10 +154,18 @@ public sealed class FloorExportDataPreparer
         _stairDrawingSettings = options?.StairDrawingSettings ?? StairDrawingSettings.Default;
         _stairProjectionProfile = options?.StairProjectionProfile ?? StairProjectionProfile.ReferenceGdb;
         bool emitStairMouthOpenings = options?.EmitStairMouthOpenings ?? true;
+        bool subtractEscalatorOpenSoffit = options?.SubtractEscalatorOpenSoffit == true;
+        EscalatorProfileCatalog escalatorProfiles = RevitEscalatorAdapter.LoadProfileCatalog(
+            _document,
+            options?.EscalatorProfilesPath,
+            warnings);
         IReadOnlyList<KnownLevelElevation> knownHostLevels = RevitMeshStairCollector.CollectKnownLevels(_document);
         Dictionary<(long SourceKey, long ElementId), MeshStairAnalysisResult> meshStairAnalysisCache = new();
+        Dictionary<(long SourceKey, long ElementId), EscalatorEnvelopeResult> escalatorEnvelopeCache = new();
         unitExtractor.StairDrawingSettings = _stairDrawingSettings;
         unitExtractor.StairProjectionProfile = _stairProjectionProfile;
+        unitExtractor.SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit;
+        unitExtractor.EscalatorProfiles = escalatorProfiles;
         unitExtractor.ExportedLevelIds = new HashSet<long>(contexts.Select(x => x.Level.Id.Value));
         detailExtractor.StairDrawingSettings = _stairDrawingSettings;
         detailExtractor.StairProjectionProfile = _stairProjectionProfile;
@@ -196,8 +205,13 @@ public sealed class FloorExportDataPreparer
             HashSet<long> precomputedHostVerticalIds = new();
             Dictionary<long, IReadOnlyList<StairStoreyVisibilityResult>> hostStairVisibilityResults = new();
             IReadOnlyList<NonParametricStairVisibilityResult> hostNonParametricStairResults = Array.Empty<NonParametricStairVisibilityResult>();
+            List<EscalatorVisibilityResult> hostEscalatorMouthResults = new();
+            List<Geometry> escalatorOpenSoffitSubtractions = new();
             Dictionary<long, Dictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>> linkedStairVisibilityByLinkId = new();
             Dictionary<long, IReadOnlyList<NonParametricStairVisibilityResult>> linkedNonParametricStairsByLinkId = new();
+            Dictionary<long, Dictionary<long, VerticalCirculationVisibilityResult>> linkedEscalatorVisibilityByLinkId = new();
+            Dictionary<long, List<EscalatorVisibilityResult>> linkedEscalatorMouthsByLinkId = new();
+            Dictionary<long, HashSet<long>> handledLinkedMovingIdsByLinkId = new();
             Dictionary<long, UnitExtractor> linkedExtractorsByLinkId = new();
             HostStairOcclusionContext combinedOcclusionContext = HostStairOcclusionContext.Empty;
             if (!RawFloorOnlyDebugMode &&
@@ -213,7 +227,7 @@ public sealed class FloorExportDataPreparer
                     }
 
                     ExportSourceDescriptor linkedDescriptor = ExportSourceDescriptor.CreateLinked(_document, linkedSource);
-                    linkedExtractorsByLinkId[linkedSource.LinkInstance.Id.Value] = new UnitExtractor(
+                    UnitExtractor linkedExtractor = new(
                         linkedSource.LinkedDocument,
                         _zoneCatalog,
                         metadataProvider,
@@ -227,7 +241,11 @@ public sealed class FloorExportDataPreparer
                     {
                         StairDrawingSettings = _stairDrawingSettings,
                         StairProjectionProfile = _stairProjectionProfile,
+                        SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit,
+                        EscalatorProfiles = escalatorProfiles,
                     };
+                    linkedExtractor.SetCurrentGeometryView(context.GeometryView);
+                    linkedExtractorsByLinkId[linkedSource.LinkInstance.Id.Value] = linkedExtractor;
                 }
 
                 combinedOcclusionContext = BuildCombinedStairOcclusionContext(
@@ -256,15 +274,23 @@ public sealed class FloorExportDataPreparer
                     precomputedHostVerticalIds,
                     sourceCacheKey: 0L,
                     meshStairAnalysisCache);
-                Dictionary<long, VerticalCirculationVisibilityResult> hostEscalatorVisibilityResults = BuildHostEscalatorVisibilityResults(
+                Dictionary<long, VerticalCirculationVisibilityResult> hostEscalatorVisibilityResults = BuildEscalatorVisibilityResults(
                     levelId,
                     context.View,
+                    _document,
                     context.FamilyUnits,
                     unitExtractor,
+                    knownHostLevels,
+                    escalatorProfiles,
                     combinedOcclusionContext,
+                    transformToHost: null,
                     viewWarnings,
-                    options?.SimplifyEscalatorUnits == true,
-                    precomputedHostVerticalIds);
+                    precomputedHostVerticalIds,
+                    hostEscalatorMouthResults,
+                    escalatorOpenSoffitSubtractions,
+                    sourceCacheKey: 0L,
+                    escalatorEnvelopeCache,
+                    linkZOffset: null);
                 foreach (KeyValuePair<long, IReadOnlyList<StairStoreyVisibilityResult>> kvp in hostStairVisibilityResults)
                 {
                     precomputedHostVerticalIds.Add(kvp.Key);
@@ -296,12 +322,13 @@ public sealed class FloorExportDataPreparer
 
                 foreach (LinkedViewSourceContext linkedSource in context.LinkedSources)
                 {
-                    if (!linkedExtractorsByLinkId.TryGetValue(linkedSource.LinkInstance.Id.Value, out UnitExtractor? linkedUnitExtractor))
+                    long linkId = linkedSource.LinkInstance.Id.Value;
+                    if (!linkedExtractorsByLinkId.TryGetValue(linkId, out UnitExtractor? linkedUnitExtractor))
                     {
                         continue;
                     }
 
-                    linkedStairVisibilityByLinkId[linkedSource.LinkInstance.Id.Value] = BuildLinkedStairVisibilityResults(
+                    linkedStairVisibilityByLinkId[linkId] = BuildLinkedStairVisibilityResults(
                         levelId,
                         context.View,
                         linkedSource.Stairs,
@@ -310,7 +337,7 @@ public sealed class FloorExportDataPreparer
                         combinedOcclusionContext,
                         viewWarnings,
                         options?.SimplifyStairUnits == true);
-                    linkedNonParametricStairsByLinkId[linkedSource.LinkInstance.Id.Value] = BuildNonParametricStairVisibilityResults(
+                    linkedNonParametricStairsByLinkId[linkId] = BuildNonParametricStairVisibilityResults(
                         levelId,
                         context.View,
                         linkedSource.NonParametricStairs,
@@ -319,8 +346,30 @@ public sealed class FloorExportDataPreparer
                         combinedOcclusionContext,
                         viewWarnings,
                         handledIds: null,
-                        sourceCacheKey: linkedSource.LinkInstance.Id.Value,
+                        sourceCacheKey: linkId,
                         meshStairAnalysisCache);
+
+                    HashSet<long> handledLinkedMovingIds = new();
+                    List<EscalatorVisibilityResult> linkedEscMouths = new();
+                    linkedEscalatorVisibilityByLinkId[linkId] = BuildEscalatorVisibilityResults(
+                        levelId,
+                        context.View,
+                        linkedSource.LinkedDocument,
+                        linkedSource.FamilyUnits,
+                        linkedUnitExtractor,
+                        knownHostLevels,
+                        escalatorProfiles,
+                        combinedOcclusionContext,
+                        linkedSource.TransformToHost,
+                        viewWarnings,
+                        handledLinkedMovingIds,
+                        linkedEscMouths,
+                        escalatorOpenSoffitSubtractions,
+                        sourceCacheKey: linkId,
+                        escalatorEnvelopeCache,
+                        linkZOffset: linkedSource.TransformToHost.Origin.Z);
+                    linkedEscalatorMouthsByLinkId[linkId] = linkedEscMouths;
+                    handledLinkedMovingIdsByLinkId[linkId] = handledLinkedMovingIds;
                 }
             }
 
@@ -388,6 +437,8 @@ public sealed class FloorExportDataPreparer
                     linkedExtractorsByLinkId,
                     linkedStairVisibilityByLinkId,
                     linkedNonParametricStairsByLinkId,
+                    linkedEscalatorVisibilityByLinkId,
+                    handledLinkedMovingIdsByLinkId,
                     collectFloorCandidates ? rawFloorUnitLayer : null,
                     collectRoomCandidates ? rawRoomUnitLayer : null,
                     RawFloorOnlyDebugMode ? null : supplementalUnitLayer,
@@ -405,7 +456,12 @@ public sealed class FloorExportDataPreparer
                 rawUnitFeatures.AddRange(supplementalUnitLayer.Features.OfType<ExportPolygon>());
                 unitFeatures = RawFloorOnlyDebugMode
                     ? rawUnitFeatures
-                    : NormalizeUnitFeatures(rawUnitFeatures, geometryRepairOptions, geometryRepair, viewWarnings);
+                    : NormalizeUnitFeatures(
+                        rawUnitFeatures,
+                        geometryRepairOptions,
+                        geometryRepair,
+                        viewWarnings,
+                        escalatorOpenSoffitSubtractions);
 
                 unitLayer = LayerDefinition.CreateUnitLayer(activeSchemaProfile, viewWarnings);
                 foreach (ExportPolygon feature in unitFeatures)
@@ -465,7 +521,8 @@ public sealed class FloorExportDataPreparer
                              context.Stairs,
                              hostStairVisibilityResults,
                              hostNonParametricStairResults,
-                             emitStairMouthOpenings))
+                             emitStairMouthOpenings,
+                             hostEscalatorMouthResults))
                 {
                     openingLayer.AddFeature(openingFeature);
                 }
@@ -481,6 +538,7 @@ public sealed class FloorExportDataPreparer
                     activeSchemaProfile,
                     linkedStairVisibilityByLinkId,
                     linkedNonParametricStairsByLinkId,
+                    linkedEscalatorMouthsByLinkId,
                     emitStairMouthOpenings,
                     viewWarnings);
             }
@@ -1109,51 +1167,122 @@ public sealed class FloorExportDataPreparer
             forcedSide);
     }
 
-    private Dictionary<long, VerticalCirculationVisibilityResult> BuildHostEscalatorVisibilityResults(
+    private Dictionary<long, VerticalCirculationVisibilityResult> BuildEscalatorVisibilityResults(
         string levelId,
         ViewPlan view,
+        Document sourceDocument,
         IReadOnlyList<FamilyInstance> familyUnits,
         UnitExtractor extractor,
+        IReadOnlyList<KnownLevelElevation> knownHostLevels,
+        EscalatorProfileCatalog profileCatalog,
         HostStairOcclusionContext occlusionContext,
+        Transform? transformToHost,
         ICollection<string> warnings,
-        bool simplifyEscalatorUnits,
-        ISet<long> handledMovingCirculationIds)
+        ISet<long> handledMovingCirculationIds,
+        ICollection<EscalatorVisibilityResult> mouthResults,
+        ICollection<Geometry> openSoffitSubtractions,
+        long sourceCacheKey,
+        IDictionary<(long SourceKey, long ElementId), EscalatorEnvelopeResult> envelopeCache,
+        double? linkZOffset)
     {
         Dictionary<long, VerticalCirculationVisibilityResult> results = new();
-        foreach (FamilyInstance familyUnit in familyUnits)
+        IReadOnlyList<ResolvedRevitEscalatorTarget> targets = RevitEscalatorAdapter.ExpandMovingCirculationTargets(
+            familyUnits,
+            sourceDocument,
+            extractor,
+            handledMovingCirculationIds);
+        if (targets.Count == 0)
         {
-            if (!extractor.TryResolveFamilyUnitZoneInfo(familyUnit, out _, out ZoneInfo zoneInfo) ||
-                !VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
-            {
-                continue;
-            }
+            return results;
+        }
 
-            // Record every moving-circulation element processed here so omitted/skipped escalators
-            // are never re-emitted unoccluded by AddFamilyUnits.
+        string? hostLevelKey = view?.GenLevel != null
+            ? RevitMeshStairCollector.FormatLevelId(view.GenLevel.Id.Value)
+            : null;
+        double viewLevelMeters = (view?.GenLevel?.ProjectElevation ?? 0d) * FeetToMeters;
+        EscalatorAnalysisOptions solverOptions = extractor.BuildEscalatorAnalysisOptions();
+        Func<XYZ, Point2D> projectPoint = extractor.GetProjectPointDelegate();
+        Func<XYZ, XYZ> toHost = extractor.GetTransformToHostDelegate();
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            ResolvedRevitEscalatorTarget target = targets[i];
+            FamilyInstance familyUnit = target.Instance;
             handledMovingCirculationIds.Add(familyUnit.Id.Value);
 
-            if (!extractor.TryResolveEscalatorVisibility(familyUnit, view, warnings, out VerticalCirculationVisibilityResult? visibility))
-            {
-                continue;
-            }
+            bool solvedByEnvelope = RevitEscalatorAdapter.TrySolveEnvelope(
+                target,
+                projectPoint,
+                toHost,
+                knownHostLevels,
+                profileCatalog,
+                solverOptions,
+                warnings,
+                sourceCacheKey,
+                envelopeCache,
+                out EscalatorEnvelopeResult envelope);
 
-            if (!extractor.TryCreateEscalatorUnit(
-                    familyUnit,
-                    visibility.VisiblePolygons,
-                    levelId,
-                    view.Name,
-                    warnings,
-                    out ExportPolygon? feature,
-                    view) ||
-                feature == null)
+            ExportPolygon? feature = null;
+            VerticalCirculationVisibilityResult? visibility = null;
+            EscalatorFloorProjection? floorProjection = null;
+            double minZMeters = 0d;
+            double maxZMeters = 0d;
+            bool hasSpan = false;
+            bool isEscalator = string.Equals(target.Category, VerticalCirculation.EscalatorCategory, StringComparison.OrdinalIgnoreCase);
+
+            if (solvedByEnvelope && envelope.Success)
             {
-                continue;
+                floorProjection = envelope.FindProjectionForLevel(hostLevelKey, viewLevelMeters);
+                if (floorProjection == null)
+                {
+                    // Express-atrium intermediate skipped floor: emit 0 units and 0 openings.
+                    continue;
+                }
+
+                if (!extractor.TryCreateEscalatorUnitFromProjection(
+                        target,
+                        floorProjection,
+                        levelId,
+                        _document,
+                        view?.Name,
+                        warnings,
+                        out feature,
+                        out visibility) ||
+                    feature == null ||
+                    visibility == null)
+                {
+                    continue;
+                }
+
+                isEscalator = !floorProjection.IsSingleFloorMovingWalkway;
+                minZMeters = envelope.BaseElevationMeters;
+                maxZMeters = envelope.TopElevationMeters;
+                hasSpan = maxZMeters > minZMeters + 0.10d;
+            }
+            else
+            {
+                // Graceful legacy fallback when an instance has no usable profile or walkable faces.
+                if (!extractor.TryResolveEscalatorVisibility(familyUnit, view, warnings, out VerticalCirculationVisibilityResult? legacyVisibility) ||
+                    !extractor.TryCreateEscalatorUnit(
+                        familyUnit,
+                        legacyVisibility.VisiblePolygons,
+                        levelId,
+                        view?.Name,
+                        warnings,
+                        out feature,
+                        view,
+                        linkZOffset) ||
+                    feature == null)
+                {
+                    continue;
+                }
+
+                visibility = legacyVisibility;
+                hasSpan = isEscalator && TryGetEscalatorElevationSpanHostMeters(familyUnit, transformToHost, out minZMeters, out maxZMeters);
             }
 
             VerticalCirculationVisibilityResult finalVisibility = visibility;
-            bool isEscalator = string.Equals(zoneInfo.Category, VerticalCirculation.EscalatorCategory, StringComparison.OrdinalIgnoreCase);
-            if (isEscalator &&
-                TryGetEscalatorElevationSpanHostMeters(familyUnit, transformToHost: null, out double minZMeters, out double maxZMeters))
+            if (isEscalator && hasSpan)
             {
                 Geometry? unitGeometry = UnionPolygonsToGeometry(feature.Polygons, warnings);
                 if (unitGeometry != null && !unitGeometry.IsEmpty)
@@ -1170,14 +1299,17 @@ public sealed class FloorExportDataPreparer
                         visibility.Warning,
                         unitGeometry,
                         visibility.Evidence,
-                        visibility.OverCoverageArea);
+                        visibility.OverCoverageArea,
+                        exportFeature: feature,
+                        stairProjection: null,
+                        escalatorProjection: floorProjection);
                     VerticalCirculationVisibilityResult? occluded = ApplyDirectionalVerticalOcclusion(
                         "Escalator",
                         familyUnit.Id.Value,
                         stair: null,
                         minZMeters,
                         maxZMeters,
-                        view.GenLevel,
+                        view?.GenLevel,
                         levelId,
                         unitVisibility,
                         occlusionContext,
@@ -1198,101 +1330,27 @@ public sealed class FloorExportDataPreparer
             }
 
             ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(feature, finalVisibility);
-            results[familyUnit.Id.Value] = finalVisibility.WithExportFeature(attributedFeature);
-        }
+            VerticalCirculationVisibilityResult stored = finalVisibility.WithExportFeature(attributedFeature);
+            results[familyUnit.Id.Value] = stored;
 
-        return results;
-    }
-
-    private Dictionary<long, ExportPolygon> BuildEscalatorVisibilityFeatures(
-        string levelId,
-        ViewPlan view,
-        IReadOnlyList<FamilyInstance> familyUnits,
-        UnitExtractor extractor,
-        HostStairOcclusionContext occlusionContext,
-        Transform? transformToHost,
-        ICollection<string> warnings,
-        bool simplifyEscalatorUnits,
-        ISet<long> handledMovingCirculationIds,
-        double? linkZOffset = null)
-    {
-        Dictionary<long, ExportPolygon> features = new();
-        foreach (FamilyInstance familyUnit in familyUnits)
-        {
-            if (!extractor.TryResolveFamilyUnitZoneInfo(familyUnit, out _, out ZoneInfo zoneInfo) ||
-                !VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
+            if (floorProjection != null)
             {
-                continue;
-            }
-
-            handledMovingCirculationIds.Add(familyUnit.Id.Value);
-
-            if (!extractor.TryResolveEscalatorVisibility(familyUnit, view, warnings, out VerticalCirculationVisibilityResult? visibility) ||
-                !extractor.TryCreateEscalatorUnit(
-                    familyUnit,
-                    visibility.VisiblePolygons,
-                    levelId,
-                    view.Name,
-                    warnings,
-                    out ExportPolygon? feature,
-                    view,
-                    linkZOffset) ||
-                feature == null)
-            {
-                continue;
-            }
-
-            VerticalCirculationVisibilityResult finalVisibility = visibility;
-            bool isEscalator = string.Equals(zoneInfo.Category, VerticalCirculation.EscalatorCategory, StringComparison.OrdinalIgnoreCase);
-            if (isEscalator &&
-                TryGetEscalatorElevationSpanHostMeters(familyUnit, transformToHost, out double minZMeters, out double maxZMeters))
-            {
-                Geometry? unitGeometry = UnionPolygonsToGeometry(feature.Polygons, warnings);
-                if (unitGeometry != null && !unitGeometry.IsEmpty)
+                mouthResults.Add(new EscalatorVisibilityResult(familyUnit, stored, envelope, floorProjection));
+                if (floorProjection.LowHeadroomSoffitFootprint != null)
                 {
-                    VerticalCirculationVisibilityResult unitVisibility = new(
-                        feature.Polygons,
-                        visibility.SourceKind,
-                        unitGeometry.Area,
-                        visibility.EvidenceCount,
-                        visibility.CoveredEvidenceCount,
-                        visibility.EvidenceCoverageRatio,
-                        visibility.CandidateCount,
-                        visibility.MaskApplied,
-                        visibility.Warning,
-                        unitGeometry,
-                        visibility.Evidence,
-                        visibility.OverCoverageArea);
-                    VerticalCirculationVisibilityResult? occluded = ApplyDirectionalVerticalOcclusion(
-                        "Escalator",
+                    Geometry? soffitGeom = extractor.TryBuildClippedSoffitGeometry(
+                        floorProjection.LowHeadroomSoffitFootprint,
                         familyUnit.Id.Value,
-                        stair: null,
-                        minZMeters,
-                        maxZMeters,
-                        view.GenLevel,
-                        levelId,
-                        unitVisibility,
-                        occlusionContext,
-                        extractor,
-                        warnings,
-                        aboveArrivalToleranceMeters: VerticalSpanFilter.EscalatorBalustradeHeadroomMeters);
-                    if (occluded == null)
+                        warnings);
+                    if (soffitGeom != null && !soffitGeom.IsEmpty)
                     {
-                        continue;
-                    }
-
-                    finalVisibility = occluded;
-                    if (finalVisibility.MaskApplied)
-                    {
-                        feature = new ExportPolygon(finalVisibility.VisiblePolygons, feature.Attributes);
+                        openSoffitSubtractions.Add(soffitGeom);
                     }
                 }
             }
-
-            features[familyUnit.Id.Value] = ApplyVerticalCirculationVisibilityAttributes(feature, finalVisibility);
         }
 
-        return features;
+        return results;
     }
 
     private Dictionary<long, IReadOnlyList<StairStoreyVisibilityResult>> BuildLinkedStairVisibilityResults(
@@ -2096,6 +2154,8 @@ public sealed class FloorExportDataPreparer
         IReadOnlyDictionary<long, UnitExtractor> linkedExtractorsByLinkId,
         IReadOnlyDictionary<long, Dictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>> linkedStairVisibilityByLinkId,
         IReadOnlyDictionary<long, IReadOnlyList<NonParametricStairVisibilityResult>> linkedNonParametricStairsByLinkId,
+        IReadOnlyDictionary<long, Dictionary<long, VerticalCirculationVisibilityResult>> linkedEscalatorVisibilityByLinkId,
+        IReadOnlyDictionary<long, HashSet<long>> handledLinkedMovingIdsByLinkId,
         ExportLayer? floorUnitLayer,
         ExportLayer? roomUnitLayer,
         ExportLayer? supplementalUnitLayer,
@@ -2175,7 +2235,10 @@ public sealed class FloorExportDataPreparer
                 }
             }
 
-            HashSet<long> handledLinkedMovingCirculationIds = new();
+            HashSet<long> handledLinkedMovingCirculationIds =
+                handledLinkedMovingIdsByLinkId.TryGetValue(linkedSource.LinkInstance.Id.Value, out HashSet<long>? preHandled)
+                    ? new HashSet<long>(preHandled)
+                    : new HashSet<long>();
             for (int m = 0; m < linkedSource.NonParametricStairs.Count; m++)
             {
                 if (linkedSource.NonParametricStairs[m] != null)
@@ -2198,19 +2261,23 @@ public sealed class FloorExportDataPreparer
                 }
             }
 
-            Dictionary<long, ExportPolygon> linkedEscalatorVisibilityFeatures = BuildEscalatorVisibilityFeatures(
-                levelId,
-                context.View,
-                linkedSource.FamilyUnits,
-                linkedUnitExtractor,
-                combinedOcclusionContext,
-                linkedSource.TransformToHost,
-                warnings,
-                simplifyEscalatorUnits,
-                handledLinkedMovingCirculationIds,
-                linkedSource.TransformToHost.Origin.Z);
+            List<ExportPolygon> linkedEscalatorVisibilityFeatures = new();
+            if (linkedEscalatorVisibilityByLinkId.TryGetValue(
+                    linkedSource.LinkInstance.Id.Value,
+                    out Dictionary<long, VerticalCirculationVisibilityResult>? precomputedLinkedEscalators))
+            {
+                foreach (KeyValuePair<long, VerticalCirculationVisibilityResult> kvp in precomputedLinkedEscalators)
+                {
+                    handledLinkedMovingCirculationIds.Add(kvp.Key);
+                    if (kvp.Value.ExportFeature is ExportPolygon escFeature)
+                    {
+                        linkedEscalatorVisibilityFeatures.Add(escFeature);
+                    }
+                }
+            }
+
             AddVerticalCirculationUnits(
-                linkedStairVisibilityFeatures.Concat(linkedEscalatorVisibilityFeatures.Values),
+                linkedStairVisibilityFeatures.Concat(linkedEscalatorVisibilityFeatures),
                 supplementalUnitLayer);
             int? linkedStandardVersion = GisStandardStateReader.ReadStandardVersion(linkedSource.LinkedDocument);
             AddFamilyUnits(
@@ -2303,6 +2370,7 @@ public sealed class FloorExportDataPreparer
         SchemaProfile activeSchemaProfile,
         IReadOnlyDictionary<long, Dictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>> linkedStairVisibilityByLinkId,
         IReadOnlyDictionary<long, IReadOnlyList<NonParametricStairVisibilityResult>> linkedNonParametricStairsByLinkId,
+        IReadOnlyDictionary<long, List<EscalatorVisibilityResult>> linkedEscalatorMouthsByLinkId,
         bool emitStairMouthOpenings,
         ICollection<string> warnings)
     {
@@ -2339,6 +2407,12 @@ public sealed class FloorExportDataPreparer
                     out IReadOnlyList<NonParametricStairVisibilityResult>? meshResolved)
                     ? meshResolved
                     : null;
+            IReadOnlyList<EscalatorVisibilityResult>? linkedEscResults =
+                linkedEscalatorMouthsByLinkId.TryGetValue(
+                    linkedSource.LinkInstance.Id.Value,
+                    out List<EscalatorVisibilityResult>? escResolved)
+                    ? escResolved
+                    : null;
             foreach (ExportLineString openingFeature in linkedOpeningExtractor.ExtractForLevel(
                          context.Level,
                          levelId,
@@ -2351,7 +2425,8 @@ public sealed class FloorExportDataPreparer
                          linkedSource.Stairs,
                          linkedVisibilityResults,
                          linkedMeshResults,
-                         emitStairMouthOpenings))
+                         emitStairMouthOpenings,
+                         linkedEscResults))
             {
                 openingLayer.AddFeature(openingFeature);
             }
@@ -2362,7 +2437,8 @@ public sealed class FloorExportDataPreparer
         IReadOnlyList<ExportPolygon> unitFeatures,
         GeometryRepairOptions geometryRepairOptions,
         GeometryRepairResult geometryRepair,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        IReadOnlyList<Geometry>? additionalNonWalkableSubtractions = null)
     {
         if (unitFeatures.Count == 0)
         {
@@ -2371,6 +2447,17 @@ public sealed class FloorExportDataPreparer
 
         List<UnitGeometryRecord> converted = new(unitFeatures.Count);
         List<Geometry> verticalGeometries = new();
+        if (additionalNonWalkableSubtractions != null)
+        {
+            for (int s = 0; s < additionalNonWalkableSubtractions.Count; s++)
+            {
+                Geometry? sub = additionalNonWalkableSubtractions[s];
+                if (sub != null && !sub.IsEmpty)
+                {
+                    verticalGeometries.Add(sub);
+                }
+            }
+        }
 
         for (int i = 0; i < unitFeatures.Count; i++)
         {

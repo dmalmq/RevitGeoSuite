@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Projection;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
@@ -18,6 +19,7 @@ internal enum VerticalCirculationVisibilitySourceKind
     RawGeometry = 6,
     DrawingRule = 7,
     MeshFallback = 8,
+    EscalatorEnvelope = 9,
 }
 
 internal sealed class VerticalCirculationVisibilityResult
@@ -36,7 +38,8 @@ internal sealed class VerticalCirculationVisibilityResult
         VerticalCirculationVisibilityEvidence evidence,
         double overCoverageArea,
         ExportPolygon? exportFeature = null,
-        StairFloorProjection? stairProjection = null)
+        StairFloorProjection? stairProjection = null,
+        EscalatorFloorProjection? escalatorProjection = null)
     {
         VisiblePolygons = visiblePolygons ?? throw new ArgumentNullException(nameof(visiblePolygons));
         if (visiblePolygons.Count == 0)
@@ -57,6 +60,7 @@ internal sealed class VerticalCirculationVisibilityResult
         OverCoverageArea = Math.Max(0d, overCoverageArea);
         ExportFeature = exportFeature;
         StairProjection = stairProjection;
+        EscalatorProjection = escalatorProjection;
     }
 
     public IReadOnlyList<Polygon2D> VisiblePolygons { get; }
@@ -74,6 +78,7 @@ internal sealed class VerticalCirculationVisibilityResult
         VerticalCirculationVisibilitySourceKind.RawGeometry => "raw-fallback",
         VerticalCirculationVisibilitySourceKind.DrawingRule => "drawing-rule",
         VerticalCirculationVisibilitySourceKind.MeshFallback => "mesh-fallback",
+        VerticalCirculationVisibilitySourceKind.EscalatorEnvelope => "escalator-envelope",
         _ => "unknown",
     };
 
@@ -94,6 +99,8 @@ internal sealed class VerticalCirculationVisibilityResult
     public ExportPolygon? ExportFeature { get; }
 
     public StairFloorProjection? StairProjection { get; }
+
+    public EscalatorFloorProjection? EscalatorProjection { get; }
 
     internal Geometry Geometry { get; }
 
@@ -119,7 +126,8 @@ internal sealed class VerticalCirculationVisibilityResult
             Evidence,
             OverCoverageArea,
             exportFeature,
-            StairProjection);
+            StairProjection,
+            EscalatorProjection);
     }
 
     public VerticalCirculationVisibilityResult WithClippedPolygons(
@@ -145,7 +153,8 @@ internal sealed class VerticalCirculationVisibilityResult
             Evidence,
             OverCoverageArea,
             ExportFeature,
-            StairProjection);
+            StairProjection,
+            EscalatorProjection);
     }
 
     public VerticalCirculationVisibilityResult WithMaskApplied(
@@ -171,7 +180,8 @@ internal sealed class VerticalCirculationVisibilityResult
             Evidence,
             overCoverageArea,
             ExportFeature,
-            StairProjection);
+            StairProjection,
+            EscalatorProjection);
     }
 
     public VerticalCirculationVisibilityResult WithWarning(string warning)
@@ -190,7 +200,8 @@ internal sealed class VerticalCirculationVisibilityResult
             Evidence,
             OverCoverageArea,
             ExportFeature,
-            StairProjection);
+            StairProjection,
+            EscalatorProjection);
     }
 
     public IReadOnlyDictionary<string, object?> BuildDebugAttributes()
@@ -299,4 +310,27 @@ internal sealed class NonParametricStairVisibilityResult
     public double MinElevationMeters { get; }
 
     public double MaxElevationMeters { get; }
+}
+
+internal sealed class EscalatorVisibilityResult
+{
+    public EscalatorVisibilityResult(
+        FamilyInstance sourceElement,
+        VerticalCirculationVisibilityResult visibility,
+        EscalatorEnvelopeResult envelope,
+        EscalatorFloorProjection floorProjection)
+    {
+        SourceElement = sourceElement ?? throw new ArgumentNullException(nameof(sourceElement));
+        Visibility = visibility ?? throw new ArgumentNullException(nameof(visibility));
+        Envelope = envelope ?? throw new ArgumentNullException(nameof(envelope));
+        FloorProjection = floorProjection ?? throw new ArgumentNullException(nameof(floorProjection));
+    }
+
+    public FamilyInstance SourceElement { get; }
+
+    public VerticalCirculationVisibilityResult Visibility { get; }
+
+    public EscalatorEnvelopeResult Envelope { get; }
+
+    public EscalatorFloorProjection FloorProjection { get; }
 }

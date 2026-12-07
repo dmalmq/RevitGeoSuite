@@ -127,6 +127,52 @@ internal static class RevitMeshStairCollector
         return CollectMetricTriangles(element, projectPoint, toHost, maxTriangleCount, out _);
     }
 
+    /// <summary>
+    /// Collects visible (<c>IncludeNonVisibleObjects = false</c>) metric 3D triangles at
+    /// <see cref="ViewDetailLevel.Medium"/>, retrying at <see cref="ViewDetailLevel.Fine"/> when
+    /// medium yields no triangles and falling back to <see cref="ViewDetailLevel.Coarse"/> when
+    /// dense geometry exceeds <paramref name="maxTriangleCount"/>.
+    /// </summary>
+    public static IReadOnlyList<MeshTriangle3D> CollectMetricTrianglesWithDetailFallback(
+        Element element,
+        Func<XYZ, Point2D> projectPoint,
+        Func<XYZ, XYZ> toHost,
+        int maxTriangleCount,
+        out bool exceededBudget)
+    {
+        IReadOnlyList<MeshTriangle3D> triangles = CollectMetricTrianglesAtDetailLevel(
+            element,
+            projectPoint,
+            toHost,
+            ViewDetailLevel.Medium,
+            maxTriangleCount,
+            out exceededBudget);
+
+        if (!exceededBudget && triangles.Count == 0)
+        {
+            triangles = CollectMetricTrianglesAtDetailLevel(
+                element,
+                projectPoint,
+                toHost,
+                ViewDetailLevel.Fine,
+                maxTriangleCount,
+                out exceededBudget);
+        }
+
+        if (exceededBudget)
+        {
+            triangles = CollectMetricTrianglesAtDetailLevel(
+                element,
+                projectPoint,
+                toHost,
+                ViewDetailLevel.Coarse,
+                maxTriangleCount,
+                out exceededBudget);
+        }
+
+        return triangles;
+    }
+
     private static IReadOnlyList<MeshTriangle3D> CollectMetricTriangles(
         Element element,
         Func<XYZ, Point2D> projectPoint,
