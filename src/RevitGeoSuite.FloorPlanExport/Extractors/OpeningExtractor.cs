@@ -1,19 +1,30 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.Verticals.Adapters;
+using RevitGeoSuite.Verticals.Geometry;
+using RevitGeoSuite.Verticals.Projection;
+using RevitGeoSuite.Verticals.Topology;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
 
 public sealed class OpeningExtractor
 {
     private const double StairLevelElevationToleranceFeet = 0.75d;
+    private const double FeetToMeters = 0.3048d;
+    private const double StairMouthVisibilityProximityMeters = 0.35d;
+    private static readonly GeometryFactory GeometryFactory = new();
     private static readonly string[] OpeningWidthParameterNames = { "Width", "幅" };
 
     private readonly Document _document;
@@ -73,6 +84,35 @@ public sealed class OpeningExtractor
         ICollection<string> warnings,
         string? viewName = null,
         bool skipLevelFilter = false)
+    {
+        return ExtractForLevel(
+            level,
+            levelId,
+            openingInstances,
+            unitFeatures,
+            geometryRepair,
+            warnings,
+            viewName,
+            skipLevelFilter,
+            stairs: null,
+            stairVisibilityResults: null,
+            nonParametricStairResults: null,
+            emitStairMouthOpenings: false);
+    }
+
+    internal IReadOnlyList<ExportLineString> ExtractForLevel(
+        Level level,
+        string levelId,
+        IReadOnlyList<FamilyInstance> openingInstances,
+        IReadOnlyList<ExportPolygon> unitFeatures,
+        GeometryRepairResult geometryRepair,
+        ICollection<string> warnings,
+        string? viewName,
+        bool skipLevelFilter,
+        IReadOnlyList<Stairs>? stairs,
+        IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults,
+        IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults,
+        bool emitStairMouthOpenings)
     {
         if (level is null)
         {
@@ -153,7 +193,325 @@ public sealed class OpeningExtractor
                 warnings);
         }
 
+        if (emitStairMouthOpenings)
+        {
+            ExtractStairMouthOpenings(
+                features,
+                seenGeometryKeys,
+                level,
+                levelId,
+                stairs,
+                stairVisibilityResults,
+                nonParametricStairResults,
+                viewName,
+                warnings);
+        }
+
         return features;
+    }
+
+    private void ExtractStairMouthOpenings(
+        List<ExportLineString> features,
+        HashSet<string> seenGeometryKeys,
+        Level level,
+        string levelId,
+        IReadOnlyList<Stairs>? stairs,
+        IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults,
+        IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults,
+        string? viewName,
+        ICollection<string> warnings)
+    {
+        List<VerticalSegment2D> existingSegments = new(features.Count);
+        for (int i = 0; i < features.Count; i++)
+        {
+            VerticalSegment2D? seg = RevitStairsAdapter.TryToVerticalSegment2D(features[i].LineString);
+            if (seg.HasValue)
+            {
+                existingSegments.Add(seg.Value);
+            }
+        }
+
+        double levelElevationMeters = level.ProjectElevation * FeetToMeters;
+        double minOpeningLength = _geometryRepairOptions.MinimumOpeningLengthMeters;
+
+        if (stairs != null)
+        {
+            foreach (Stairs stair in stairs)
+            {
+                if (stair == null || RevitShowcaseElementFilter.IsShowcaseElement(stair))
+                {
+                    continue;
+                }
+
+                if (stairVisibilityResults != null)
+                {
+                    if (!stairVisibilityResults.TryGetValue(stair.Id.Value, out IReadOnlyList<StairStoreyVisibilityResult>? entries) ||
+                        entries == null ||
+                        entries.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        StairStoreyVisibilityResult entry = entries[e];
+                        IReadOnlyList<PlannedStairMouthOpening> planned =
+                            entry.Visibility.StairProjection is StairFloorProjection projection
+                                ? StairExportFeaturePlanner.PlanMouthOpenings(
+                                    projection,
+                                    existingSegments,
+                                    minimumLengthMeters: minOpeningLength)
+                                : BuildFallbackRunEndpointMouths(
+                                    stair,
+                                    entry.MultistoryStorey,
+                                    levelElevationMeters,
+                                    existingSegments,
+                                    minOpeningLength,
+                                    warnings);
+
+                        EmitPlannedStairMouths(
+                            features,
+                            seenGeometryKeys,
+                            existingSegments,
+                            stair,
+                            entry.MultistoryStorey,
+                            entry.Visibility.Geometry,
+                            planned,
+                            levelId,
+                            viewName,
+                            warnings);
+                    }
+                }
+                else
+                {
+                    IReadOnlyList<PlannedStairMouthOpening> fallback = BuildFallbackRunEndpointMouths(
+                        stair,
+                        multistoryStorey: null,
+                        levelElevationMeters,
+                        existingSegments,
+                        minOpeningLength,
+                        warnings);
+                    EmitPlannedStairMouths(
+                        features,
+                        seenGeometryKeys,
+                        existingSegments,
+                        stair,
+                        multistoryStorey: null,
+                        visibleFootprintGeometry: null,
+                        fallback,
+                        levelId,
+                        viewName,
+                        warnings);
+                }
+            }
+        }
+
+        if (nonParametricStairResults != null)
+        {
+            for (int i = 0; i < nonParametricStairResults.Count; i++)
+            {
+                NonParametricStairVisibilityResult meshStair = nonParametricStairResults[i];
+                if (meshStair.Visibility.StairProjection is not StairFloorProjection meshProjection)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<PlannedStairMouthOpening> planned = StairExportFeaturePlanner.PlanMouthOpenings(
+                    meshProjection,
+                    existingSegments,
+                    minimumLengthMeters: minOpeningLength);
+                EmitPlannedStairMouths(
+                    features,
+                    seenGeometryKeys,
+                    existingSegments,
+                    meshStair.SourceElement,
+                    multistoryStorey: null,
+                    meshStair.Visibility.Geometry,
+                    planned,
+                    levelId,
+                    viewName,
+                    warnings);
+            }
+        }
+    }
+
+    private IReadOnlyList<PlannedStairMouthOpening> BuildFallbackRunEndpointMouths(
+        Stairs stair,
+        MultistoryStairStorey? multistoryStorey,
+        double levelElevationMeters,
+        IReadOnlyList<VerticalSegment2D> existingSegments,
+        double minimumLengthMeters,
+        ICollection<string> warnings)
+    {
+        ICollection<ElementId> runIds;
+        try
+        {
+            runIds = stair.GetStairsRuns();
+        }
+        catch (Exception)
+        {
+            return Array.Empty<PlannedStairMouthOpening>();
+        }
+
+        double linkZOffsetFeet = _sourceDescriptor.TransformToHost.OfPoint(XYZ.Zero).Z;
+        List<StairRunEndpointRecord> records = new();
+
+        double storeyShiftFeet = 0d;
+        if (multistoryStorey.HasValue &&
+            StairDrawingPieces.TryGetStairElevationSpanHostFeet(
+                stair,
+                point => _sourceDescriptor.TransformToHost.OfPoint(point),
+                storey: null,
+                out double protoBottomFeet,
+                out _))
+        {
+            storeyShiftFeet = (multistoryStorey.Value.BottomElevationFeet + linkZOffsetFeet) - protoBottomFeet;
+        }
+
+        foreach (ElementId runId in runIds)
+        {
+            if (_document.GetElement(runId) is not StairsRun run)
+            {
+                continue;
+            }
+
+            if (!TryGetRunEndpoints(run, out Point2D start, out Point2D end, out Point2D direction, warnings))
+            {
+                continue;
+            }
+
+            double widthMeters = run.ActualRunWidth * FeetToMeters;
+            if (widthMeters < minimumLengthMeters)
+            {
+                continue;
+            }
+
+            double baseMeters = (run.BaseElevation + linkZOffsetFeet + storeyShiftFeet) * FeetToMeters;
+            double topMeters = (run.TopElevation + linkZOffsetFeet + storeyShiftFeet) * FeetToMeters;
+            string runKey = string.IsNullOrWhiteSpace(run.UniqueId)
+                ? $"run-{run.Id.Value.ToString(CultureInfo.InvariantCulture)}"
+                : run.UniqueId;
+
+            records.Add(new StairRunEndpointRecord(
+                runKey,
+                new VerticalPoint2D(start.X, start.Y),
+                new VerticalPoint2D(end.X, end.Y),
+                new VerticalPoint2D(direction.X, direction.Y),
+                widthMeters,
+                baseMeters,
+                topMeters));
+        }
+
+        if (records.Count == 0)
+        {
+            return Array.Empty<PlannedStairMouthOpening>();
+        }
+
+        return StairExportFeaturePlanner.PlanFallbackRunEndpointMouths(
+            records,
+            levelElevationMeters,
+            existingSegments,
+            levelToleranceMeters: StairLevelElevationToleranceFeet * FeetToMeters,
+            minimumLengthMeters: minimumLengthMeters);
+    }
+
+    private void EmitPlannedStairMouths(
+        List<ExportLineString> target,
+        HashSet<string> seenGeometryKeys,
+        List<VerticalSegment2D> existingSegments,
+        Element sourceElement,
+        MultistoryStairStorey? multistoryStorey,
+        Geometry? visibleFootprintGeometry,
+        IReadOnlyList<PlannedStairMouthOpening> plannedMouths,
+        string levelId,
+        string? viewName,
+        ICollection<string> warnings)
+    {
+        if (plannedMouths.Count == 0)
+        {
+            return;
+        }
+
+        ExportElementMetadata metadata = _metadataProvider.GetElementMetadata(sourceElement, warnings);
+        int emittedPartIndex = 0;
+        for (int i = 0; i < plannedMouths.Count; i++)
+        {
+            PlannedStairMouthOpening mouth = plannedMouths[i];
+            if (!IsMouthNearVisibleFootprint(mouth.Segment, visibleFootprintGeometry))
+            {
+                continue;
+            }
+
+            LineString2D lineString = RevitStairsAdapter.ToLineString2D(mouth.Segment);
+            string geometryKey = BuildGeometryKey(lineString);
+            if (!seenGeometryKeys.Add(geometryKey))
+            {
+                continue;
+            }
+
+            existingSegments.Add(mouth.Segment);
+            string roleToken = mouth.Role == MouthRole.Exit ? "exit" : "entry";
+            string openingId = multistoryStorey.HasValue
+                ? DeterministicIdGenerator.CreateGuid(
+                    "opening.stair.mouth.ms",
+                    metadata.SourceDocumentKey,
+                    _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
+                    multistoryStorey.Value.BaseLevelId.ToString(CultureInfo.InvariantCulture),
+                    roleToken,
+                    mouth.RunId,
+                    levelId)
+                : DeterministicIdGenerator.CreateGuid(
+                    "opening.stair.mouth",
+                    metadata.SourceDocumentKey,
+                    _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                    sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
+                    roleToken,
+                    mouth.RunId,
+                    levelId);
+
+            string? revitKey = multistoryStorey.HasValue
+                ? RevitKey.CreateForMultistory(_modelKey, sourceElement.UniqueId, multistoryStorey.Value.BaseLevelId, emittedPartIndex)
+                : RevitKey.Create(_modelKey, sourceElement.UniqueId, emittedPartIndex);
+            emittedPartIndex++;
+
+            Dictionary<string, object?> attributes = new()
+            {
+                ["id"] = openingId,
+                [RevitKey.AttributeName] = revitKey,
+                ["category"] = OpeningFamilyRules.DefaultOpeningCategory,
+                ["level_id"] = levelId,
+                ["element_id"] = sourceElement.Id.Value,
+                ["is_snapped_to_outline"] = true,
+                ["is_elevator_door"] = false,
+                ["source_label"] = mouth.SourceLabel,
+                ["source_document_key"] = metadata.SourceDocumentKey,
+                ["source_document_name"] = metadata.SourceDocumentName,
+                ["has_persisted_export_id"] = false,
+                ["is_linked_source"] = _sourceDescriptor.IsLinkedSource,
+                ["source_link_instance_id"] = _sourceDescriptor.LinkInstanceId,
+                ["source_link_instance_name"] = _sourceDescriptor.LinkInstanceName,
+            };
+            SchemaAttributeMapper.ApplyMappings(
+                _schemaProfile,
+                SchemaLayerType.Opening,
+                attributes,
+                sourceElement,
+                viewName,
+                warnings);
+            target.Add(new ExportLineString(lineString, attributes));
+        }
+    }
+
+    private static bool IsMouthNearVisibleFootprint(VerticalSegment2D segment, Geometry? visibleFootprintGeometry)
+    {
+        if (visibleFootprintGeometry == null || visibleFootprintGeometry.IsEmpty)
+        {
+            return true;
+        }
+
+        NetTopologySuite.Geometries.Point midpoint = GeometryFactory.CreatePoint(new Coordinate(segment.Midpoint.X, segment.Midpoint.Y));
+        return visibleFootprintGeometry.Distance(midpoint) <= StairMouthVisibilityProximityMeters;
     }
 
 

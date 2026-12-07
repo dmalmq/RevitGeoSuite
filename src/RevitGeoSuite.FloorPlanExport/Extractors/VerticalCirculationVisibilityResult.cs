@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using Autodesk.Revit.DB;
 using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.Verticals.Projection;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
 
@@ -15,6 +17,7 @@ internal enum VerticalCirculationVisibilitySourceKind
     ConservativeComposite = 5,
     RawGeometry = 6,
     DrawingRule = 7,
+    MeshFallback = 8,
 }
 
 internal sealed class VerticalCirculationVisibilityResult
@@ -32,7 +35,8 @@ internal sealed class VerticalCirculationVisibilityResult
         Geometry geometry,
         VerticalCirculationVisibilityEvidence evidence,
         double overCoverageArea,
-        ExportPolygon? exportFeature = null)
+        ExportPolygon? exportFeature = null,
+        StairFloorProjection? stairProjection = null)
     {
         VisiblePolygons = visiblePolygons ?? throw new ArgumentNullException(nameof(visiblePolygons));
         if (visiblePolygons.Count == 0)
@@ -52,6 +56,7 @@ internal sealed class VerticalCirculationVisibilityResult
         Warning = NormalizeWarning(warning);
         OverCoverageArea = Math.Max(0d, overCoverageArea);
         ExportFeature = exportFeature;
+        StairProjection = stairProjection;
     }
 
     public IReadOnlyList<Polygon2D> VisiblePolygons { get; }
@@ -68,6 +73,7 @@ internal sealed class VerticalCirculationVisibilityResult
         VerticalCirculationVisibilitySourceKind.ConservativeComposite => "conservative-composite",
         VerticalCirculationVisibilitySourceKind.RawGeometry => "raw-fallback",
         VerticalCirculationVisibilitySourceKind.DrawingRule => "drawing-rule",
+        VerticalCirculationVisibilitySourceKind.MeshFallback => "mesh-fallback",
         _ => "unknown",
     };
 
@@ -86,6 +92,8 @@ internal sealed class VerticalCirculationVisibilityResult
     public string? Warning { get; }
 
     public ExportPolygon? ExportFeature { get; }
+
+    public StairFloorProjection? StairProjection { get; }
 
     internal Geometry Geometry { get; }
 
@@ -110,7 +118,8 @@ internal sealed class VerticalCirculationVisibilityResult
             Geometry,
             Evidence,
             OverCoverageArea,
-            exportFeature);
+            exportFeature,
+            StairProjection);
     }
 
     public VerticalCirculationVisibilityResult WithMaskApplied(
@@ -135,7 +144,8 @@ internal sealed class VerticalCirculationVisibilityResult
             geometry,
             Evidence,
             overCoverageArea,
-            ExportFeature);
+            ExportFeature,
+            StairProjection);
     }
 
     public VerticalCirculationVisibilityResult WithWarning(string warning)
@@ -153,7 +163,8 @@ internal sealed class VerticalCirculationVisibilityResult
             Geometry,
             Evidence,
             OverCoverageArea,
-            ExportFeature);
+            ExportFeature,
+            StairProjection);
     }
 
     public IReadOnlyDictionary<string, object?> BuildDebugAttributes()
@@ -239,4 +250,27 @@ internal sealed class StairStoreyVisibilityResult
     public MultistoryStairStorey? MultistoryStorey { get; }
 
     public StairFloorSide? FloorSide { get; }
+}
+
+internal sealed class NonParametricStairVisibilityResult
+{
+    public NonParametricStairVisibilityResult(
+        Element sourceElement,
+        VerticalCirculationVisibilityResult visibility,
+        double minElevationMeters,
+        double maxElevationMeters)
+    {
+        SourceElement = sourceElement ?? throw new ArgumentNullException(nameof(sourceElement));
+        Visibility = visibility ?? throw new ArgumentNullException(nameof(visibility));
+        MinElevationMeters = minElevationMeters;
+        MaxElevationMeters = maxElevationMeters;
+    }
+
+    public Element SourceElement { get; }
+
+    public VerticalCirculationVisibilityResult Visibility { get; }
+
+    public double MinElevationMeters { get; }
+
+    public double MaxElevationMeters { get; }
 }

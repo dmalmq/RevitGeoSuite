@@ -126,7 +126,8 @@ public sealed class ViewExportContextProvider
                         clipRegion,
                         linkReadFailures),
                     geometryView,
-                    CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion)));
+                    CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
+                    CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility)));
         }
 
         return contexts;
@@ -270,6 +271,29 @@ public sealed class ViewExportContextProvider
                 DoesStairOverlapLevel(stair, level, transformToHost: null))
             {
                 collected.Add(stair);
+            }
+        }
+
+        return collected;
+    }
+
+    private List<Element> CollectNonParametricStairsForLevel(
+        ViewPlan view,
+        Level level,
+        ClipRegion2D? clipRegion,
+        DocumentVerticalIndex hostIndex,
+        ViewVisibilityFilterState viewVisibility)
+    {
+        List<Element> collected = new();
+        double levelElevationMeters = level.ProjectElevation * FeetToMeters;
+        foreach (Element element in hostIndex.NonParametricStairs)
+        {
+            if (viewVisibility.IsHostElementVisible(element, checkCategoryVisibility: true) &&
+                IsElementInClipRegion(element, clipRegion) &&
+                TryGetElementZSpanMeters(element, finalTransform: null, out double minMeters, out double maxMeters) &&
+                VerticalSpanFilter.OverlapsLevel(minMeters, maxMeters, levelElevationMeters))
+            {
+                collected.Add(element);
             }
         }
 
@@ -487,7 +511,10 @@ public sealed class ViewExportContextProvider
                         CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, overrides, linkTransform, clipRegion),
                         isLinkVisible
                             ? CollectSlabOpeningsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
-                            : new List<Opening>()));
+                            : new List<Opening>(),
+                        isLinkVisible
+                            ? CollectNonParametricStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
+                            : new List<Element>()));
             }
             catch (Exception ex)
             {
@@ -545,6 +572,30 @@ public sealed class ViewExportContextProvider
                 DoesStairOverlapLevel(stair, hostLevel, linkTransform))
             {
                 collected.Add(stair);
+            }
+        }
+
+        return collected;
+    }
+
+    private List<Element> CollectNonParametricStairsInLink(
+        DocumentVerticalIndex linkedIndex,
+        Transform linkTransform,
+        Level hostLevel,
+        ClipRegion2D? clipRegion,
+        ViewVisibilityFilterState viewVisibility,
+        ElementId? linkedPhaseId)
+    {
+        List<Element> collected = new();
+        double levelElevationMeters = hostLevel.ProjectElevation * FeetToMeters;
+        foreach (Element element in linkedIndex.NonParametricStairs)
+        {
+            if (viewVisibility.IsLinkedElementVisible(element, linkedPhaseId, checkCategoryVisibility: true) &&
+                IsLinkedElementInClipRegion(element, linkTransform, clipRegion) &&
+                TryGetElementZSpanMeters(element, linkTransform, out double minMeters, out double maxMeters) &&
+                VerticalSpanFilter.OverlapsLevel(minMeters, maxMeters, levelElevationMeters))
+            {
+                collected.Add(element);
             }
         }
 
@@ -1240,7 +1291,32 @@ public sealed class ViewExportContextProvider
                               !RevitShowcaseElementFilter.IsShowcaseElement(opening))
             .ToList();
 
-        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings);
+        List<Element> nonParametricStairs = new();
+        foreach (DirectShape ds in new FilteredElementCollector(document)
+                     .OfClass(typeof(DirectShape))
+                     .WhereElementIsNotElementType()
+                     .Cast<DirectShape>())
+        {
+            if (!RevitShowcaseElementFilter.IsShowcaseElement(ds) &&
+                UnitExtractor.IsNonParametricStairElement(ds, zoneCatalog, overrides))
+            {
+                nonParametricStairs.Add(ds);
+            }
+        }
+
+        foreach (FamilyInstance instance in new FilteredElementCollector(document)
+                     .OfClass(typeof(FamilyInstance))
+                     .WhereElementIsNotElementType()
+                     .Cast<FamilyInstance>())
+        {
+            if (!RevitShowcaseElementFilter.IsShowcaseElement(instance) &&
+                UnitExtractor.IsNonParametricStairElement(instance, zoneCatalog, overrides))
+            {
+                nonParametricStairs.Add(instance);
+            }
+        }
+
+        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings, nonParametricStairs);
     }
 
     private sealed class DocumentVerticalIndex
@@ -1248,11 +1324,13 @@ public sealed class ViewExportContextProvider
         public DocumentVerticalIndex(
             IReadOnlyList<Stairs> stairs,
             IReadOnlyList<FamilyInstance> movingCirculation,
-            IReadOnlyList<Opening> slabOpenings)
+            IReadOnlyList<Opening> slabOpenings,
+            IReadOnlyList<Element> nonParametricStairs)
         {
             Stairs = stairs;
             MovingCirculation = movingCirculation;
             SlabOpenings = slabOpenings;
+            NonParametricStairs = nonParametricStairs;
         }
 
         public IReadOnlyList<Stairs> Stairs { get; }
@@ -1260,6 +1338,8 @@ public sealed class ViewExportContextProvider
         public IReadOnlyList<FamilyInstance> MovingCirculation { get; }
 
         public IReadOnlyList<Opening> SlabOpenings { get; }
+
+        public IReadOnlyList<Element> NonParametricStairs { get; }
     }
 
     /// <summary>

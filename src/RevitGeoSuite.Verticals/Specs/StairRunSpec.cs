@@ -20,7 +20,9 @@ public sealed class StairRunSpec
         double treadDepthMeters,
         bool isMonolithic = false,
         bool isWinder = false,
-        bool isCurved = false)
+        bool isCurved = false,
+        bool beginsWithRiser = true,
+        bool endsWithRiser = true)
     {
         RunId = string.IsNullOrWhiteSpace(runId)
             ? throw new ArgumentException("RunId is required.", nameof(runId))
@@ -35,6 +37,8 @@ public sealed class StairRunSpec
         IsMonolithic = isMonolithic;
         IsWinder = isWinder;
         IsCurved = isCurved;
+        BeginsWithRiser = beginsWithRiser;
+        EndsWithRiser = endsWithRiser;
     }
 
     public string RunId { get; }
@@ -60,4 +64,8 @@ public sealed class StairRunSpec
     public bool IsWinder { get; }
 
     public bool IsCurved { get; }
+
+    public bool BeginsWithRiser { get; }
+
+    public bool EndsWithRiser { get; }
 }

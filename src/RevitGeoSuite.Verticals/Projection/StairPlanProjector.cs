@@ -811,8 +811,12 @@ public static class StairPlanProjector
         int riserCount = run.RiserCount;
         if (riserCount >= 2)
         {
-            double step = length / riserCount;
-            for (int k = 1; k < riserCount; k++)
+            // When both BeginsWithRiser and EndsWithRiser are false, the run has an extra leading
+            // and trailing tread so all riserCount risers lie strictly inside (0, length).
+            int intervals = (!run.BeginsWithRiser && !run.EndsWithRiser) ? riserCount + 1 : riserCount;
+            int lastInteriorIndex = (!run.BeginsWithRiser && !run.EndsWithRiser) ? riserCount : riserCount - 1;
+            double step = length / intervals;
+            for (int k = 1; k <= lastInteriorIndex; k++)
             {
                 if (k == excludedRiserIndex)
                 {

@@ -9,8 +9,11 @@ public static class DetailCategory
 {
     public const string AttributeName = "category";
 
-    /// <summary>A stair step line, as in the Shinjuku reference GDB.</summary>
+    /// <summary>A stair step line matching the reference GDB convention.</summary>
     public const string Steps = "steps";
+
+    /// <summary>An architectural stair cut-plane break line emitted in CutPlane projection mode.</summary>
+    public const string BreakLine = "breakline";
 
     /// <summary>A model line whose line style could not be read.</summary>
     public const string Line = "line";
