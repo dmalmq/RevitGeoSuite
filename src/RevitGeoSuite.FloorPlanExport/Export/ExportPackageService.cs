@@ -342,9 +342,9 @@ public sealed class ExportPackageService
                     .ToList()))
             .ToList();
 
-        Bounds2D extent = FeatureBoundsCalculator.FromFeatures(session.Prepared.Views.SelectMany(view =>
+        Bounds2D extent = ToOutputCrs(session, FeatureBoundsCalculator.FromFeatures(session.Prepared.Views.SelectMany(view =>
             (view.LevelLayer?.Features ?? Array.Empty<IExportFeature>())
-                .Concat(view.UnitLayer?.Features ?? Array.Empty<IExportFeature>())));
+                .Concat(view.UnitLayer?.Features ?? Array.Empty<IExportFeature>()))));
         string title = string.IsNullOrWhiteSpace(session.OutputNamePrefix) ? session.SourceModelName : session.OutputNamePrefix.Trim();
         // QGIS restores a CRS from its WKT, not from an EPSG code alone.
         string? crsWkt = CoordinateSystemCatalog.TryGetDefinitionWkt(session.OutputEpsg, out string wkt) ? wkt : null;
@@ -410,6 +410,55 @@ public sealed class ExportPackageService
         });
 
         return projectPath;
+    }
+
+    /// <summary>
+    /// The prepared features stay in the model's shared coordinates; only the copies written to
+    /// disk are converted when the export converts to a target CRS. So the project's opening
+    /// extent is converted the same way, corner by corner, or left out if that fails.
+    /// </summary>
+    private static Bounds2D ToOutputCrs(PreparedExportSession session, Bounds2D bounds)
+    {
+        bool converts = session.CoordinateMode == CoordinateExportMode.ConvertToTargetCrs &&
+                        session.SourceEpsg.GetValueOrDefault() != session.TargetEpsg;
+        if (!converts || bounds.IsEmpty)
+        {
+            return bounds;
+        }
+
+        try
+        {
+            if (!CoordinateSystemCatalog.TryCreateSourceCoordinateSystem(
+                    session.SourceCoordinateSystemDefinition,
+                    session.SourceCoordinateSystemId,
+                    session.SourceEpsg,
+                    out ProjNet.CoordinateSystems.CoordinateSystem? source,
+                    out _) ||
+                source == null ||
+                !CoordinateSystemCatalog.TryCreateFromEpsg(session.TargetEpsg, out ProjNet.CoordinateSystems.CoordinateSystem? target) ||
+                target == null)
+            {
+                return Bounds2D.Empty;
+            }
+
+            Point2D[] corners =
+            {
+                new(bounds.MinX, bounds.MinY),
+                new(bounds.MaxX, bounds.MinY),
+                new(bounds.MaxX, bounds.MaxY),
+                new(bounds.MinX, bounds.MaxY),
+            };
+            Point2D[] projected = corners.Select(corner => CoordinateSystemCatalog.ReprojectPoint(corner, source, target)).ToArray();
+            return new Bounds2D(
+                projected.Min(point => point.X),
+                projected.Min(point => point.Y),
+                projected.Max(point => point.X),
+                projected.Max(point => point.Y));
+        }
+        catch (Exception)
+        {
+            return Bounds2D.Empty;
+        }
     }
 
     private static QgisLayerKind? ToQgisLayerKind(string layerName)
