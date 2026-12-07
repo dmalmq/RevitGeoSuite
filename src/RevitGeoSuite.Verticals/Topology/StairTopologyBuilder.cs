@@ -186,7 +186,8 @@ public static class StairTopologyBuilder
                 pr.Path.EndPoint,
                 pr.Spec.TopElevationMeters,
                 pr.Geometry,
-                pr.Spec.ActualRunWidthMeters);
+                pr.Spec.ActualRunWidthMeters,
+                excludeNode: matchedStart);
 
             if (matchedEnd is null)
             {
@@ -328,7 +329,8 @@ public static class StairTopologyBuilder
         VerticalPoint2D endpoint,
         double elevationMeters,
         NetTopologySuite.Geometries.Geometry runGeometry,
-        double runWidthMeters)
+        double runWidthMeters,
+        MutableNode? excludeNode = null)
     {
         double pointTolerance = Math.Max(0.5d * Math.Max(0.5d, runWidthMeters), 0.75d);
         Point endPt = NtsGeometryHelper.Factory.CreatePoint(new Coordinate(endpoint.X, endpoint.Y));
@@ -342,6 +344,11 @@ public static class StairTopologyBuilder
         for (int i = 0; i < candidates.Count; i++)
         {
             MutableNode c = candidates[i];
+            if (ReferenceEquals(c, excludeNode))
+            {
+                continue;
+            }
+
             if (Math.Abs(c.ElevationMeters - elevationMeters) > ElevationConnectionToleranceMeters)
             {
                 continue;

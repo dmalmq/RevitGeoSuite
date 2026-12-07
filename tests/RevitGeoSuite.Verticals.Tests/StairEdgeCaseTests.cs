@@ -322,6 +322,33 @@ public sealed class StairEdgeCaseTests
         Assert.True(arrivingArrow.RightBarb.End.X > 3.90d, $"Arriving arrow right barb X={arrivingArrow.RightBarb.End.X:F4} bled into departing mask [0, 3.90].");
     }
 
+    [Fact]
+    public void ShortLowRiseRun_DoesNotSelfLoopAndRetainsDistinctEntryAndExitMouths()
+    {
+        // 0.60 m long, 1.20 m wide, rising 0.20 m (<= 0.25 m elevation tolerance and <= 0.75 m horizontal tolerance).
+        StairSpec shortStep = StairTestFixtures.CreateStraightStair(
+            groupId: "single-step",
+            baseLevelId: "L1",
+            baseZ: 0d,
+            topLevelId: "L2",
+            topZ: 0.20d,
+            length: 0.60d,
+            width: 1.20d,
+            risers: 1);
+
+        StairTopology topo = StairTopologyBuilder.Build(shortStep);
+        Assert.Equal(StairKind.Straight, topo.StairKind);
+        Assert.Equal(2, topo.Nodes.Count);
+        StairTopologyEdge edge = Assert.Single(topo.Edges);
+        Assert.NotEqual(edge.FromNodeId, edge.ToNodeId);
+        Assert.Single(topo.Mouths, m => m.Role == MouthRole.Entry);
+        Assert.Single(topo.Mouths, m => m.Role == MouthRole.Exit);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(shortStep);
+        Assert.Single(floors[0].Mouths, m => m.Role == MouthRole.Entry);
+        Assert.Single(floors[1].Mouths, m => m.Role == MouthRole.Exit);
+    }
+
     private static StairRunSpec CreateQuarterArcRun(string runId, double startAngleRad, double endAngleRad, double baseZ, double topZ)
     {
         return CreateQuarterArcRunCentered(runId, 0d, 0d, startAngleRad, endAngleRad, baseZ, topZ);
