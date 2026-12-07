@@ -215,4 +215,93 @@ public sealed class StairMouthAndDetailPlannerTests
         Assert.Equal(0.0d, exit.Segment.End.X, 4);
         Assert.Equal(1.6d, exit.WidthMeters, 4);
     }
+
+    [Fact]
+    public void SnapMouthToOutline_MergesSplitCollinearBoundariesAndIgnoresPerpendicularSideWalls()
+    {
+        // 2.00 m stair mouth along x = 0.00, y in [0.00, 2.00].
+        VerticalSegment2D rawMouth = new VerticalSegment2D(
+            new VerticalPoint2D(0.00d, 0.00d),
+            new VerticalPoint2D(0.00d, 2.00d));
+
+        // Boundary segments:
+        // 1) A perpendicular side wall passing right through the mouth midpoint (distance 0!) -> MUST be ignored!
+        // 2) Two split room boundary segments along x = 0.08 m: [0.00, 1.00] and [1.00, 2.00] -> MUST merge into [0.00, 2.00]!
+        VerticalSegment2D[] boundaries =
+        {
+            new VerticalSegment2D(new VerticalPoint2D(-1.00d, 1.00d), new VerticalPoint2D(1.00d, 1.00d)),
+            new VerticalSegment2D(new VerticalPoint2D(0.08d, 0.00d), new VerticalPoint2D(0.08d, 1.00d)),
+            new VerticalSegment2D(new VerticalPoint2D(0.08d, 1.00d), new VerticalPoint2D(0.08d, 2.00d)),
+        };
+
+        (VerticalSegment2D snapped, bool wasSnapped) = StairExportFeaturePlanner.SnapMouthToOutline(
+            rawMouth,
+            boundaries,
+            maxSnapDistanceMeters: 0.25d);
+
+        Assert.True(wasSnapped);
+        Assert.Equal(2.00d, snapped.Length, 4);
+        Assert.Equal(0.08d, snapped.Start.X, 4);
+        Assert.Equal(0.08d, snapped.End.X, 4);
+        Assert.Equal(0.00d, snapped.Start.Y, 4);
+        Assert.Equal(2.00d, snapped.End.Y, 4);
+    }
+
+    [Fact]
+    public void SnapMouthToOutline_ShortCurvedChordFallsBackUnsnappedWithoutShrinkingMouth()
+    {
+        // 2.00 m curved stair mouth; nearby boundary only has a short 0.40 m tessellated chord.
+        VerticalSegment2D rawMouth = new VerticalSegment2D(
+            new VerticalPoint2D(0.00d, 0.00d),
+            new VerticalPoint2D(0.00d, 2.00d));
+
+        VerticalSegment2D shortChord = new VerticalSegment2D(
+            new VerticalPoint2D(0.05d, 0.80d),
+            new VerticalPoint2D(0.05d, 1.20d));
+
+        (VerticalSegment2D result, bool wasSnapped) = StairExportFeaturePlanner.SnapMouthToOutline(
+            rawMouth,
+            new[] { shortChord },
+            maxSnapDistanceMeters: 0.25d);
+
+        Assert.False(wasSnapped);
+        Assert.Equal(2.00d, result.Length, 4);
+        Assert.Equal(0.00d, result.Start.X, 4);
+    }
+
+    [Fact]
+    public void TryClipMouthToVisiblePolygons_PreservesPartiallySectionBoxClippedMouthWhenMidpointIsOutside()
+    {
+        // 2.00 m stair mouth along x = 0.00, y in [0.00, 2.00]; unclipped midpoint is at (0.00, 1.00).
+        VerticalSegment2D mouth = new VerticalSegment2D(
+            new VerticalPoint2D(0.00d, 0.00d),
+            new VerticalPoint2D(0.00d, 2.00d));
+
+        // Section-box-clipped visible stair polygon only covers y in [0.00, 0.60], so the unclipped
+        // midpoint (0.00, 1.00) is 0.40 m (> 0.35 m) outside the clipped footprint, while 0.60 m of
+        // the mouth lies directly on the visible footprint edge!
+        VerticalPolygon2D clippedFootprint = VerticalPolygon2D.FromRectangle(0.00d, 0.00d, 3.00d, 0.60d);
+
+        bool kept = StairExportFeaturePlanner.TryClipMouthToVisiblePolygons(
+            mouth,
+            new[] { clippedFootprint },
+            out VerticalSegment2D clippedMouth,
+            proximityToleranceMeters: 0.35d,
+            minimumLengthMeters: 0.05d);
+
+        Assert.True(kept);
+        Assert.InRange(clippedMouth.Length, 0.60d, 0.66d);
+        Assert.Equal(0.00d, clippedMouth.Start.Y, 4);
+
+        // A mouth completely outside the visible footprint (> 0.35 m away) is still rejected.
+        VerticalSegment2D outsideMouth = new VerticalSegment2D(
+            new VerticalPoint2D(0.00d, 1.20d),
+            new VerticalPoint2D(0.00d, 2.00d));
+        Assert.False(StairExportFeaturePlanner.TryClipMouthToVisiblePolygons(
+            outsideMouth,
+            new[] { clippedFootprint },
+            out _,
+            proximityToleranceMeters: 0.35d,
+            minimumLengthMeters: 0.05d));
+    }
 }

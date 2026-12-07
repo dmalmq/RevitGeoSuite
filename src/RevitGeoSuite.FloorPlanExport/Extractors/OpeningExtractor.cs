@@ -233,6 +233,17 @@ public sealed class OpeningExtractor
             }
         }
 
+        List<VerticalSegment2D> boundarySegments = new(snapSegments.Count);
+        for (int i = 0; i < snapSegments.Count; i++)
+        {
+            BoundarySegment b = snapSegments[i];
+            VerticalSegment2D seg = new(new VerticalPoint2D(b.Start.X, b.Start.Y), new VerticalPoint2D(b.End.X, b.End.Y));
+            if (seg.Length >= 0.01d)
+            {
+                boundarySegments.Add(seg);
+            }
+        }
+
         double levelElevationMeters = level.ProjectElevation * FeetToMeters;
         double minOpeningLength = _geometryRepairOptions.MinimumOpeningLengthMeters;
 
@@ -275,7 +286,7 @@ public sealed class OpeningExtractor
                             features,
                             seenGeometryKeys,
                             existingSegments,
-                            snapSegments,
+                            boundarySegments,
                             stair,
                             entry.MultistoryStorey,
                             entry.Visibility.Geometry,
@@ -298,7 +309,7 @@ public sealed class OpeningExtractor
                         features,
                         seenGeometryKeys,
                         existingSegments,
-                        snapSegments,
+                        boundarySegments,
                         stair,
                         multistoryStorey: null,
                         visibleFootprintGeometry: null,
@@ -328,7 +339,7 @@ public sealed class OpeningExtractor
                     features,
                     seenGeometryKeys,
                     existingSegments,
-                    snapSegments,
+                    boundarySegments,
                     meshStair.SourceElement,
                     multistoryStorey: null,
                     meshStair.Visibility.Geometry,
@@ -425,7 +436,7 @@ public sealed class OpeningExtractor
         List<ExportLineString> target,
         HashSet<string> seenGeometryKeys,
         List<VerticalSegment2D> existingSegments,
-        IReadOnlyList<BoundarySegment> snapSegments,
+        IReadOnlyList<VerticalSegment2D> boundarySegments,
         Element sourceElement,
         MultistoryStairStorey? multistoryStorey,
         Geometry? visibleFootprintGeometry,
@@ -449,12 +460,11 @@ public sealed class OpeningExtractor
                 continue;
             }
 
-            LineString2D rawLine = RevitStairsAdapter.ToLineString2D(visibleSegment);
-            SnapResult snapResult = SnapToClosestOutline(
-                rawLine,
-                snapSegments,
+            (VerticalSegment2D snappedSeg, bool wasSnapped) = StairExportFeaturePlanner.SnapMouthToOutline(
+                visibleSegment,
+                boundarySegments,
                 _geometryRepairOptions.OpeningSnapDistanceMeters);
-            LineString2D lineString = snapResult.Line;
+            LineString2D lineString = RevitStairsAdapter.ToLineString2D(snappedSeg);
             if (GetLineLength(lineString) < _geometryRepairOptions.MinimumOpeningLengthMeters)
             {
                 continue;
@@ -466,8 +476,7 @@ public sealed class OpeningExtractor
                 continue;
             }
 
-            VerticalSegment2D? finalSeg = RevitStairsAdapter.TryToVerticalSegment2D(lineString);
-            existingSegments.Add(finalSeg ?? visibleSegment);
+            existingSegments.Add(snappedSeg);
             string roleToken = mouth.Role == MouthRole.Exit ? "exit" : "entry";
             string openingId = multistoryStorey.HasValue
                 ? DeterministicIdGenerator.CreateGuid(
@@ -500,7 +509,7 @@ public sealed class OpeningExtractor
                 ["category"] = OpeningFamilyRules.DefaultOpeningCategory,
                 ["level_id"] = levelId,
                 ["element_id"] = sourceElement.Id.Value,
-                ["is_snapped_to_outline"] = snapResult.WasSnapped,
+                ["is_snapped_to_outline"] = wasSnapped,
                 ["is_elevator_door"] = false,
                 ["source_label"] = mouth.SourceLabel,
                 ["source_document_key"] = metadata.SourceDocumentKey,
@@ -533,17 +542,20 @@ public sealed class OpeningExtractor
             return segment.Length >= minimumLengthMeters;
         }
 
-        NetTopologySuite.Geometries.Point midpoint = GeometryFactory.CreatePoint(new Coordinate(segment.Midpoint.X, segment.Midpoint.Y));
-        if (visibleFootprintGeometry.Distance(midpoint) > StairMouthVisibilityProximityMeters)
-        {
-            return false;
-        }
-
         LineString line = GeometryFactory.CreateLineString(new[]
         {
             new Coordinate(segment.Start.X, segment.Start.Y),
             new Coordinate(segment.End.X, segment.End.Y),
         });
+
+        // Fast AABB reject followed by exact segment-to-footprint distance (NOT unclipped midpoint distance)
+        // so partially section-box-clipped stair mouths are preserved.
+        if (visibleFootprintGeometry.EnvelopeInternal.Distance(line.EnvelopeInternal) > StairMouthVisibilityProximityMeters ||
+            visibleFootprintGeometry.Distance(line) > StairMouthVisibilityProximityMeters)
+        {
+            return false;
+        }
+
         Geometry clipped;
         try
         {
