@@ -3,6 +3,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Geometry;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Validation;
+using RevitGeoSuite.Verticals.Projection;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -40,6 +41,19 @@ public sealed class FloorExportPreparationOptions
 
     /// <summary>The stair drawing rule's numbers, from the model's <c>gis-model.json</c>. Null uses the standard's.</summary>
     public StairDrawingSettings? StairDrawingSettings { get; set; }
+
+    /// <summary>
+    /// Stair 2D plan projection profile. Defaults to <see cref="StairProjectionProfile.ReferenceGdb"/>
+    /// (reference GDB overlap and 0.60 m step grid); <see cref="StairProjectionProfile.CutPlane"/>
+    /// opts into zero-overlap riser-snapped cuts with architectural break lines.
+    /// </summary>
+    public StairProjectionProfile StairProjectionProfile { get; set; } = StairProjectionProfile.ReferenceGdb;
+
+    /// <summary>
+    /// When true (default), emits stair entry/exit mouth segments as <c>opening</c> features aligned
+    /// to projected run endpoints without duplicating existing doors or emitting mid-flight junctions.
+    /// </summary>
+    public bool EmitStairMouthOpenings { get; set; } = true;
 
     /// <summary>
     /// Include list of unit categories to export. Empty or null exports every category.

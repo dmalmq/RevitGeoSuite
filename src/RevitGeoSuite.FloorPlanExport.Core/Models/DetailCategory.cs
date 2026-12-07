@@ -9,10 +9,10 @@ public static class DetailCategory
 {
     public const string AttributeName = "category";
 
-    /// <summary>A stair step line, as in the Shinjuku reference GDB.</summary>
+    /// <summary>A stair step line matching the reference GDB convention.</summary>
     public const string Steps = "steps";
 
-    /// <summary>A model line whose line style could not be read.</summary>
+    /// <summary>A model line whose line style could not be read, or a CutPlane stair break line.</summary>
     public const string Line = "line";
 
     /// <summary>The category of a model line drawn in <paramref name="lineStyleName"/>.</summary>

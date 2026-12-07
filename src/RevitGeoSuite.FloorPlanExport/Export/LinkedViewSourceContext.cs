@@ -21,7 +21,8 @@ public sealed class LinkedViewSourceContext
         IReadOnlyList<FamilyInstance> unsupportedOpenings,
         IReadOnlyList<CurveElement> detailCurves,
         IReadOnlyList<FamilyInstance>? columns = null,
-        IReadOnlyList<Opening>? slabOpenings = null)
+        IReadOnlyList<Opening>? slabOpenings = null,
+        IReadOnlyList<Element>? nonParametricStairs = null)
     {
         LinkInstance = linkInstance ?? throw new ArgumentNullException(nameof(linkInstance));
         LinkedDocument = linkedDocument ?? throw new ArgumentNullException(nameof(linkedDocument));
@@ -41,6 +42,7 @@ public sealed class LinkedViewSourceContext
         DetailCurves = detailCurves ?? throw new ArgumentNullException(nameof(detailCurves));
         Columns = columns ?? Array.Empty<FamilyInstance>();
         SlabOpenings = slabOpenings ?? Array.Empty<Opening>();
+        NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
     }
 
     public RevitLinkInstance LinkInstance { get; }
@@ -70,4 +72,6 @@ public sealed class LinkedViewSourceContext
     public IReadOnlyList<FamilyInstance> Columns { get; }
 
     public IReadOnlyList<Opening> SlabOpenings { get; }
+
+    public IReadOnlyList<Element> NonParametricStairs { get; }
 }

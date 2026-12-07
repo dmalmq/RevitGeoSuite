@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
@@ -13,6 +14,8 @@ using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.Verticals.Adapters;
+using RevitGeoSuite.Verticals.Projection;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
 
@@ -61,6 +64,12 @@ public sealed class DetailExtractor
         set => _stairVisibilityResolver.DrawingSettings = value ?? StairDrawingSettings.Default;
     }
 
+    /// <summary>Stair projection profile (<see cref="StairProjectionProfile.ReferenceGdb"/> default or <see cref="StairProjectionProfile.CutPlane"/> opt-in).</summary>
+    internal StairProjectionProfile StairProjectionProfile
+    {
+        set => _stairVisibilityResolver.ProjectionProfile = value;
+    }
+
     internal IReadOnlyList<ExportLineString> ExtractForLevel(
         Level level,
         string levelId,
@@ -71,7 +80,8 @@ public sealed class DetailExtractor
         ViewPlan? view = null,
         string? viewName = null,
         IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults = null,
-        bool skipLevelFilter = false)
+        bool skipLevelFilter = false,
+        IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults = null)
     {
         if (level is null)
         {
@@ -144,6 +154,16 @@ public sealed class DetailExtractor
         }
 
         features.AddRange(ExtractStairStepLines(stairs, levelId, geometryRepair, warnings, view, viewName, stairVisibilityResults));
+        if (nonParametricStairResults != null && nonParametricStairResults.Count > 0)
+        {
+            features.AddRange(ExtractNonParametricStairDetailLines(
+                nonParametricStairResults,
+                levelId,
+                geometryRepair,
+                warnings,
+                viewName));
+        }
+
         return features;
     }
 
@@ -348,6 +368,23 @@ public sealed class DetailExtractor
                     ? RevitKey.CreateForMultistory(_modelKey, stair.UniqueId, storey.Value.BaseLevelId)
                     : RevitKey.Create(_modelKey, stair.UniqueId);
 
+                if (stairVisibility?.StairProjection is StairFloorProjection projection)
+                {
+                    EmitProjectionDetailLines(
+                        features,
+                        stair,
+                        storey,
+                        projection,
+                        visibleFootprintMask,
+                        levelId,
+                        stairKey,
+                        viewName,
+                        stairVisibilityAttributes,
+                        geometryRepair,
+                        warnings);
+                    continue;
+                }
+
                 // A linked stair has no visibility result here, but its unit follows the drawing rule
                 // on the host view's level, so its step lines must too.
                 bool linkedUnderHostView = stairVisibility == null &&
@@ -408,6 +445,164 @@ public sealed class DetailExtractor
         }
 
         return features;
+    }
+
+    private IReadOnlyList<ExportLineString> ExtractNonParametricStairDetailLines(
+        IReadOnlyList<NonParametricStairVisibilityResult> nonParametricStairResults,
+        string levelId,
+        GeometryRepairResult geometryRepair,
+        ICollection<string> warnings,
+        string? viewName)
+    {
+        List<ExportLineString> features = new();
+        for (int i = 0; i < nonParametricStairResults.Count; i++)
+        {
+            NonParametricStairVisibilityResult entry = nonParametricStairResults[i];
+            if (entry.Visibility.StairProjection is not StairFloorProjection projection)
+            {
+                continue;
+            }
+
+            Geometry? visibleFootprintMask = entry.Visibility.VisiblePolygons.Count > 0
+                ? CreatePolygonMask(entry.Visibility.VisiblePolygons)
+                : null;
+            if (visibleFootprintMask == null || visibleFootprintMask.IsEmpty)
+            {
+                continue;
+            }
+
+            string? parentKey = RevitKey.Create(_modelKey, entry.SourceElement.UniqueId);
+            EmitProjectionDetailLines(
+                features,
+                entry.SourceElement,
+                storey: null,
+                projection,
+                visibleFootprintMask,
+                levelId,
+                parentKey,
+                viewName,
+                entry.Visibility.BuildDebugAttributes(),
+                geometryRepair,
+                warnings);
+        }
+
+        return features;
+    }
+
+    private void EmitProjectionDetailLines(
+        List<ExportLineString> features,
+        Element sourceElement,
+        MultistoryStairStorey? storey,
+        StairFloorProjection projection,
+        Geometry? visibleFootprintMask,
+        string levelId,
+        string? parentKey,
+        string? viewName,
+        IReadOnlyDictionary<string, object?>? stairVisibilityAttributes,
+        GeometryRepairResult geometryRepair,
+        ICollection<string> warnings)
+    {
+        IReadOnlyList<PlannedStairDetailLine> planned = StairExportFeaturePlanner.PlanDetailLines(
+            projection,
+            _geometryRepairOptions.MinimumOpeningLengthMeters);
+        if (planned.Count == 0)
+        {
+            return;
+        }
+
+        Geometry? breakLineMask = visibleFootprintMask != null && !visibleFootprintMask.IsEmpty
+            ? visibleFootprintMask.Buffer(0.02d)
+            : null;
+
+        List<LineString2D> riserSource = planned
+            .Where(l => l.Kind == StairDetailLineKind.Riser)
+            .Select(l => RevitStairsAdapter.ToLineString2D(l.Segment))
+            .ToList();
+        List<LineString2D> breakSource = planned
+            .Where(l => l.Kind == StairDetailLineKind.BreakLine)
+            .Select(l => RevitStairsAdapter.ToLineString2D(l.Segment))
+            .ToList();
+
+        int partIndex = 0;
+
+        if (riserSource.Count > 0 &&
+            TryClipRunStepLines(riserSource, visibleFootprintMask, geometryRepair, out List<LineString2D> clippedRisers))
+        {
+            for (int i = 0; i < clippedRisers.Count; i++)
+            {
+                long syntheticElementId = (sourceElement.Id.Value * 1000L) + (partIndex + 1);
+                string featureId = storey.HasValue
+                    ? DeterministicIdGenerator.CreateGuid(
+                        "detail.stair.step.ms",
+                        _sourceDocumentKey,
+                        _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                        sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
+                        storey.Value.BaseLevelId.ToString(CultureInfo.InvariantCulture),
+                        (partIndex + 1).ToString(CultureInfo.InvariantCulture),
+                        levelId)
+                    : BuildSyntheticId("detail.stair.step", syntheticElementId, levelId);
+                string? stepRevitKey = storey.HasValue
+                    ? RevitKey.CreateForMultistory(_modelKey, sourceElement.UniqueId, storey.Value.BaseLevelId, partIndex)
+                    : RevitKey.Create(_modelKey, sourceElement.UniqueId, partIndex);
+                partIndex++;
+
+                features.Add(
+                    CreateFeature(
+                        sourceElement,
+                        clippedRisers[i],
+                        featureId,
+                        levelId,
+                        "stair-step",
+                        stepRevitKey,
+                        DetailCategory.Steps,
+                        parentKey,
+                        viewName,
+                        warnings,
+                        stairVisibilityAttributes));
+            }
+        }
+
+        if (breakSource.Count > 0 &&
+            TryClipRunStepLines(breakSource, breakLineMask, geometryRepair, out List<LineString2D> clippedBreaks))
+        {
+            for (int i = 0; i < clippedBreaks.Count; i++)
+            {
+                string featureId = storey.HasValue
+                    ? DeterministicIdGenerator.CreateGuid(
+                        "detail.stair.break.ms",
+                        _sourceDocumentKey,
+                        _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                        sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
+                        storey.Value.BaseLevelId.ToString(CultureInfo.InvariantCulture),
+                        (i + 1).ToString(CultureInfo.InvariantCulture),
+                        levelId)
+                    : DeterministicIdGenerator.CreateGuid(
+                        "detail.stair.break",
+                        _sourceDocumentKey,
+                        _sourceDescriptor.LinkInstanceId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                        sourceElement.Id.Value.ToString(CultureInfo.InvariantCulture),
+                        (i + 1).ToString(CultureInfo.InvariantCulture),
+                        levelId);
+                string? breakRevitKey = storey.HasValue
+                    ? RevitKey.CreateForMultistory(_modelKey, sourceElement.UniqueId, storey.Value.BaseLevelId, partIndex)
+                    : RevitKey.Create(_modelKey, sourceElement.UniqueId, partIndex);
+                partIndex++;
+
+                features.Add(
+                    CreateFeature(
+                        sourceElement,
+                        clippedBreaks[i],
+                        featureId,
+                        levelId,
+                        "stair-break-line",
+                        breakRevitKey,
+                        DetailCategory.Line,
+                        parentKey,
+                        viewName,
+                        warnings,
+                        stairVisibilityAttributes));
+            }
+        }
     }
 
     /// <summary>

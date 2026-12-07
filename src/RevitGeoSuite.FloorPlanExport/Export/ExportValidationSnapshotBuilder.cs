@@ -60,7 +60,9 @@ public sealed class ExportValidationSnapshotBuilder
                     context.Level.Name,
                     features,
                     unsupportedOpenings,
-                    sourceStairsCount: context.Stairs.Count + context.LinkedSources.Sum(source => source.Stairs.Count),
+                    sourceStairsCount: context.Stairs.Count +
+                                       context.NonParametricStairs.Count +
+                                       context.LinkedSources.Sum(source => source.Stairs.Count + source.NonParametricStairs.Count),
                     sourceEscalatorCount: CountSourceFamilyUnits(context.FamilyUnits, "escalator") +
                                           context.LinkedSources.Sum(source => CountSourceFamilyUnits(source.FamilyUnits, "escalator")),
                     sourceElevatorCount: CountSourceFamilyUnits(context.FamilyUnits, "elevator") +

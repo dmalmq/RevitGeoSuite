@@ -20,6 +20,8 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.Verticals.Mesh;
+using RevitGeoSuite.Verticals.Projection;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
 
@@ -108,6 +110,12 @@ public sealed class UnitExtractor
     internal StairDrawingSettings StairDrawingSettings
     {
         set => _stairVisibilityResolver.DrawingSettings = value ?? StairDrawingSettings.Default;
+    }
+
+    /// <summary>Stair projection profile (<see cref="StairProjectionProfile.ReferenceGdb"/> default or <see cref="StairProjectionProfile.CutPlane"/> opt-in).</summary>
+    internal StairProjectionProfile StairProjectionProfile
+    {
+        set => _stairVisibilityResolver.ProjectionProfile = value;
     }
 
     /// <summary>
@@ -700,6 +708,79 @@ public sealed class UnitExtractor
         return _stairVisibilityResolver.TryResolveVisibleStairForSide(stairs, view, forcedSide, warnings, out result);
     }
 
+    internal Dictionary<StairStoreySlotKey, VerticalCirculationVisibilityResult> ResolveAllParametricStairsBatchVisibility(
+        IReadOnlyList<Stairs> stairsList,
+        IReadOnlyDictionary<long, IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)>> activeMultistoryStoreysByStairId,
+        ViewPlan? view)
+    {
+        return _stairVisibilityResolver.ResolveAllParametricStairsBatchByVerticals(
+            stairsList,
+            activeMultistoryStoreysByStairId,
+            view);
+    }
+
+    internal IReadOnlyList<NonParametricStairVisibilityResult> ResolveNonParametricStairsForLevel(
+        IReadOnlyList<Element> elements,
+        ViewPlan? view,
+        IReadOnlyList<KnownLevelElevation> knownLevels,
+        ICollection<string> warnings,
+        long sourceCacheKey = 0L,
+        IDictionary<(long SourceKey, long ElementId), MeshStairAnalysisResult>? analysisCache = null)
+    {
+        return _stairVisibilityResolver.ResolveNonParametricStairsForLevel(
+            elements,
+            view,
+            knownLevels,
+            warnings,
+            sourceCacheKey,
+            analysisCache);
+    }
+
+    internal bool TryCreateNonParametricStairUnit(
+        Element element,
+        IReadOnlyList<Polygon2D> polygons,
+        string levelId,
+        string? viewName,
+        ICollection<string> warnings,
+        out ExportPolygon? feature,
+        double? minZMeters = null,
+        double? maxZMeters = null)
+    {
+        feature = null;
+        if (element is null || RevitShowcaseElementFilter.IsShowcaseElement(element))
+        {
+            return false;
+        }
+
+        long elementId = element.Id.Value;
+        if (polygons == null || polygons.Count == 0)
+        {
+            warnings.Add($"Non-parametric stair {elementId} geometry could not be extracted.");
+            return false;
+        }
+
+        IReadOnlyList<Polygon2D> clippedPolygons = ClipPolygonsToSectionBox(polygons, $"Stairs {elementId}", warnings);
+        if (clippedPolygons.Count == 0)
+        {
+            return false;
+        }
+
+        feature = CreateFeature(
+            sourceElement: element,
+            polygons: clippedPolygons,
+            levelId: levelId,
+            zoneInfo: _zoneCatalog.StairsDefault,
+            sourceLabel: "stairs-mesh-fallback",
+            viewName: viewName,
+            warnings: warnings);
+
+        string? toLevel = minZMeters.HasValue && maxZMeters.HasValue
+            ? ResolveStairsToLevelFromHostSpanMeters(minZMeters.Value, maxZMeters.Value, levelId, warnings)
+            : null;
+        feature = WithDirection(feature, VerticalCirculation.Both, toLevel);
+        return true;
+    }
+
     internal VerticalCirculationVisibilityResult? ApplyStairOcclusionMask(
         Stairs stairs,
         VerticalCirculationVisibilityResult result,
@@ -707,6 +788,117 @@ public sealed class UnitExtractor
         ICollection<string> warnings)
     {
         return _stairVisibilityResolver.ApplyOcclusionMask(stairs, result, stairOcclusionMask, warnings);
+    }
+
+    /// <summary>
+    /// True when <paramref name="element"/> is a non-parametric stair candidate (<see cref="DirectShape"/>
+    /// in <c>OST_Stairs</c> or tagged as <c>"stairs"</c>, or a <see cref="FamilyInstance"/> such as
+    /// <c>GenericModel</c> / <c>OST_Stairs</c> whose resolved unit category is <c>"stairs"</c>).
+    /// </summary>
+    internal static bool IsNonParametricStairElement(
+        Element element,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string>? familyCategoryOverrides)
+    {
+        if (element == null || element is Stairs || zoneCatalog == null)
+        {
+            return false;
+        }
+
+        if (element is DirectShape directShape)
+        {
+            if (directShape.Category?.Id.Value == (long)BuiltInCategory.OST_Stairs)
+            {
+                return true;
+            }
+
+            string? kind = ReadElementStringParameter(directShape, VerticalCirculation.GisKindParameterName)
+                           ?? ReadElementStringParameter(directShape, GisSharedParameters.Category)
+                           ?? ReadElementStringParameter(directShape, GisSharedParameters.GisCategory);
+            return string.Equals(kind, "stairs", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (element is FamilyInstance familyInstance)
+        {
+            if (IsMovingCirculationFamilyInstance(familyInstance, zoneCatalog, familyCategoryOverrides))
+            {
+                return false;
+            }
+
+            if (familyInstance.Category?.Id.Value == (long)BuiltInCategory.OST_Stairs)
+            {
+                return true;
+            }
+
+            string? gisKind = GetGisKind(familyInstance);
+            if (string.Equals(gisKind, "stairs", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (TryGetStandardCategoryInfo(familyInstance, zoneCatalog, out ZoneInfo standardInfo))
+            {
+                return string.Equals(standardInfo.Category, "stairs", StringComparison.OrdinalIgnoreCase);
+            }
+
+            string familyName = GetFamilyName(familyInstance);
+            if (familyCategoryOverrides != null &&
+                familyCategoryOverrides.TryGetValue(familyName, out string? overrideCategory) &&
+                !string.IsNullOrWhiteSpace(overrideCategory))
+            {
+                return string.Equals(overrideCategory.Trim(), "stairs", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return zoneCatalog.TryGetFamilyInfo(familyName, out ZoneInfo catalogInfo) &&
+                   string.Equals(catalogInfo.Category, "stairs", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static string? ReadElementStringParameter(Element element, string parameterName)
+    {
+        Parameter? parameter = GisStandardStateReader.FindSharedParameter(element, parameterName, allowNameFallback: true);
+        string? value = parameter != null && parameter.StorageType == StorageType.String ? parameter.AsString() : null;
+        return string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
+    }
+
+    private string? ResolveStairsToLevelFromHostSpanMeters(
+        double minZMeters,
+        double maxZMeters,
+        string levelId,
+        ICollection<string> warnings)
+    {
+        Document? hostDocument = _sourceDescriptor.ProjectionProjectLocation.Document;
+        if (hostDocument == null)
+        {
+            return null;
+        }
+
+        Level? FindClosestHostLevel(double elevationMeters)
+        {
+            const double toleranceFeet = 0.45d / 0.3048d;
+            double targetFeet = elevationMeters / 0.3048d;
+            Level? best = null;
+            double bestDiff = double.PositiveInfinity;
+            foreach (Level candidate in new FilteredElementCollector(hostDocument).OfClass(typeof(Level)).Cast<Level>())
+            {
+                double diff = Math.Abs(candidate.ProjectElevation - targetFeet);
+                if (diff <= toleranceFeet && diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    best = candidate;
+                }
+            }
+
+            return best;
+        }
+
+        Level? bottomHost = FindClosestHostLevel(minZMeters);
+        Level? topHost = FindClosestHostLevel(maxZMeters);
+        string? bottomId = bottomHost != null ? _metadataProvider.GetReferencedLevelId(bottomHost, warnings)?.Trim() : null;
+        string? topId = topHost != null ? _metadataProvider.GetReferencedLevelId(topHost, warnings)?.Trim() : null;
+        return VerticalCirculation.ResolveToLevel(levelId, bottomId, topId);
     }
 
     public bool TryCreateFamilyUnit(
