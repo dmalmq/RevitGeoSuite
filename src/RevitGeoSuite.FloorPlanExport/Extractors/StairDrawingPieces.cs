@@ -44,6 +44,196 @@ internal static class StairDrawingPieces
     }
 
     /// <summary>
+    /// Expands a <see cref="MultistoryStairs"/> member into its individual placement storeys when
+    /// it spans more than one placement level. Returns false for regular single-storey stairs.
+    /// </summary>
+    public static bool TryExpandMultistoryStoreys(
+        Stairs stairs,
+        out IReadOnlyList<MultistoryStairStorey> storeys)
+    {
+        storeys = Array.Empty<MultistoryStairStorey>();
+        if (stairs == null ||
+            stairs.MultistoryStairsId == ElementId.InvalidElementId ||
+            stairs.Document.GetElement(stairs.MultistoryStairsId) is not MultistoryStairs group)
+        {
+            return false;
+        }
+
+        ICollection<ElementId> placementIds;
+        try
+        {
+            placementIds = group.GetStairsPlacementLevels(stairs);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (placementIds == null || placementIds.Count <= 1)
+        {
+            return false;
+        }
+
+        Document document = stairs.Document;
+        List<LevelElevationEntry> placementEntries = placementIds
+            .Select(id => document.GetElement(id) as Level)
+            .Where(level => level != null)
+            .Select(level => new LevelElevationEntry(level!.Id.Value, level.ProjectElevation))
+            .ToList();
+        if (placementEntries.Count <= 1)
+        {
+            return false;
+        }
+
+        List<LevelElevationEntry> allDocumentLevels = new FilteredElementCollector(document)
+            .OfClass(typeof(Level))
+            .Cast<Level>()
+            .Select(level => new LevelElevationEntry(level.Id.Value, level.ProjectElevation))
+            .ToList();
+
+        HashSet<long>? connectedIds = null;
+        try
+        {
+            ISet<ElementId>? connected = group.GetAllConnectedLevels();
+            if (connected != null && connected.Count > 0)
+            {
+                connectedIds = new HashSet<long>(connected.Select(id => id.Value));
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        double baseOffset = stairs.get_Parameter(BuiltInParameter.STAIRS_BASE_OFFSET)?.AsDouble() ?? 0d;
+        storeys = MultistoryStairStoreyResolver.ExpandStoreys(
+            placementEntries,
+            allDocumentLevels,
+            connectedIds,
+            stairs.Height,
+            baseOffset);
+        return storeys.Count > 1;
+    }
+
+    /// <summary>
+    /// Resolves every expanded storey of a multistory stair that starts or arrives on
+    /// <paramref name="view"/>'s level. On an intermediate floor, returns both the arriving storey
+    /// (<see cref="StairFloorSide.Upper"/>) and departing storey (<see cref="StairFloorSide.Lower"/>).
+    /// </summary>
+    public static IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)> ResolveActiveMultistoryStoreys(
+        Stairs stairs,
+        ViewPlan? view,
+        Func<XYZ, XYZ> toHost,
+        IReadOnlyList<MultistoryStairStorey> storeys)
+    {
+        Level? viewLevel = view?.GenLevel;
+        if (stairs == null || viewLevel == null || storeys == null || storeys.Count == 0)
+        {
+            return Array.Empty<(MultistoryStairStorey, StairFloorSide)>();
+        }
+
+        double linkZOffset = toHost(XYZ.Zero).Z;
+        return MultistoryStairStoreyResolver.ResolveActiveStoreysOnLevel(
+            storeys,
+            viewLevel.ProjectElevation,
+            linkZOffset,
+            elevation => SitsOnAnyLevel(stairs.Document, elevation, toHost),
+            LevelToleranceFeet);
+    }
+
+    /// <summary>
+    /// Computes the stair's vertical span [bottomFeet, topFeet] in host project coordinates,
+    /// using the expanded storey when supplied, otherwise the stair's parametric base/height or bbox.
+    /// </summary>
+    public static bool TryGetStairElevationSpanHostFeet(
+        Stairs stairs,
+        Func<XYZ, XYZ> toHost,
+        MultistoryStairStorey? storey,
+        out double bottomFeet,
+        out double topFeet)
+    {
+        bottomFeet = 0d;
+        topFeet = 0d;
+        if (stairs == null)
+        {
+            return false;
+        }
+
+        if (storey.HasValue)
+        {
+            double linkZOffset = toHost(XYZ.Zero).Z;
+            bottomFeet = storey.Value.BottomElevationFeet + linkZOffset;
+            topFeet = storey.Value.TopElevationFeet + linkZOffset;
+            if (topFeet < bottomFeet)
+            {
+                (bottomFeet, topFeet) = (topFeet, bottomFeet);
+            }
+
+            return true;
+        }
+
+        if (TryGetHostLevelElevation(stairs, BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, toHost, out double baseLevel))
+        {
+            double baseOffset = stairs.get_Parameter(BuiltInParameter.STAIRS_BASE_OFFSET)?.AsDouble() ?? 0d;
+            bottomFeet = baseLevel + baseOffset;
+            if (stairs.Height > LevelToleranceFeet)
+            {
+                topFeet = bottomFeet + stairs.Height;
+                return true;
+            }
+
+            if (TryGetHostLevelElevation(stairs, BuiltInParameter.STAIRS_TOP_LEVEL_PARAM, toHost, out double topLevel))
+            {
+                double topOffset = stairs.get_Parameter(BuiltInParameter.STAIRS_TOP_OFFSET)?.AsDouble() ?? 0d;
+                topFeet = topLevel + topOffset;
+                if (topFeet < bottomFeet)
+                {
+                    (bottomFeet, topFeet) = (topFeet, bottomFeet);
+                }
+
+                return true;
+            }
+        }
+
+        BoundingBoxXYZ? box;
+        try
+        {
+            box = stairs.get_BoundingBox(null);
+        }
+        catch (Exception)
+        {
+            box = null;
+        }
+
+        if (box == null)
+        {
+            return false;
+        }
+
+        Transform boxTransform = box.Transform ?? Transform.Identity;
+        double minZ = double.MaxValue;
+        double maxZ = double.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            XYZ localCorner = new(
+                (i & 1) != 0 ? box.Max.X : box.Min.X,
+                (i & 2) != 0 ? box.Max.Y : box.Min.Y,
+                (i & 4) != 0 ? box.Max.Z : box.Min.Z);
+            XYZ hostCorner = toHost(boxTransform.OfPoint(localCorner));
+            if (hostCorner.Z < minZ) minZ = hostCorner.Z;
+            if (hostCorner.Z > maxZ) maxZ = hostCorner.Z;
+        }
+
+        if (maxZ < minZ)
+        {
+            return false;
+        }
+
+        bottomFeet = minZ;
+        topFeet = maxZ;
+        return true;
+    }
+
+    /// <summary>
     /// A run on its own, for the runs of a stair that <see cref="TryRead"/> cannot read as one
     /// walking path, so their step lines still follow the rule's grid.
     /// </summary>

@@ -359,4 +359,18 @@ public sealed class GisDriftHostScopeTests
         Assert.Same(file, scope.File);
         Assert.Empty(scope.Problems);
     }
+
+    [Fact]
+    public void MultistoryStairKeyMatchesItsUnderlyingElementUniqueId()
+    {
+        string msKey = RevitKey.CreateForMultistory(Host, "u-stair", 101L)!;
+        GisDriftFile file = File(
+            new[] { Row(msKey, "u-stair", "East Stairs") },
+            Array.Empty<GisDriftShape>());
+
+        GisDriftHostScope scope = GisDriftHostScope.Of(file, Host);
+
+        Assert.Same(file, scope.File);
+        Assert.Empty(scope.Problems);
+    }
 }

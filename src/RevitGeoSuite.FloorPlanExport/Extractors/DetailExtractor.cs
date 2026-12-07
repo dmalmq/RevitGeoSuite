@@ -70,7 +70,7 @@ public sealed class DetailExtractor
         ICollection<string> warnings,
         ViewPlan? view = null,
         string? viewName = null,
-        IReadOnlyDictionary<long, VerticalCirculationVisibilityResult>? stairVisibilityResults = null,
+        IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults = null,
         bool skipLevelFilter = false)
     {
         if (level is null)
@@ -149,7 +149,7 @@ public sealed class DetailExtractor
 
     private HashSet<ElementId> CollectInvisibleStairCurveIds(
         IReadOnlyList<Stairs> stairs,
-        IReadOnlyDictionary<long, VerticalCirculationVisibilityResult>? stairVisibilityResults)
+        IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults)
     {
         HashSet<ElementId> invisibleStairCurveIds = new();
         if (stairs.Count == 0)
@@ -162,9 +162,10 @@ public sealed class DetailExtractor
             bool isShowcase = RevitShowcaseElementFilter.IsShowcaseElement(stair);
             bool isInvisible = isShowcase ||
                                (stairVisibilityResults != null &&
-                                (!stairVisibilityResults.TryGetValue(stair.Id.Value, out VerticalCirculationVisibilityResult? result) ||
-                                 result == null ||
-                                 result.VisiblePolygons.Count == 0));
+                                (!stairVisibilityResults.TryGetValue(stair.Id.Value, out IReadOnlyList<StairStoreyVisibilityResult>? results) ||
+                                 results == null ||
+                                 results.Count == 0 ||
+                                 !results.Any(entry => entry.Visibility.VisiblePolygons.Count > 0)));
             if (!isInvisible)
             {
                 continue;
@@ -270,7 +271,7 @@ public sealed class DetailExtractor
         ICollection<string> warnings,
         ViewPlan? view,
         string? viewName,
-        IReadOnlyDictionary<long, VerticalCirculationVisibilityResult>? stairVisibilityResults)
+        IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults)
     {
         List<ExportLineString> features = new();
         foreach (Stairs stair in stairs)
@@ -280,76 +281,128 @@ public sealed class DetailExtractor
                 continue;
             }
 
-            VerticalCirculationVisibilityResult? stairVisibility = null;
-            Geometry? visibleFootprintMask = null;
+            List<(MultistoryStairStorey? Storey, StairFloorSide? Side, VerticalCirculationVisibilityResult? Visibility)> storeyTargets = new();
             if (stairVisibilityResults != null)
             {
-                if (!stairVisibilityResults.TryGetValue(stair.Id.Value, out stairVisibility))
+                if (!stairVisibilityResults.TryGetValue(stair.Id.Value, out IReadOnlyList<StairStoreyVisibilityResult>? entries) ||
+                    entries == null ||
+                    entries.Count == 0)
                 {
                     continue;
                 }
 
-                visibleFootprintMask = CreatePolygonMask(stairVisibility.VisiblePolygons);
-                if (visibleFootprintMask == null || visibleFootprintMask.IsEmpty)
+                for (int e = 0; e < entries.Count; e++)
                 {
-                    continue;
+                    storeyTargets.Add((entries[e].MultistoryStorey, entries[e].FloorSide, entries[e].Visibility));
                 }
             }
-            else if (view != null &&
-                     DocumentComparer.IsSameDocument(view.Document, _document) &&
-                     _stairVisibilityResolver.TryResolveVisibleStair(
-                         stair,
-                         view,
-                         warnings,
-                         out stairVisibility) &&
-                     stairVisibility.VisiblePolygons.Count > 0)
+            else if (StairDrawingPieces.TryExpandMultistoryStoreys(stair, out IReadOnlyList<MultistoryStairStorey> allStoreys))
             {
-                visibleFootprintMask = CreatePolygonMask(stairVisibility.VisiblePolygons);
+                IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)> activeStoreys =
+                    StairDrawingPieces.ResolveActiveMultistoryStoreys(
+                        stair,
+                        view,
+                        point => _sourceDescriptor.TransformToHost.OfPoint(point),
+                        allStoreys);
+                for (int s = 0; s < activeStoreys.Count; s++)
+                {
+                    (MultistoryStairStorey storey, StairFloorSide side) = activeStoreys[s];
+                    VerticalCirculationVisibilityResult? resolved = null;
+                    if (view != null &&
+                        DocumentComparer.IsSameDocument(view.Document, _document) &&
+                        _stairVisibilityResolver.TryResolveVisibleStairForSide(stair, view, side, warnings, out VerticalCirculationVisibilityResult? candidate) &&
+                        candidate.VisiblePolygons.Count > 0)
+                    {
+                        resolved = candidate;
+                    }
+
+                    storeyTargets.Add((storey, side, resolved));
+                }
+            }
+            else
+            {
+                VerticalCirculationVisibilityResult? resolved = null;
+                if (view != null &&
+                    DocumentComparer.IsSameDocument(view.Document, _document) &&
+                    _stairVisibilityResolver.TryResolveVisibleStair(stair, view, warnings, out VerticalCirculationVisibilityResult? candidate) &&
+                    candidate.VisiblePolygons.Count > 0)
+                {
+                    resolved = candidate;
+                }
+
+                storeyTargets.Add((null, null, resolved));
             }
 
-            IReadOnlyDictionary<string, object?>? stairVisibilityAttributes = stairVisibility?.BuildDebugAttributes();
-            string? stairKey = RevitKey.Create(_modelKey, stair.UniqueId);
-
-            // A linked stair has no visibility result here, but its unit follows the drawing rule
-            // on the host view's level, so its step lines must too.
-            bool linkedUnderHostView = stairVisibility == null &&
-                                       view != null &&
-                                       !DocumentComparer.IsSameDocument(view.Document, _document);
-            bool ruleDrawsFloor = stairVisibility?.SourceKind == VerticalCirculationVisibilitySourceKind.DrawingRule ||
-                                  linkedUnderHostView;
-            foreach (IGrouping<StairPathPiece, StairStepLine> runLines in BuildStepLines(stair, view, ruleDrawsFloor)
-                         .GroupBy(line => line.Run))
+            foreach ((MultistoryStairStorey? storey, StairFloorSide? forcedSide, VerticalCirculationVisibilityResult? stairVisibility) in storeyTargets)
             {
-                if (runLines.Key.Key == null || _document.GetElement(runLines.Key.Key) is not StairsRun run)
+                Geometry? visibleFootprintMask = stairVisibility != null && stairVisibility.VisiblePolygons.Count > 0
+                    ? CreatePolygonMask(stairVisibility.VisiblePolygons)
+                    : null;
+                if (stairVisibilityResults != null && (visibleFootprintMask == null || visibleFootprintMask.IsEmpty))
                 {
                     continue;
                 }
 
-                if (!TryClipRunStepLines(
-                        runLines.Select(line => line.Line).ToList(),
-                        visibleFootprintMask,
-                        geometryRepair,
-                        out List<LineString2D> clipped))
-                {
-                    continue;
-                }
+                IReadOnlyDictionary<string, object?>? stairVisibilityAttributes = stairVisibility?.BuildDebugAttributes();
+                string? stairKey = storey.HasValue
+                    ? RevitKey.CreateForMultistory(_modelKey, stair.UniqueId, storey.Value.BaseLevelId)
+                    : RevitKey.Create(_modelKey, stair.UniqueId);
 
-                for (int i = 0; i < clipped.Count; i++)
+                // A linked stair has no visibility result here, but its unit follows the drawing rule
+                // on the host view's level, so its step lines must too.
+                bool linkedUnderHostView = stairVisibility == null &&
+                                           view != null &&
+                                           !DocumentComparer.IsSameDocument(view.Document, _document);
+                bool ruleDrawsFloor = stairVisibility?.SourceKind == VerticalCirculationVisibilitySourceKind.DrawingRule ||
+                                      linkedUnderHostView ||
+                                      forcedSide.HasValue;
+                foreach (IGrouping<StairPathPiece, StairStepLine> runLines in BuildStepLines(stair, view, ruleDrawsFloor, forcedSide)
+                             .GroupBy(line => line.Run))
                 {
-                    long syntheticElementId = (run.Id.Value * 1000L) + (i + 1);
-                    features.Add(
-                        CreateFeature(
-                            run,
-                            clipped[i],
-                            BuildSyntheticId("detail.stair.step", syntheticElementId, levelId),
-                            levelId,
-                            "stair-step",
-                            RevitKey.Create(_modelKey, run.UniqueId, i),
-                            DetailCategory.Steps,
-                            stairKey,
-                            viewName,
-                            warnings,
-                            stairVisibilityAttributes));
+                    if (runLines.Key.Key == null || _document.GetElement(runLines.Key.Key) is not StairsRun run)
+                    {
+                        continue;
+                    }
+
+                    if (!TryClipRunStepLines(
+                            runLines.Select(line => line.Line).ToList(),
+                            visibleFootprintMask,
+                            geometryRepair,
+                            out List<LineString2D> clipped))
+                    {
+                        continue;
+                    }
+
+                    for (int i = 0; i < clipped.Count; i++)
+                    {
+                        long syntheticElementId = (run.Id.Value * 1000L) + (i + 1);
+                        string featureId = storey.HasValue
+                            ? DeterministicIdGenerator.CreateGuid(
+                                "detail.stair.step.ms",
+                                _sourceDocumentKey,
+                                _sourceDescriptor.LinkInstanceId?.ToString() ?? string.Empty,
+                                run.Id.Value.ToString(),
+                                storey.Value.BaseLevelId.ToString(),
+                                (i + 1).ToString(),
+                                levelId)
+                            : BuildSyntheticId("detail.stair.step", syntheticElementId, levelId);
+                        string? stepRevitKey = storey.HasValue
+                            ? RevitKey.CreateForMultistory(_modelKey, run.UniqueId, storey.Value.BaseLevelId, i)
+                            : RevitKey.Create(_modelKey, run.UniqueId, i);
+                        features.Add(
+                            CreateFeature(
+                                run,
+                                clipped[i],
+                                featureId,
+                                levelId,
+                                "stair-step",
+                                stepRevitKey,
+                                DetailCategory.Steps,
+                                stairKey,
+                                viewName,
+                                warnings,
+                                stairVisibilityAttributes));
+                    }
                 }
             }
         }
@@ -366,13 +419,17 @@ public sealed class DetailExtractor
     /// start, so its runs do not share one grid. Revit's own treads are never
     /// drawn: the reference GDBs draw steps at the standard spacing, not tread by tread.
     /// </summary>
-    private IReadOnlyList<StairStepLine> BuildStepLines(Stairs stair, ViewPlan? view, bool ruleDrawsFloor)
+    private IReadOnlyList<StairStepLine> BuildStepLines(
+        Stairs stair,
+        ViewPlan? view,
+        bool ruleDrawsFloor,
+        StairFloorSide? forcedSide = null)
     {
         StairDrawingSettings settings = _stairVisibilityResolver.DrawingSettings ?? StairDrawingSettings.Default;
         if (StairDrawingPieces.TryRead(stair, ProjectPoint, out IReadOnlyList<StairPathPiece> pieces))
         {
             StairDrawingRule rule = new(pieces);
-            StairFloorSide? side = ruleDrawsFloor ? _stairVisibilityResolver.ResolveDrawingRuleSide(stair, view) : null;
+            StairFloorSide? side = ruleDrawsFloor ? (forcedSide ?? _stairVisibilityResolver.ResolveDrawingRuleSide(stair, view)) : null;
             return side == null ? rule.BuildAllStepLines(settings) : rule.BuildStepLines(side.Value, settings);
         }
 

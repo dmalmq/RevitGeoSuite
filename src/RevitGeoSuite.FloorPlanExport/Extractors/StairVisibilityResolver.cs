@@ -79,18 +79,31 @@ internal sealed class StairVisibilityResolver
         ICollection<string> warnings,
         out VerticalCirculationVisibilityResult result)
     {
+        return TryResolveVisibleStairForSide(stairs, view, forcedDrawingRuleSide: null, warnings, out result);
+    }
+
+    public bool TryResolveVisibleStairForSide(
+        Stairs stairs,
+        ViewPlan? view,
+        StairFloorSide? forcedDrawingRuleSide,
+        ICollection<string> warnings,
+        out VerticalCirculationVisibilityResult result)
+    {
         result = null!;
         if (stairs == null)
         {
             return false;
         }
 
-        bool useSectionBoxClipOnly = CurrentGeometryView != null;
-        if (!useSectionBoxClipOnly && TryResolveByDrawingRule(stairs, view, out result))
+        // Run the parametric drawing rule FIRST for native Stairs regardless of whether 3D
+        // section-box mode (CurrentGeometryView != null) is active; fall back to section-box /
+        // view-based extraction only when parametric extraction is unavailable or fails.
+        if (TryResolveByDrawingRule(stairs, view, forcedDrawingRuleSide, out result))
         {
             return true;
         }
 
+        bool useSectionBoxClipOnly = CurrentGeometryView != null;
         VerticalCirculationVisibilityEvidence evidence = useSectionBoxClipOnly
             ? VerticalCirculationVisibilityEvidence.Empty
             : ExtractEvidence(stairs, view);
@@ -145,7 +158,7 @@ internal sealed class StairVisibilityResolver
     /// <summary>The floor of the stair a view shows under the drawing rule, or null where the rule does not apply.</summary>
     internal StairFloorSide? ResolveDrawingRuleSide(Stairs stairs, ViewPlan? view)
     {
-        return DrawingSettings == null || CurrentGeometryView != null
+        return DrawingSettings == null
             ? null
             : StairDrawingPieces.ResolveSide(stairs, view, _transformPointToHost);
     }
@@ -153,10 +166,16 @@ internal sealed class StairVisibilityResolver
     private bool TryResolveByDrawingRule(
         Stairs stairs,
         ViewPlan? view,
+        StairFloorSide? forcedSide,
         out VerticalCirculationVisibilityResult result)
     {
         result = null!;
-        StairFloorSide? side = ResolveDrawingRuleSide(stairs, view);
+        if (DrawingSettings == null)
+        {
+            return false;
+        }
+
+        StairFloorSide? side = forcedSide ?? ResolveDrawingRuleSide(stairs, view);
         if (side == null ||
             !StairDrawingPieces.TryRead(stairs, _projectPoint, out IReadOnlyList<StairPathPiece> pieces))
         {
@@ -164,7 +183,7 @@ internal sealed class StairVisibilityResolver
         }
 
         StairDrawingRule rule = new(pieces);
-        IReadOnlyList<Polygon2D> polygons = rule.BuildFloorPolygons(side.Value, DrawingSettings!);
+        IReadOnlyList<Polygon2D> polygons = rule.BuildFloorPolygons(side.Value, DrawingSettings);
         List<Geometry> geometries = polygons
             .Select(ToNtsGeometry)
             .Where(geometry => geometry != null && !geometry.IsEmpty)

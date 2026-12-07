@@ -33,6 +33,13 @@ public static class RevitKey
     /// <summary>Joins a linked model's key and the UniqueId of the link instance it is placed by.</summary>
     public const char LinkSeparator = '@';
 
+    /// <summary>
+    /// Suffix marker appended inside <c>parts[1]</c> (<c>UniqueId:ms&lt;BaseLevelId&gt;</c>) for
+    /// expanded <c>MultistoryStairs</c> storeys so <see cref="TryParse"/> stays unchanged and
+    /// lower/upper floor exports of each storey pair 1:1.
+    /// </summary>
+    public const string MultistoryPrefix = ":ms";
+
     private const string DocumentKeyPrefix = "doc:";
 
     /// <summary>The model part of a key: the stable model id, or the document key without one.</summary>
@@ -165,6 +172,107 @@ public static class RevitKey
             uniqueId!.Trim(),
             Separator.ToString(),
             partIndex.ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Qualifies an element's UniqueId for one storey of a <c>MultistoryStairs</c> element as
+    /// <c>UniqueId:ms&lt;BaseLevelId&gt;</c>. Idempotent if already qualified.
+    /// </summary>
+    public static string QualifyForMultistory(string uniqueId, long baseLevelId)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueId))
+        {
+            throw new ArgumentException("A non-empty UniqueId is required.", nameof(uniqueId));
+        }
+
+        string trimmed = uniqueId.Trim();
+        if (TrySplitMultistoryUniqueId(trimmed, out string baseUniqueId, out _))
+        {
+            trimmed = baseUniqueId;
+        }
+
+        return string.Concat(trimmed, MultistoryPrefix, baseLevelId.ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Creates a <see cref="TryParse"/>-compatible multistory stair key
+    /// <c>model|UniqueId:ms&lt;BaseLevelId&gt;|part</c>.
+    /// </summary>
+    public static string? CreateForMultistory(string? modelKey, string? uniqueId, long baseLevelId, int partIndex = 0)
+    {
+        if (string.IsNullOrWhiteSpace(modelKey) || string.IsNullOrWhiteSpace(uniqueId))
+        {
+            return null;
+        }
+
+        return Create(modelKey, QualifyForMultistory(uniqueId!, baseLevelId), partIndex);
+    }
+
+    /// <summary>
+    /// Splits a multistory-qualified UniqueId (<c>UniqueId:ms&lt;BaseLevelId&gt;</c>) into its
+    /// underlying element UniqueId and base level id.
+    /// </summary>
+    public static bool TrySplitMultistoryUniqueId(string? uniqueIdPart, out string baseUniqueId, out long baseLevelId)
+    {
+        baseUniqueId = string.Empty;
+        baseLevelId = 0L;
+        if (string.IsNullOrWhiteSpace(uniqueIdPart))
+        {
+            return false;
+        }
+
+        string trimmed = uniqueIdPart!.Trim();
+        int markerIndex = trimmed.LastIndexOf(MultistoryPrefix, StringComparison.Ordinal);
+        if (markerIndex <= 0)
+        {
+            return false;
+        }
+
+        string levelToken = trimmed.Substring(markerIndex + MultistoryPrefix.Length);
+        if (levelToken.Length == 0 ||
+            !long.TryParse(levelToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedLevelId))
+        {
+            return false;
+        }
+
+        baseUniqueId = trimmed.Substring(0, markerIndex);
+        baseLevelId = parsedLevelId;
+        return baseUniqueId.Length > 0;
+    }
+
+    /// <summary>
+    /// Returns the underlying element UniqueId with any <c>:ms&lt;BaseLevelId&gt;</c> suffix removed.
+    /// </summary>
+    public static string BaseUniqueIdOf(string? uniqueIdPart)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueIdPart))
+        {
+            return string.Empty;
+        }
+
+        return TrySplitMultistoryUniqueId(uniqueIdPart, out string baseUniqueId, out _)
+            ? baseUniqueId
+            : uniqueIdPart!.Trim();
+    }
+
+    /// <summary>
+    /// Parses a full multistory key <c>model|UniqueId:ms&lt;BaseLevelId&gt;|part</c>.
+    /// </summary>
+    public static bool TryParseMultistory(
+        string? key,
+        out string modelPart,
+        out string baseUniqueId,
+        out long baseLevelId,
+        out int partIndex)
+    {
+        baseUniqueId = string.Empty;
+        baseLevelId = 0L;
+        if (!TryParse(key, out modelPart, out string qualifiedUniqueId, out partIndex))
+        {
+            return false;
+        }
+
+        return TrySplitMultistoryUniqueId(qualifiedUniqueId, out baseUniqueId, out baseLevelId);
     }
 
     /// <summary>

@@ -221,3 +221,22 @@ internal sealed class VerticalCirculationVisibilityEvidence
 
     public bool HasEvidence => Lines.Count > 0 && TotalLength > 1e-9d;
 }
+
+internal sealed class StairStoreyVisibilityResult
+{
+    public StairStoreyVisibilityResult(
+        VerticalCirculationVisibilityResult visibility,
+        MultistoryStairStorey? multistoryStorey = null,
+        StairFloorSide? floorSide = null)
+    {
+        Visibility = visibility ?? throw new ArgumentNullException(nameof(visibility));
+        MultistoryStorey = multistoryStorey;
+        FloorSide = floorSide;
+    }
+
+    public VerticalCirculationVisibilityResult Visibility { get; }
+
+    public MultistoryStairStorey? MultistoryStorey { get; }
+
+    public StairFloorSide? FloorSide { get; }
+}

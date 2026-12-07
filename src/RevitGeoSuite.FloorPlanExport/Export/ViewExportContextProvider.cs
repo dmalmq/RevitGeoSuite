@@ -12,6 +12,7 @@ namespace RevitGeoSuite.FloorPlanExport.Export;
 public sealed class ViewExportContextProvider
 {
     private const double MinUsefulClipExtentFeet = 3.28d; // 1 m
+    private const double FeetToMeters = 0.3048d;
 
     private readonly Document _document;
 
@@ -76,15 +77,16 @@ public sealed class ViewExportContextProvider
                     view,
                     level,
                     CollectFloorsInView(view.Id, clipRegion),
-                    CollectHostOpeningsInView(view.Id, clipRegion),
+                    CollectHostOpeningsForLevel(view, level, clipRegion),
                     CollectRoomsInView(view.Id, clipRegion),
-                    CollectStairsInView(view.Id, clipRegion),
-                    CollectFamilyUnitsInView(view.Id, zoneCatalog, familyCategoryOverrides, clipRegion),
+                    CollectStairsForLevel(view, level, clipRegion),
+                    CollectFamilyUnitsForLevel(view, level, zoneCatalog, familyCategoryOverrides, clipRegion),
                     CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
                     CollectUnsupportedOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
                     CollectDetailCurvesInView(view.Id, clipRegion),
                     CollectLinkedSourcesInView(
                         view.Id,
+                        level,
                         zoneCatalog,
                         familyCategoryOverrides,
                         acceptedOpeningFamilies,
@@ -162,16 +164,47 @@ public sealed class ViewExportContextProvider
             .ToList();
     }
 
-    private List<Opening> CollectHostOpeningsInView(ElementId viewId, ClipRegion2D? clipRegion)
+    private List<Opening> CollectHostOpeningsForLevel(ViewPlan view, Level level, ClipRegion2D? clipRegion)
     {
-        return new FilteredElementCollector(_document, viewId)
-            .OfClass(typeof(Opening))
-            .WhereElementIsNotElementType()
-            .Cast<Opening>()
-            .Where(opening => opening.Host is Floor || opening.Host == null)
-            .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
-            .Where(element => IsElementInClipRegion(element, clipRegion))
-            .ToList();
+        Dictionary<long, Opening> openingsById = new();
+
+        foreach (Opening opening in new FilteredElementCollector(_document, view.Id)
+                     .OfClass(typeof(Opening))
+                     .WhereElementIsNotElementType()
+                     .Cast<Opening>())
+        {
+            if ((opening.Host is Floor || opening.Host == null) &&
+                !RevitShowcaseElementFilter.IsShowcaseElement(opening) &&
+                IsElementInClipRegion(opening, clipRegion) &&
+                DoesOpeningOverlapLevel(opening, level, transformToHost: null))
+            {
+                openingsById[opening.Id.Value] = opening;
+            }
+        }
+
+        // Document-wide pass ensures shaft and floor openings hidden by a plan view's visibility
+        // settings still cut the slab occlusion mask on levels they vertically intersect.
+        foreach (Opening opening in new FilteredElementCollector(_document)
+                     .OfClass(typeof(Opening))
+                     .WhereElementIsNotElementType()
+                     .Cast<Opening>())
+        {
+            if (openingsById.ContainsKey(opening.Id.Value))
+            {
+                continue;
+            }
+
+            if ((opening.Host is Floor || opening.Host == null) &&
+                !RevitShowcaseElementFilter.IsShowcaseElement(opening) &&
+                !IsElementHiddenInView(opening, view) &&
+                IsElementInClipRegion(opening, clipRegion) &&
+                DoesOpeningOverlapLevel(opening, level, transformToHost: null))
+            {
+                openingsById[opening.Id.Value] = opening;
+            }
+        }
+
+        return openingsById.Values.ToList();
     }
 
     private List<Room> CollectRoomsInView(ElementId viewId, ClipRegion2D? clipRegion)
@@ -186,40 +219,88 @@ public sealed class ViewExportContextProvider
             .ToList();
     }
 
-    private List<Stairs> CollectStairsInView(ElementId viewId, ClipRegion2D? clipRegion)
+    /// <summary>
+    /// Collects stairs document-wide filtered by 2D clip bounds and vertical Z-span overlap with
+    /// <paramref name="level"/> (plus multistory placement expansion), so a view's ViewDepth never
+    /// silently drops arriving flights whose base level sits below.
+    /// </summary>
+    private List<Stairs> CollectStairsForLevel(ViewPlan view, Level level, ClipRegion2D? clipRegion)
     {
-        return new FilteredElementCollector(_document, viewId)
+        return new FilteredElementCollector(_document)
             .OfClass(typeof(Stairs))
             .WhereElementIsNotElementType()
             .Cast<Stairs>()
             .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
+            .Where(element => !IsElementHiddenInView(element, view))
             .Where(element => IsElementInClipRegion(element, clipRegion))
+            .Where(stair => DoesStairOverlapLevel(stair, level, transformToHost: null))
             .ToList();
     }
 
-    private List<FamilyInstance> CollectFamilyUnitsInView(
-        ElementId viewId,
+    private List<FamilyInstance> CollectFamilyUnitsForLevel(
+        ViewPlan view,
+        Level level,
         ZoneCatalog zoneCatalog,
         IReadOnlyDictionary<string, string>? familyCategoryOverrides,
         ClipRegion2D? clipRegion)
     {
         IReadOnlyDictionary<string, string> overrides = familyCategoryOverrides ??
             new Dictionary<string, string>(StringComparer.Ordinal);
-        return new FilteredElementCollector(_document, viewId)
-            .OfClass(typeof(FamilyInstance))
-            .WhereElementIsNotElementType()
-            .Cast<FamilyInstance>()
-            .Where(instance => !RevitShowcaseElementFilter.IsShowcaseElement(instance))
-            .Where(instance =>
+        List<FamilyInstance> collected = new();
+        HashSet<long> seenIds = new();
+
+        // Regular family units remain view-scoped, while moving circulation (escalators and moving
+        // walkways) is collected document-wide below so ViewDepth never drops arriving escalators.
+        foreach (FamilyInstance instance in new FilteredElementCollector(_document, view.Id)
+                     .OfClass(typeof(FamilyInstance))
+                     .WhereElementIsNotElementType()
+                     .Cast<FamilyInstance>())
+        {
+            if (RevitShowcaseElementFilter.IsShowcaseElement(instance))
             {
-                string familyName = UnitExtractor.GetFamilyName(instance);
-                return UnitExtractor.HasMappedGisKind(instance) ||
-                       UnitExtractor.HasStandardCategory(instance) ||
-                       zoneCatalog.TryGetFamilyInfo(familyName, out _) ||
-                       overrides.ContainsKey(familyName);
-            })
-            .Where(element => IsElementInClipRegion(element, clipRegion))
-            .ToList();
+                continue;
+            }
+
+            if (UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides))
+            {
+                continue;
+            }
+
+            string familyName = UnitExtractor.GetFamilyName(instance);
+            bool isMappedUnit = UnitExtractor.HasMappedGisKind(instance) ||
+                                UnitExtractor.HasStandardCategory(instance) ||
+                                zoneCatalog.TryGetFamilyInfo(familyName, out _) ||
+                                overrides.ContainsKey(familyName);
+            if (isMappedUnit &&
+                IsElementInClipRegion(instance, clipRegion) &&
+                seenIds.Add(instance.Id.Value))
+            {
+                collected.Add(instance);
+            }
+        }
+
+        // Document-wide BBox + Z-span collection for escalators & moving walkways.
+        foreach (FamilyInstance instance in new FilteredElementCollector(_document)
+                     .OfClass(typeof(FamilyInstance))
+                     .WhereElementIsNotElementType()
+                     .Cast<FamilyInstance>())
+        {
+            if (RevitShowcaseElementFilter.IsShowcaseElement(instance) ||
+                !UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides) ||
+                IsElementHiddenInView(instance, view) ||
+                !IsElementInClipRegion(instance, clipRegion) ||
+                !DoesEscalatorOverlapLevel(instance, level, transformToHost: null))
+            {
+                continue;
+            }
+
+            if (seenIds.Add(instance.Id.Value))
+            {
+                collected.Add(instance);
+            }
+        }
+
+        return collected;
     }
 
     private List<FamilyInstance> CollectColumnsInView(
@@ -298,6 +379,7 @@ public sealed class ViewExportContextProvider
 
     private List<LinkedViewSourceContext> CollectLinkedSourcesInView(
         ElementId viewId,
+        Level hostLevel,
         ZoneCatalog zoneCatalog,
         IReadOnlyDictionary<string, string>? familyCategoryOverrides,
         IReadOnlyList<string>? acceptedOpeningFamilies,
@@ -350,12 +432,13 @@ public sealed class ViewExportContextProvider
                         DocumentProjectKeyBuilder.CreateDisplayName(linkedDocument),
                         CollectFloorsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
                         CollectRoomsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectStairsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, zoneCatalog, familyCategoryOverrides, linkTransform, clipRegion),
+                        CollectStairsInLink(linkedDocument, linkTransform, hostLevel, clipRegion),
+                        CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, linkedDocument, hostLevel, zoneCatalog, familyCategoryOverrides, linkTransform, clipRegion),
                         CollectOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectUnsupportedOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectDetailCurvesInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, familyCategoryOverrides, linkTransform, clipRegion)));
+                        CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, familyCategoryOverrides, linkTransform, clipRegion),
+                        CollectSlabOpeningsInLink(linkedDocument, linkTransform, hostLevel, clipRegion)));
             }
             catch (Exception ex)
             {
@@ -397,21 +480,38 @@ public sealed class ViewExportContextProvider
             .ToList();
     }
 
-    private List<Stairs> CollectStairsInLinkView(
-        ElementId viewId, ElementId linkInstanceId, Transform linkTransform, ClipRegion2D? clipRegion)
+    private List<Stairs> CollectStairsInLink(
+        Document linkedDocument, Transform linkTransform, Level hostLevel, ClipRegion2D? clipRegion)
     {
-        return new FilteredElementCollector(_document, viewId, linkInstanceId)
+        return new FilteredElementCollector(linkedDocument)
             .OfClass(typeof(Stairs))
             .WhereElementIsNotElementType()
             .Cast<Stairs>()
             .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
             .Where(element => IsLinkedElementInClipRegion(element, linkTransform, clipRegion))
+            .Where(stair => DoesStairOverlapLevel(stair, hostLevel, linkTransform))
+            .ToList();
+    }
+
+    private List<Opening> CollectSlabOpeningsInLink(
+        Document linkedDocument, Transform linkTransform, Level hostLevel, ClipRegion2D? clipRegion)
+    {
+        return new FilteredElementCollector(linkedDocument)
+            .OfClass(typeof(Opening))
+            .WhereElementIsNotElementType()
+            .Cast<Opening>()
+            .Where(opening => opening.Host is Floor || opening.Host == null)
+            .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
+            .Where(element => IsLinkedElementInClipRegion(element, linkTransform, clipRegion))
+            .Where(opening => DoesOpeningOverlapLevel(opening, hostLevel, linkTransform))
             .ToList();
     }
 
     private List<FamilyInstance> CollectFamilyUnitsInLinkView(
         ElementId viewId,
         ElementId linkInstanceId,
+        Document linkedDocument,
+        Level hostLevel,
         ZoneCatalog zoneCatalog,
         IReadOnlyDictionary<string, string>? familyCategoryOverrides,
         Transform linkTransform,
@@ -419,21 +519,54 @@ public sealed class ViewExportContextProvider
     {
         IReadOnlyDictionary<string, string> overrides = familyCategoryOverrides ??
             new Dictionary<string, string>(StringComparer.Ordinal);
-        return new FilteredElementCollector(_document, viewId, linkInstanceId)
-            .OfClass(typeof(FamilyInstance))
-            .WhereElementIsNotElementType()
-            .Cast<FamilyInstance>()
-            .Where(instance => !RevitShowcaseElementFilter.IsShowcaseElement(instance))
-            .Where(instance =>
+        List<FamilyInstance> collected = new();
+        HashSet<long> seenIds = new();
+
+        foreach (FamilyInstance instance in new FilteredElementCollector(_document, viewId, linkInstanceId)
+                     .OfClass(typeof(FamilyInstance))
+                     .WhereElementIsNotElementType()
+                     .Cast<FamilyInstance>())
+        {
+            if (RevitShowcaseElementFilter.IsShowcaseElement(instance) ||
+                UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides))
             {
-                string familyName = UnitExtractor.GetFamilyName(instance);
-                return UnitExtractor.HasMappedGisKind(instance) ||
-                       UnitExtractor.HasStandardCategory(instance) ||
-                       zoneCatalog.TryGetFamilyInfo(familyName, out _) ||
-                       overrides.ContainsKey(familyName);
-            })
-            .Where(element => IsLinkedElementInClipRegion(element, linkTransform, clipRegion))
-            .ToList();
+                continue;
+            }
+
+            string familyName = UnitExtractor.GetFamilyName(instance);
+            bool isMappedUnit = UnitExtractor.HasMappedGisKind(instance) ||
+                                UnitExtractor.HasStandardCategory(instance) ||
+                                zoneCatalog.TryGetFamilyInfo(familyName, out _) ||
+                                overrides.ContainsKey(familyName);
+            if (isMappedUnit &&
+                IsLinkedElementInClipRegion(instance, linkTransform, clipRegion) &&
+                seenIds.Add(instance.Id.Value))
+            {
+                collected.Add(instance);
+            }
+        }
+
+        // Document-wide BBox + Z-span collection for linked escalators & moving walkways.
+        foreach (FamilyInstance instance in new FilteredElementCollector(linkedDocument)
+                     .OfClass(typeof(FamilyInstance))
+                     .WhereElementIsNotElementType()
+                     .Cast<FamilyInstance>())
+        {
+            if (RevitShowcaseElementFilter.IsShowcaseElement(instance) ||
+                !UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides) ||
+                !IsLinkedElementInClipRegion(instance, linkTransform, clipRegion) ||
+                !DoesEscalatorOverlapLevel(instance, hostLevel, linkTransform))
+            {
+                continue;
+            }
+
+            if (seenIds.Add(instance.Id.Value))
+            {
+                collected.Add(instance);
+            }
+        }
+
+        return collected;
     }
 
     private List<FamilyInstance> CollectColumnsInLinkView(
@@ -830,5 +963,182 @@ public sealed class ViewExportContextProvider
     private static Point2D ToPoint2D(XYZ point)
     {
         return new Point2D(point.X, point.Y);
+    }
+
+    private static bool IsElementHiddenInView(Element element, View view)
+    {
+        if (element == null || view == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return element.IsHidden(view);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool DoesStairOverlapLevel(Stairs stair, Level hostLevel, Transform? transformToHost)
+    {
+        if (stair == null || hostLevel == null)
+        {
+            return false;
+        }
+
+        Func<XYZ, XYZ> toHost = transformToHost == null
+            ? (point => point)
+            : (point => transformToHost.OfPoint(point));
+        double levelElevationMeters = hostLevel.ProjectElevation * FeetToMeters;
+
+        if (StairDrawingPieces.TryExpandMultistoryStoreys(stair, out IReadOnlyList<MultistoryStairStorey> storeys))
+        {
+            double linkZOffset = toHost(XYZ.Zero).Z;
+            for (int i = 0; i < storeys.Count; i++)
+            {
+                MultistoryStairStorey storey = storeys[i];
+                if (transformToHost == null &&
+                    (storey.BaseLevelId == hostLevel.Id.Value || storey.TopLevelId == hostLevel.Id.Value))
+                {
+                    return true;
+                }
+
+                double minZMeters = (storey.BottomElevationFeet + linkZOffset) * FeetToMeters;
+                double maxZMeters = (storey.TopElevationFeet + linkZOffset) * FeetToMeters;
+                if (VerticalSpanFilter.OverlapsLevel(minZMeters, maxZMeters, levelElevationMeters))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (transformToHost == null)
+        {
+            ElementId? baseLevelId = stair.get_Parameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM)?.AsElementId();
+            ElementId? topLevelId = stair.get_Parameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM)?.AsElementId();
+            if (baseLevelId == hostLevel.Id || topLevelId == hostLevel.Id)
+            {
+                return true;
+            }
+        }
+
+        if (StairDrawingPieces.TryGetStairElevationSpanHostFeet(
+                stair,
+                toHost,
+                storey: null,
+                out double bottomFeet,
+                out double topFeet))
+        {
+            return VerticalSpanFilter.OverlapsLevel(
+                bottomFeet * FeetToMeters,
+                topFeet * FeetToMeters,
+                levelElevationMeters);
+        }
+
+        return TryGetElementZSpanMeters(stair, transformToHost, out double minMeters, out double maxMeters) &&
+               VerticalSpanFilter.OverlapsLevel(minMeters, maxMeters, levelElevationMeters);
+    }
+
+    private static bool DoesEscalatorOverlapLevel(FamilyInstance escalator, Level hostLevel, Transform? transformToHost)
+    {
+        if (escalator == null || hostLevel == null)
+        {
+            return false;
+        }
+
+        if (transformToHost == null && escalator.LevelId == hostLevel.Id)
+        {
+            return true;
+        }
+
+        if (!TryGetElementZSpanMeters(escalator, transformToHost, out double bboxMinMeters, out double bboxMaxMeters))
+        {
+            return false;
+        }
+
+        double? baseLevelElevationMeters = null;
+        if (escalator.LevelId != ElementId.InvalidElementId &&
+            escalator.Document.GetElement(escalator.LevelId) is Level baseLevel)
+        {
+            XYZ hostBasePoint = transformToHost == null
+                ? new XYZ(0d, 0d, baseLevel.ProjectElevation)
+                : transformToHost.OfPoint(new XYZ(0d, 0d, baseLevel.ProjectElevation));
+            baseLevelElevationMeters = hostBasePoint.Z * FeetToMeters;
+        }
+
+        double effectiveMinMeters = VerticalSpanFilter.ResolveEscalatorEffectiveMinZ(
+            bboxMinMeters,
+            baseLevelElevationMeters);
+        double levelElevationMeters = hostLevel.ProjectElevation * FeetToMeters;
+        return VerticalSpanFilter.OverlapsLevel(effectiveMinMeters, bboxMaxMeters, levelElevationMeters);
+    }
+
+    private static bool DoesOpeningOverlapLevel(Opening opening, Level hostLevel, Transform? transformToHost)
+    {
+        if (opening == null || hostLevel == null)
+        {
+            return false;
+        }
+
+        if (opening.Host is Floor hostFloor && transformToHost == null && hostFloor.LevelId == hostLevel.Id)
+        {
+            return true;
+        }
+
+        if (!TryGetElementZSpanMeters(opening, transformToHost, out double minMeters, out double maxMeters))
+        {
+            return opening.Host is Floor;
+        }
+
+        double levelElevationMeters = hostLevel.ProjectElevation * FeetToMeters;
+        return VerticalSpanFilter.OverlapsLevel(minMeters, maxMeters, levelElevationMeters);
+    }
+
+    private static bool TryGetElementZSpanMeters(
+        Element element,
+        Transform? finalTransform,
+        out double minZMeters,
+        out double maxZMeters)
+    {
+        minZMeters = 0d;
+        maxZMeters = 0d;
+        BoundingBoxXYZ? box = GetElementModelBounds(element);
+        if (box == null)
+        {
+            return false;
+        }
+
+        Transform boxTransform = box.Transform ?? Transform.Identity;
+        double minZ = double.MaxValue;
+        double maxZ = double.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            XYZ localCorner = new(
+                (i & 1) != 0 ? box.Max.X : box.Min.X,
+                (i & 2) != 0 ? box.Max.Y : box.Min.Y,
+                (i & 4) != 0 ? box.Max.Z : box.Min.Z);
+            XYZ corner = boxTransform.OfPoint(localCorner);
+            if (finalTransform != null)
+            {
+                corner = finalTransform.OfPoint(corner);
+            }
+
+            if (corner.Z < minZ) minZ = corner.Z;
+            if (corner.Z > maxZ) maxZ = corner.Z;
+        }
+
+        if (maxZ < minZ)
+        {
+            return false;
+        }
+
+        minZMeters = minZ * FeetToMeters;
+        maxZMeters = maxZ * FeetToMeters;
+        return true;
     }
 }
