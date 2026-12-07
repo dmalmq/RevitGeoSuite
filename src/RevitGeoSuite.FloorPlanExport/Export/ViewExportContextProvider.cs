@@ -1263,6 +1263,8 @@ public sealed class ViewExportContextProvider
         private readonly PhaseFilter? _phaseFilter;
         private readonly ElementId? _viewDesignOptionId;
         private readonly ElementId? _activeDesignOptionId;
+        private readonly IReadOnlyList<HideParameterFilter> _hideParameterFilters;
+        private readonly HashSet<long> _hiddenSelectionElementIds;
 
         private ViewVisibilityFilterState(
             Document hostDocument,
@@ -1271,7 +1273,9 @@ public sealed class ViewExportContextProvider
             string? hostPhaseName,
             PhaseFilter? phaseFilter,
             ElementId? viewDesignOptionId,
-            ElementId? activeDesignOptionId)
+            ElementId? activeDesignOptionId,
+            IReadOnlyList<HideParameterFilter> hideParameterFilters,
+            HashSet<long> hiddenSelectionElementIds)
         {
             _hostDocument = hostDocument;
             _hostView = hostView;
@@ -1280,6 +1284,8 @@ public sealed class ViewExportContextProvider
             _phaseFilter = phaseFilter;
             _viewDesignOptionId = viewDesignOptionId;
             _activeDesignOptionId = activeDesignOptionId;
+            _hideParameterFilters = hideParameterFilters;
+            _hiddenSelectionElementIds = hiddenSelectionElementIds;
         }
 
         public static ViewVisibilityFilterState Create(Document hostDocument, ViewPlan hostView)
@@ -1339,6 +1345,10 @@ public sealed class ViewExportContextProvider
             {
             }
 
+            List<HideParameterFilter> hideParameterFilters = new();
+            HashSet<long> hiddenSelectionElementIds = new();
+            ReadEnabledHideViewFilters(hostDocument, hostView, hideParameterFilters, hiddenSelectionElementIds);
+
             return new ViewVisibilityFilterState(
                 hostDocument,
                 hostView,
@@ -1346,7 +1356,9 @@ public sealed class ViewExportContextProvider
                 hostPhaseName,
                 phaseFilter,
                 viewDesignOptionId,
-                activeDesignOptionId);
+                activeDesignOptionId,
+                hideParameterFilters,
+                hiddenSelectionElementIds);
         }
 
         public bool IsHostElementVisible(Element element, bool checkCategoryVisibility)
@@ -1362,6 +1374,11 @@ public sealed class ViewExportContextProvider
             }
 
             if (checkCategoryVisibility && IsCategoryHiddenInHostView(element))
+            {
+                return false;
+            }
+
+            if (checkCategoryVisibility && IsHiddenByViewFilters(element, isLinked: false))
             {
                 return false;
             }
@@ -1396,6 +1413,11 @@ public sealed class ViewExportContextProvider
                 return false;
             }
 
+            if (checkCategoryVisibility && IsHiddenByViewFilters(element, isLinked: true))
+            {
+                return false;
+            }
+
             if (!IsDesignOptionVisible(element, isLinked: true))
             {
                 return false;
@@ -1412,6 +1434,118 @@ public sealed class ViewExportContextProvider
             }
 
             return true;
+        }
+
+        private static void ReadEnabledHideViewFilters(
+            Document hostDocument,
+            ViewPlan hostView,
+            ICollection<HideParameterFilter> parameterFilters,
+            ISet<long> selectionElementIds)
+        {
+            try
+            {
+                View filterSource = hostView;
+                ElementId filtersParamId = new(BuiltInParameter.VIS_GRAPHICS_FILTERS);
+                if (hostView.ViewTemplateId != ElementId.InvalidElementId &&
+                    hostDocument.GetElement(hostView.ViewTemplateId) is View template &&
+                    !template.GetNonControlledTemplateParameterIds().Contains(filtersParamId))
+                {
+                    filterSource = template;
+                }
+
+                ICollection<ElementId> filterIds = filterSource.GetFilters();
+                foreach (ElementId filterId in filterIds)
+                {
+                    if (!filterSource.GetIsFilterEnabled(filterId) || filterSource.GetFilterVisibility(filterId))
+                    {
+                        continue;
+                    }
+
+                    Element? filterElement = hostDocument.GetElement(filterId);
+                    if (filterElement is ParameterFilterElement paramFilter)
+                    {
+                        ICollection<ElementId> categoryIds = paramFilter.GetCategories();
+                        if (categoryIds == null || categoryIds.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        HashSet<long> categories = new(categoryIds.Select(id => id.Value));
+                        ElementFilter? ruleFilter = paramFilter.GetElementFilter();
+                        parameterFilters.Add(new HideParameterFilter(categories, ruleFilter));
+                    }
+                    else if (filterElement is SelectionFilterElement selectionFilter)
+                    {
+                        foreach (ElementId hiddenId in selectionFilter.GetElementIds())
+                        {
+                            selectionElementIds.Add(hiddenId.Value);
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private bool IsHiddenByViewFilters(Element element, bool isLinked)
+        {
+            if (!isLinked && _hiddenSelectionElementIds.Contains(element.Id.Value))
+            {
+                return true;
+            }
+
+            if (_hideParameterFilters.Count == 0)
+            {
+                return false;
+            }
+
+            ElementId? categoryId = element.Category?.Id;
+            if (categoryId == null || categoryId == ElementId.InvalidElementId)
+            {
+                return false;
+            }
+
+            long categoryValue = categoryId.Value;
+            for (int i = 0; i < _hideParameterFilters.Count; i++)
+            {
+                HideParameterFilter filter = _hideParameterFilters[i];
+                if (!filter.CategoryIds.Contains(categoryValue))
+                {
+                    continue;
+                }
+
+                if (filter.RuleFilter == null)
+                {
+                    return true;
+                }
+
+                try
+                {
+                    if (filter.RuleFilter.PassesFilter(element))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            return false;
+        }
+
+        private readonly struct HideParameterFilter
+        {
+            public HideParameterFilter(HashSet<long> categoryIds, ElementFilter? ruleFilter)
+            {
+                CategoryIds = categoryIds;
+                RuleFilter = ruleFilter;
+            }
+
+            public HashSet<long> CategoryIds { get; }
+
+            public ElementFilter? RuleFilter { get; }
         }
 
         public ElementId? ResolveLinkedPhaseId(Document linkedDocument)

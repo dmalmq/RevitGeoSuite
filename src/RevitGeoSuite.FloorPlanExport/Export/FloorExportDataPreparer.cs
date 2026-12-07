@@ -624,16 +624,17 @@ public sealed class FloorExportDataPreparer
         }
     }
 
-    private static List<SlabGeometryEntry> BuildFloorSlabEntries(
+    private static List<SlabOcclusionInput> BuildFloorSlabEntries(
         string levelId,
         IReadOnlyList<Floor> floors,
+        IReadOnlyDictionary<long, Geometry> floorHostedOpeningMasks,
         UnitExtractor extractor,
         Transform? transformToHost,
         double fallbackLevelElevationMeters,
         string? viewName,
         ICollection<string> warnings)
     {
-        List<SlabGeometryEntry> entries = new();
+        List<SlabOcclusionInput> entries = new();
         if (floors.Count == 0)
         {
             return entries;
@@ -668,7 +669,8 @@ public sealed class FloorExportDataPreparer
             }
 
             double slabTopZMeters = TryGetFloorTopElevationHostMeters(floor, transformToHost) ?? fallbackLevelElevationMeters;
-            entries.Add(new SlabGeometryEntry(unioned, slabTopZMeters));
+            floorHostedOpeningMasks.TryGetValue(floor.Id.Value, out Geometry? hostedOpeningMask);
+            entries.Add(new SlabOcclusionInput(unioned, slabTopZMeters, hostedOpeningMask));
         }
 
         return entries;
@@ -683,9 +685,20 @@ public sealed class FloorExportDataPreparer
         ICollection<string> warnings)
     {
         double levelElevationMeters = context.Level.ProjectElevation * FeetToMeters;
-        List<SlabGeometryEntry> slabEntries = BuildFloorSlabEntries(
+        SharedCoordinateProjector hostProjector = new(hostSourceDescriptor.ProjectionProjectLocation);
+
+        List<ShaftOpeningInput> shaftOpenings = new();
+        Dictionary<long, Geometry> hostFloorOpenings = CollectDocumentSlabOpenings(
+            context.HostOpenings,
+            point => hostProjector.ProjectPoint(point),
+            transformToHost: null,
+            shaftOpenings,
+            warnings);
+
+        List<SlabOcclusionInput> slabEntries = BuildFloorSlabEntries(
             levelId,
             context.Floors,
+            hostFloorOpenings,
             hostExtractor,
             transformToHost: null,
             levelElevationMeters,
@@ -694,6 +707,19 @@ public sealed class FloorExportDataPreparer
 
         foreach (LinkedViewSourceContext linkedSource in context.LinkedSources)
         {
+            if (RevitShowcaseElementFilter.IsShowcaseDocument(linkedSource.LinkedDocument))
+            {
+                continue;
+            }
+
+            Transform linkTransform = linkedSource.TransformToHost;
+            Dictionary<long, Geometry> linkedFloorOpenings = CollectDocumentSlabOpenings(
+                linkedSource.SlabOpenings,
+                point => hostProjector.ProjectPoint(linkTransform.OfPoint(point)),
+                linkTransform,
+                shaftOpenings,
+                warnings);
+
             if (linkedSource.Floors.Count == 0 ||
                 !linkedExtractorsByLinkId.TryGetValue(linkedSource.LinkInstance.Id.Value, out UnitExtractor? linkedExtractor))
             {
@@ -703,15 +729,15 @@ public sealed class FloorExportDataPreparer
             slabEntries.AddRange(BuildFloorSlabEntries(
                 levelId,
                 linkedSource.Floors,
+                linkedFloorOpenings,
                 linkedExtractor,
-                linkedSource.TransformToHost,
+                linkTransform,
                 levelElevationMeters,
                 context.View.Name,
                 warnings));
         }
 
-        Geometry? combinedOpeningMask = BuildCombinedOpeningCoverageMask(context, hostSourceDescriptor, warnings);
-        return new HostStairOcclusionContext(slabEntries, combinedOpeningMask);
+        return new HostStairOcclusionContext(slabEntries, shaftOpenings);
     }
 
     private Dictionary<long, IReadOnlyList<StairStoreyVisibilityResult>> BuildHostStairVisibilityResults(
@@ -1203,14 +1229,15 @@ public sealed class FloorExportDataPreparer
         ICollection<string> warnings,
         double aboveArrivalToleranceMeters = VerticalOcclusionPolicy.ArrivalAboveToleranceMeters)
     {
-        if (!occlusionContext.TryBuildDirectionalMasks(
-                elementMinZMeters,
-                warnings,
-                out Geometry? occludingFloorMask,
-                out Geometry? occlusionMask))
+        DirectionalOcclusionMasks masks = occlusionContext.BuildDirectionalMasks(elementMinZMeters);
+        if (!masks.HasOccludingSlabs)
         {
             return visibility;
         }
+
+        Geometry? occludingFloorMask = masks.OccludingFloorMask;
+        Geometry? occlusionMask = masks.OcclusionMask;
+        Geometry? effectiveOpeningMask = masks.EffectiveOpeningMask;
 
         double levelElevationMeters = (viewLevel?.ProjectElevation ?? 0d) * FeetToMeters;
         if (occlusionMask != null && !occlusionMask.IsEmpty && visibility.Area > MinimumVerticalCirculationAreaSquareMeters)
@@ -1221,11 +1248,11 @@ public sealed class FloorExportDataPreparer
                 (a, b) => a.Intersection(b).Buffer(0d),
                 warnings);
             double openingOverlapArea = 0d;
-            if (occlusionContext.OpeningMask != null && !occlusionContext.OpeningMask.IsEmpty)
+            if (effectiveOpeningMask != null && !effectiveOpeningMask.IsEmpty)
             {
                 Geometry openingOverlap = SafeOverlay(
                     visibility.Geometry,
-                    occlusionContext.OpeningMask,
+                    effectiveOpeningMask,
                     (a, b) => a.Intersection(b).Buffer(0d),
                     warnings);
                 openingOverlapArea = openingOverlap.IsEmpty ? 0d : openingOverlap.Area;
@@ -1256,7 +1283,7 @@ public sealed class FloorExportDataPreparer
             elementId,
             visibility,
             occludingFloorMask,
-            occlusionContext.OpeningMask,
+            effectiveOpeningMask,
             warnings);
         if (shaftClipped != null)
         {
@@ -1376,65 +1403,108 @@ public sealed class FloorExportDataPreparer
         return true;
     }
 
-    private static Geometry? BuildCombinedOpeningCoverageMask(
-        ViewExportContext context,
-        ExportSourceDescriptor hostSourceDescriptor,
-        ICollection<string> warnings)
-    {
-        SharedCoordinateProjector hostProjector = new(hostSourceDescriptor.ProjectionProjectLocation);
-        List<Geometry> geometries = new();
-
-        CollectOpeningGeometries(
-            context.HostOpenings,
-            point => hostProjector.ProjectPoint(point),
-            geometries,
-            warnings);
-
-        foreach (LinkedViewSourceContext linkedSource in context.LinkedSources)
-        {
-            if (RevitShowcaseElementFilter.IsShowcaseDocument(linkedSource.LinkedDocument) ||
-                linkedSource.SlabOpenings.Count == 0)
-            {
-                continue;
-            }
-
-            Transform linkTransform = linkedSource.TransformToHost;
-            CollectOpeningGeometries(
-                linkedSource.SlabOpenings,
-                point => hostProjector.ProjectPoint(linkTransform.OfPoint(point)),
-                geometries,
-                warnings);
-        }
-
-        if (geometries.Count == 0)
-        {
-            return null;
-        }
-
-        Geometry unioned = SafeUnion(geometries, warnings);
-        return unioned.IsEmpty ? null : unioned;
-    }
-
-    private static void CollectOpeningGeometries(
+    private static Dictionary<long, Geometry> CollectDocumentSlabOpenings(
         IReadOnlyList<Opening> openings,
         Func<XYZ, Point2D> projectPoint,
-        ICollection<Geometry> target,
+        Transform? transformToHost,
+        ICollection<ShaftOpeningInput> shaftOpenings,
         ICollection<string> warnings)
     {
+        Dictionary<long, List<Geometry>> byHostFloorId = new();
         for (int i = 0; i < openings.Count; i++)
         {
             Opening opening = openings[i];
-            if (TryExtractOpeningCoverageGeometry(opening, projectPoint, out Geometry? geometry) &&
-                geometry != null &&
-                !geometry.IsEmpty)
+            if (!TryExtractOpeningCoverageGeometry(opening, projectPoint, out Geometry? geometry) ||
+                geometry == null ||
+                geometry.IsEmpty)
             {
-                target.Add(geometry);
+                warnings.Add($"Opening {opening.Id.Value} coverage could not be extracted for stair visibility.");
+                continue;
+            }
+
+            if (opening.Host is Floor hostFloor)
+            {
+                long hostId = hostFloor.Id.Value;
+                if (!byHostFloorId.TryGetValue(hostId, out List<Geometry>? list))
+                {
+                    list = new List<Geometry>();
+                    byHostFloorId[hostId] = list;
+                }
+
+                list.Add(geometry);
             }
             else
             {
-                warnings.Add($"Opening {opening.Id.Value} coverage could not be extracted for stair visibility.");
+                bool hasSpan = TryGetOpeningZSpanHostMeters(opening, transformToHost, out double minZ, out double maxZ);
+                shaftOpenings.Add(new ShaftOpeningInput(
+                    geometry,
+                    hasSpan ? minZ : (double?)null,
+                    hasSpan ? maxZ : (double?)null));
             }
         }
+
+        Dictionary<long, Geometry> unionedByFloorId = new(byHostFloorId.Count);
+        foreach (KeyValuePair<long, List<Geometry>> kvp in byHostFloorId)
+        {
+            Geometry unioned = SafeUnion(kvp.Value, warnings);
+            if (!unioned.IsEmpty)
+            {
+                unionedByFloorId[kvp.Key] = unioned;
+            }
+        }
+
+        return unionedByFloorId;
+    }
+
+    private static bool TryGetOpeningZSpanHostMeters(
+        Opening opening,
+        Transform? transformToHost,
+        out double minZMeters,
+        out double maxZMeters)
+    {
+        minZMeters = 0d;
+        maxZMeters = 0d;
+        BoundingBoxXYZ? box;
+        try
+        {
+            box = opening.get_BoundingBox(null);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (box == null)
+        {
+            return false;
+        }
+
+        Transform boxTransform = box.Transform ?? Transform.Identity;
+        double minZ = double.MaxValue;
+        double maxZ = double.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            XYZ corner = boxTransform.OfPoint(new XYZ(
+                (i & 1) != 0 ? box.Max.X : box.Min.X,
+                (i & 2) != 0 ? box.Max.Y : box.Min.Y,
+                (i & 4) != 0 ? box.Max.Z : box.Min.Z));
+            if (transformToHost != null)
+            {
+                corner = transformToHost.OfPoint(corner);
+            }
+
+            if (corner.Z < minZ) minZ = corner.Z;
+            if (corner.Z > maxZ) maxZ = corner.Z;
+        }
+
+        if (maxZ < minZ)
+        {
+            return false;
+        }
+
+        minZMeters = minZ * FeetToMeters;
+        maxZMeters = maxZ * FeetToMeters;
+        return true;
     }
 
     private static bool TryExtractOpeningCoverageGeometry(
@@ -2707,84 +2777,30 @@ public sealed class FloorExportDataPreparer
         }
     }
 
-    private readonly struct SlabGeometryEntry
-    {
-        public SlabGeometryEntry(Geometry geometry, double topZMeters)
-        {
-            Geometry = geometry;
-            TopZMeters = topZMeters;
-        }
-
-        public Geometry Geometry { get; }
-
-        public double TopZMeters { get; }
-    }
-
     private readonly struct HostStairOcclusionContext
     {
-        public static HostStairOcclusionContext Empty { get; } = new(Array.Empty<SlabGeometryEntry>(), null);
+        public static HostStairOcclusionContext Empty { get; } = new(
+            Array.Empty<SlabOcclusionInput>(),
+            Array.Empty<ShaftOpeningInput>());
 
         public HostStairOcclusionContext(
-            IReadOnlyList<SlabGeometryEntry> slabEntries,
-            Geometry? openingMask)
+            IReadOnlyList<SlabOcclusionInput> slabEntries,
+            IReadOnlyList<ShaftOpeningInput> shaftOpenings)
         {
-            SlabEntries = slabEntries ?? Array.Empty<SlabGeometryEntry>();
-            OpeningMask = openingMask;
+            SlabEntries = slabEntries ?? Array.Empty<SlabOcclusionInput>();
+            ShaftOpenings = shaftOpenings ?? Array.Empty<ShaftOpeningInput>();
         }
 
-        public IReadOnlyList<SlabGeometryEntry> SlabEntries { get; }
+        public IReadOnlyList<SlabOcclusionInput> SlabEntries { get; }
 
-        public Geometry? OpeningMask { get; }
+        public IReadOnlyList<ShaftOpeningInput> ShaftOpenings { get; }
 
-        public bool TryBuildDirectionalMasks(
-            double elementMinZMeters,
-            ICollection<string> warnings,
-            out Geometry? occludingFloorMask,
-            out Geometry? occlusionMask)
+        public DirectionalOcclusionMasks BuildDirectionalMasks(double elementMinZMeters)
         {
-            occludingFloorMask = null;
-            occlusionMask = null;
-            if (SlabEntries.Count == 0)
-            {
-                return false;
-            }
-
-            List<Geometry> aboveSlabs = new();
-            for (int i = 0; i < SlabEntries.Count; i++)
-            {
-                SlabGeometryEntry entry = SlabEntries[i];
-                if (VerticalOcclusionPolicy.CanSlabOccludeSurface(elementMinZMeters, entry.TopZMeters) &&
-                    !entry.Geometry.IsEmpty)
-                {
-                    aboveSlabs.Add(entry.Geometry);
-                }
-            }
-
-            if (aboveSlabs.Count == 0)
-            {
-                return false;
-            }
-
-            Geometry unionedFloors = SafeUnion(aboveSlabs, warnings);
-            if (unionedFloors.IsEmpty)
-            {
-                return false;
-            }
-
-            occludingFloorMask = unionedFloors;
-            if (OpeningMask == null || OpeningMask.IsEmpty)
-            {
-                occlusionMask = unionedFloors;
-                return true;
-            }
-
-            Geometry diff = SafeOverlay(
-                unionedFloors,
-                OpeningMask,
-                (a, b) => a.Difference(b).Buffer(0d),
-                warnings);
-            occlusionMask = diff.IsEmpty ? null : diff;
-            return true;
+            return VerticalOcclusionPolicy.ComposeDirectionalOcclusion(
+                elementMinZMeters,
+                SlabEntries,
+                ShaftOpenings);
         }
     }
 

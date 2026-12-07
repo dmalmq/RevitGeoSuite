@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Union;
+using NetTopologySuite.Precision;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Models;
 
@@ -250,6 +253,242 @@ public static class VerticalOcclusionPolicy
 
         return valid[valid.Count - 1].TopZ;
     }
+
+    /// <summary>
+    /// Composes directional upper-slab occlusion masks for a vertical element at
+    /// <paramref name="elementMinZMeters"/>. Floor-hosted openings are already subtracted from
+    /// their own host slabs before combining, so an opening in one slab never punches a hole in
+    /// an overlapping unbroken slab from another document. Shaft openings are applied to slabs
+    /// whose elevation falls within each shaft's vertical span.
+    /// </summary>
+    public static DirectionalOcclusionMasks ComposeDirectionalOcclusion(
+        double elementMinZMeters,
+        IReadOnlyList<SlabOcclusionInput> slabs,
+        IReadOnlyList<ShaftOpeningInput>? shaftOpenings)
+    {
+        if (slabs == null || slabs.Count == 0)
+        {
+            return DirectionalOcclusionMasks.Empty;
+        }
+
+        List<NetTopologySuite.Geometries.Geometry> rawOccludingSlabs = new();
+        List<NetTopologySuite.Geometries.Geometry> effectiveOccludingSlabs = new();
+        List<NetTopologySuite.Geometries.Geometry> relevantOpenings = new();
+
+        for (int i = 0; i < slabs.Count; i++)
+        {
+            SlabOcclusionInput slab = slabs[i];
+            if (!CanSlabOccludeSurface(elementMinZMeters, slab.TopZMeters) ||
+                slab.RawGeometry == null ||
+                slab.RawGeometry.IsEmpty)
+            {
+                continue;
+            }
+
+            rawOccludingSlabs.Add(slab.RawGeometry);
+
+            NetTopologySuite.Geometries.Geometry slabEffective = slab.RawGeometry;
+            if (slab.HostedOpeningMask != null && !slab.HostedOpeningMask.IsEmpty)
+            {
+                relevantOpenings.Add(slab.HostedOpeningMask);
+                slabEffective = SafeDifference(slabEffective, slab.HostedOpeningMask);
+            }
+
+            if (shaftOpenings != null && shaftOpenings.Count > 0)
+            {
+                List<NetTopologySuite.Geometries.Geometry> matchingShafts = new();
+                for (int j = 0; j < shaftOpenings.Count; j++)
+                {
+                    ShaftOpeningInput shaft = shaftOpenings[j];
+                    if (shaft.Geometry != null &&
+                        !shaft.Geometry.IsEmpty &&
+                        shaft.OverlapsSlab(slab.TopZMeters))
+                    {
+                        matchingShafts.Add(shaft.Geometry);
+                        relevantOpenings.Add(shaft.Geometry);
+                    }
+                }
+
+                if (matchingShafts.Count > 0 && !slabEffective.IsEmpty)
+                {
+                    NetTopologySuite.Geometries.Geometry? shaftUnion = SafeUnion(matchingShafts);
+                    if (shaftUnion != null && !shaftUnion.IsEmpty)
+                    {
+                        slabEffective = SafeDifference(slabEffective, shaftUnion);
+                    }
+                }
+            }
+
+            if (!slabEffective.IsEmpty)
+            {
+                effectiveOccludingSlabs.Add(slabEffective);
+            }
+        }
+
+        if (rawOccludingSlabs.Count == 0)
+        {
+            return DirectionalOcclusionMasks.Empty;
+        }
+
+        NetTopologySuite.Geometries.Geometry? occludingFloorMask = SafeUnion(rawOccludingSlabs);
+        if (occludingFloorMask == null || occludingFloorMask.IsEmpty)
+        {
+            return DirectionalOcclusionMasks.Empty;
+        }
+
+        NetTopologySuite.Geometries.Geometry? occlusionMask = effectiveOccludingSlabs.Count > 0
+            ? SafeUnion(effectiveOccludingSlabs)
+            : null;
+        if (occlusionMask != null && occlusionMask.IsEmpty)
+        {
+            occlusionMask = null;
+        }
+
+        NetTopologySuite.Geometries.Geometry? effectiveOpeningMask = null;
+        if (relevantOpenings.Count > 0)
+        {
+            NetTopologySuite.Geometries.Geometry? allOpenings = SafeUnion(relevantOpenings);
+            if (allOpenings != null && !allOpenings.IsEmpty)
+            {
+                NetTopologySuite.Geometries.Geometry clearOpening = occlusionMask != null
+                    ? SafeDifference(allOpenings, occlusionMask)
+                    : allOpenings;
+                if (!clearOpening.IsEmpty)
+                {
+                    effectiveOpeningMask = clearOpening;
+                }
+            }
+        }
+
+        return new DirectionalOcclusionMasks(occludingFloorMask, occlusionMask, effectiveOpeningMask);
+    }
+
+    private static NetTopologySuite.Geometries.Geometry? SafeUnion(IReadOnlyList<NetTopologySuite.Geometries.Geometry> geometries)
+    {
+        if (geometries.Count == 0)
+        {
+            return null;
+        }
+
+        if (geometries.Count == 1)
+        {
+            return geometries[0];
+        }
+
+        try
+        {
+            return UnaryUnionOp.Union(geometries).Buffer(0d);
+        }
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException)
+        {
+            try
+            {
+                GeometryPrecisionReducer reducer = new(new PrecisionModel(100_000d));
+                List<NetTopologySuite.Geometries.Geometry> reduced = geometries.Select(reducer.Reduce).ToList();
+                return UnaryUnionOp.Union(reduced).Buffer(0d);
+            }
+            catch (Exception reducedEx) when (reducedEx is TopologyException || reducedEx is ArgumentException)
+            {
+                return geometries[0];
+            }
+        }
+    }
+
+    private static NetTopologySuite.Geometries.Geometry SafeDifference(
+        NetTopologySuite.Geometries.Geometry source,
+        NetTopologySuite.Geometries.Geometry mask)
+    {
+        try
+        {
+            return source.Difference(mask).Buffer(0d);
+        }
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException)
+        {
+            try
+            {
+                GeometryPrecisionReducer reducer = new(new PrecisionModel(100_000d));
+                return reducer.Reduce(source).Difference(reducer.Reduce(mask)).Buffer(0d);
+            }
+            catch (Exception reducedEx) when (reducedEx is TopologyException || reducedEx is ArgumentException)
+            {
+                return source;
+            }
+        }
+    }
+}
+
+/// <summary>One floor slab's raw footprint, its own floor-hosted opening mask, and top elevation (meters).</summary>
+public readonly struct SlabOcclusionInput
+{
+    public SlabOcclusionInput(
+        NetTopologySuite.Geometries.Geometry rawGeometry,
+        double topZMeters,
+        NetTopologySuite.Geometries.Geometry? hostedOpeningMask = null)
+    {
+        RawGeometry = rawGeometry;
+        TopZMeters = topZMeters;
+        HostedOpeningMask = hostedOpeningMask;
+    }
+
+    public NetTopologySuite.Geometries.Geometry RawGeometry { get; }
+
+    public double TopZMeters { get; }
+
+    public NetTopologySuite.Geometries.Geometry? HostedOpeningMask { get; }
+}
+
+/// <summary>One unhosted shaft opening's 2D footprint and vertical Z-span in host meters.</summary>
+public readonly struct ShaftOpeningInput
+{
+    public ShaftOpeningInput(
+        NetTopologySuite.Geometries.Geometry geometry,
+        double? minZMeters,
+        double? maxZMeters)
+    {
+        Geometry = geometry;
+        MinZMeters = minZMeters;
+        MaxZMeters = maxZMeters;
+    }
+
+    public NetTopologySuite.Geometries.Geometry Geometry { get; }
+
+    public double? MinZMeters { get; }
+
+    public double? MaxZMeters { get; }
+
+    public bool OverlapsSlab(double slabTopZMeters)
+    {
+        if (!MinZMeters.HasValue || !MaxZMeters.HasValue)
+        {
+            return true;
+        }
+
+        return VerticalSpanFilter.OverlapsLevel(MinZMeters.Value, MaxZMeters.Value, slabTopZMeters);
+    }
+}
+
+/// <summary>Result of directional upper-slab occlusion composition.</summary>
+public readonly struct DirectionalOcclusionMasks
+{
+    public static DirectionalOcclusionMasks Empty { get; } = new(null, null, null);
+
+    public DirectionalOcclusionMasks(
+        NetTopologySuite.Geometries.Geometry? occludingFloorMask,
+        NetTopologySuite.Geometries.Geometry? occlusionMask,
+        NetTopologySuite.Geometries.Geometry? effectiveOpeningMask)
+    {
+        OccludingFloorMask = occludingFloorMask;
+        OcclusionMask = occlusionMask;
+        EffectiveOpeningMask = effectiveOpeningMask;
+    }
+
+    public NetTopologySuite.Geometries.Geometry? OccludingFloorMask { get; }
+
+    public NetTopologySuite.Geometries.Geometry? OcclusionMask { get; }
+
+    public NetTopologySuite.Geometries.Geometry? EffectiveOpeningMask { get; }
+
+    public bool HasOccludingSlabs => OccludingFloorMask != null && !OccludingFloorMask.IsEmpty;
 }
 
 /// <summary>One floor slab's top elevation and horizontal area weight (in consistent units).</summary>

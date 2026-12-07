@@ -1,4 +1,5 @@
 using System;
+using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using Xunit;
 
@@ -175,5 +176,73 @@ public sealed class VerticalOcclusionPolicyTests
     public void ResolveReferenceFloorTopZ_ReturnsNullForEmptyInput()
     {
         Assert.Null(VerticalOcclusionPolicy.ResolveReferenceFloorTopZ(Array.Empty<FloorTopElevationSample>(), 0.0d));
+    }
+
+    [Fact]
+    public void ComposeDirectionalOcclusion_FloorHostedOpeningNeverCutsOverlappingUnbrokenSlab()
+    {
+        // Overlapping 10x10 m host slab (unbroken) and 10x10 m linked slab (with 4x4 m floor-hosted opening) at L2 = 4 m.
+        Polygon slabBox = Box(0, 0, 10, 10);
+        Polygon linkedFloorOpening = Box(3, 3, 7, 7);
+
+        DirectionalOcclusionMasks masks = VerticalOcclusionPolicy.ComposeDirectionalOcclusion(
+            elementMinZMeters: 0.0d,
+            new[]
+            {
+                new SlabOcclusionInput(slabBox, topZMeters: 4.0d, hostedOpeningMask: null),
+                new SlabOcclusionInput(slabBox, topZMeters: 4.0d, hostedOpeningMask: linkedFloorOpening),
+            },
+            shaftOpenings: null);
+
+        Assert.True(masks.HasOccludingSlabs);
+        Assert.NotNull(masks.OcclusionMask);
+        // Unbroken host slab still occludes the entire 100 m² footprint!
+        Assert.Equal(100.0d, masks.OcclusionMask!.Area, 4);
+        // Effective opening mask is null because the host slab covers the linked floor opening.
+        Assert.Null(masks.EffectiveOpeningMask);
+    }
+
+    [Fact]
+    public void ComposeDirectionalOcclusion_ShaftOpeningCutsOnlySlabsWithinItsVerticalSpan()
+    {
+        Polygon slabBox = Box(0, 0, 10, 10);
+        Polygon shaftBox = Box(3, 3, 7, 7); // 16 m²
+
+        // Shaft spanning [0 m, 8 m] cuts both overlapping slabs at L2 = 4 m.
+        DirectionalOcclusionMasks matching = VerticalOcclusionPolicy.ComposeDirectionalOcclusion(
+            elementMinZMeters: 0.0d,
+            new[]
+            {
+                new SlabOcclusionInput(slabBox, topZMeters: 4.0d),
+                new SlabOcclusionInput(slabBox, topZMeters: 4.0d),
+            },
+            new[] { new ShaftOpeningInput(shaftBox, minZMeters: 0.0d, maxZMeters: 8.0d) });
+
+        Assert.True(matching.HasOccludingSlabs);
+        Assert.Equal(84.0d, matching.OcclusionMask!.Area, 4);
+        Assert.NotNull(matching.EffectiveOpeningMask);
+        Assert.Equal(16.0d, matching.EffectiveOpeningMask!.Area, 4);
+
+        // Shaft spanning [8 m, 16 m] does NOT cut slabs at L2 = 4 m.
+        DirectionalOcclusionMasks nonMatching = VerticalOcclusionPolicy.ComposeDirectionalOcclusion(
+            elementMinZMeters: 0.0d,
+            new[] { new SlabOcclusionInput(slabBox, topZMeters: 4.0d) },
+            new[] { new ShaftOpeningInput(shaftBox, minZMeters: 8.0d, maxZMeters: 16.0d) });
+
+        Assert.Equal(100.0d, nonMatching.OcclusionMask!.Area, 4);
+        Assert.Null(nonMatching.EffectiveOpeningMask);
+    }
+
+    private static Polygon Box(double minX, double minY, double maxX, double maxY)
+    {
+        GeometryFactory factory = new();
+        return factory.CreatePolygon(new[]
+        {
+            new Coordinate(minX, minY),
+            new Coordinate(maxX, minY),
+            new Coordinate(maxX, maxY),
+            new Coordinate(minX, maxY),
+            new Coordinate(minX, minY),
+        });
     }
 }
