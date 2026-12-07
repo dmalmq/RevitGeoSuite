@@ -832,6 +832,268 @@ public sealed class EscalatorEnvelopeSolverTests
         Assert.True(res.FindProjectionForLevel("L1", 0.0d)!.Footprint.AreaSquareMeters > 5.0d);
     }
 
+    [Fact]
+    public void TopDownUpperLevelHostedEscalator_IgnoresUpperBaseHintAndSolvesFullFlight()
+    {
+        // Escalator hosted on upper level L2 (+4.5 m) descending to L1 (0.0 m):
+        // passing baseLevelElevationHintMeters = 4.5 m must NOT delete the descending flight as pit triangles.
+        List<MeshTriangle3D> triangles = BuildRealisticEscalatorMesh(
+            originX: 0d,
+            originY: 0d,
+            angleRad: 0d,
+            lengthMeters: 10.0d,
+            bodyWidthMeters: 1.20d,
+            baseZMeters: 0.0d,
+            topZMeters: 4.5d,
+            bottomCombLength: 1.2d,
+            topCombLength: 1.2d);
+
+        EscalatorEnvelopeResult topDown = EscalatorEnvelopeSolver.SolveFromMesh(
+            elementKey: "esc-top-down-hosted",
+            triangles: triangles,
+            knownLevels: ThreeFloorLevels,
+            baseLevelElevationHintMeters: 4.5d,
+            declaredKind: MovingCirculationKind.Escalator,
+            direction: "down");
+
+        Assert.True(topDown.Success);
+        Assert.Equal(0, topDown.FilteredPitTriangleCount);
+        Assert.Contains(topDown.Diagnostics, d => d.Code == "ESC_BASE_HINT_IGNORED_TOPDOWN");
+        Assert.Equal("L1", topDown.BaseLevelId);
+        Assert.Equal("L2", topDown.TopLevelId);
+        Assert.InRange(topDown.Obb!.LengthMeters, 9.90d, 10.10d);
+        Assert.Equal(2, topDown.FloorProjections.Count);
+
+        // Contrast: a real deep flat pit floor (-1.8 m) below a normal bottom-hosted flight IS still filtered out.
+        List<MeshTriangle3D> withDeepPit = new List<MeshTriangle3D>(triangles);
+        AddQuad(
+            withDeepPit,
+            new VerticalPoint3D(-0.5d, -0.8d, -1.8d),
+            new VerticalPoint3D(2.0d, -0.8d, -1.8d),
+            new VerticalPoint3D(2.0d, 0.8d, -1.8d),
+            new VerticalPoint3D(-0.5d, 0.8d, -1.8d));
+
+        EscalatorEnvelopeResult bottomHosted = EscalatorEnvelopeSolver.SolveFromMesh(
+            elementKey: "esc-bottom-hosted-deep-pit",
+            triangles: withDeepPit,
+            knownLevels: ThreeFloorLevels,
+            baseLevelElevationHintMeters: 0.0d);
+
+        Assert.True(bottomHosted.Success);
+        Assert.True(bottomHosted.FilteredPitTriangleCount > 0);
+        Assert.DoesNotContain(bottomHosted.Diagnostics, d => d.Code == "ESC_BASE_HINT_IGNORED_TOPDOWN");
+        Assert.Equal("L1", bottomHosted.BaseLevelId);
+        Assert.Equal("L2", bottomHosted.TopLevelId);
+    }
+
+    [Fact]
+    public void BeveledCombPlatesWithDiscreteSteps_NeverAmputateCombLandingsOrPullMouthsInward()
+    {
+        // Escalator 0..10 m with slightly beveled comb plates (normal.Z ~ 0.96 <= 0.98) at [0..1.2] & [8.8..10.0]
+        // plus 18 discrete horizontal step treads (normal.Z == 1.0) across [1.2..8.8].
+        // Step #1 and Step #18 must NOT be mistaken for comb plateaus or pull uStart/uEnd inward by 2.4 m!
+        List<MeshTriangle3D> tris = new List<MeshTriangle3D>();
+        const double halfW = 0.60d;
+        const double treadHalfW = 0.50d;
+
+        // Slightly beveled bottom comb (rises 0.25 m over 1.2 m -> normal.Z ~ 0.979 <= 0.98, ZSpan = 0.25 > 0.05).
+        AddQuad(
+            tris,
+            new VerticalPoint3D(0.0d, -halfW, 0.0d),
+            new VerticalPoint3D(1.2d, -halfW, 0.22d),
+            new VerticalPoint3D(1.2d, halfW, 0.22d),
+            new VerticalPoint3D(0.0d, halfW, 0.0d));
+
+        // 18 flat horizontal step treads across u in [1.2, 8.8].
+        int stepCount = 18;
+        double stepDu = (8.8d - 1.2d) / stepCount;
+        double stepDz = (4.28d - 0.22d) / (stepCount + 1);
+        for (int s = 0; s < stepCount; s++)
+        {
+            double u0 = 1.2d + (s * stepDu);
+            double u1 = u0 + stepDu;
+            double z = 0.22d + ((s + 1) * stepDz);
+            AddQuad(
+                tris,
+                new VerticalPoint3D(u0, -treadHalfW, z),
+                new VerticalPoint3D(u1, -treadHalfW, z),
+                new VerticalPoint3D(u1, treadHalfW, z),
+                new VerticalPoint3D(u0, treadHalfW, z));
+        }
+
+        // Slightly beveled top comb (rises 4.28 -> 4.50 over [8.8..10.0], ZSpan = 0.22 > 0.05).
+        AddQuad(
+            tris,
+            new VerticalPoint3D(8.8d, -halfW, 4.28d),
+            new VerticalPoint3D(10.0d, -halfW, 4.50d),
+            new VerticalPoint3D(10.0d, halfW, 4.50d),
+            new VerticalPoint3D(8.8d, halfW, 4.28d));
+
+        EscalatorEnvelopeResult result = EscalatorEnvelopeSolver.SolveFromMesh(
+            elementKey: "esc-beveled-combs",
+            triangles: tris,
+            knownLevels: ThreeFloorLevels,
+            baseLevelElevationHintMeters: 0.0d);
+
+        Assert.True(result.Success);
+        Assert.Equal("L1", result.BaseLevelId);
+        Assert.Equal("L2", result.TopLevelId);
+        // Full 10.0 m length preserved (not amputated to 7.6 m).
+        Assert.InRange(result.Obb!.LengthMeters, 9.95d, 10.05d);
+
+        EscalatorFloorProjection lower = result.FindProjectionForLevel("L1", 0.0d)!;
+        EscalatorFloorProjection upper = result.FindProjectionForLevel("L2", 4.5d)!;
+        Assert.InRange(lower.Mouths[0].Midpoint.X, -0.05d, 0.05d);
+        Assert.InRange(upper.Mouths[0].Midpoint.X, 9.95d, 10.05d);
+
+        // Verify upper-floor mouth lies directly on L2's footprint boundary and survives visibility clipping.
+        Assert.True(StairExportFeaturePlanner.TryClipMouthToVisiblePolygons(
+            upper.Mouths[0].Segment,
+            new[] { upper.Footprint },
+            out VerticalSegment2D clippedExit));
+        Assert.InRange(clippedExit.Length, 1.00d, 1.25d);
+    }
+
+    [Fact]
+    public void Narrow600mmStepEscalator_CentroidCorridorFilterExcludesInnerBalustradeCaps()
+    {
+        // Narrow 600 mm-step escalator: overall width 1.15 m (v in [-0.575, +0.575]),
+        // step treads |v| <= 0.30 m, wide inner balustrade/handrail deck caps at |v| in [0.33, 0.575]
+        // (centroid |v| = 0.4525 > 0.22 * 1.15 = 0.253 m) sitting at Z = topZ + 1.05 m = 5.55 m.
+        List<MeshTriangle3D> tris = new List<MeshTriangle3D>();
+        const double halfOuter = 0.575d;
+        const double treadHalf = 0.30d;
+        const double capInner = 0.33d;
+
+        // Bottom comb (full tread width).
+        AddQuad(
+            tris,
+            new VerticalPoint3D(0.0d, -treadHalf, 0.0d),
+            new VerticalPoint3D(1.2d, -treadHalf, 0.0d),
+            new VerticalPoint3D(1.2d, treadHalf, 0.0d),
+            new VerticalPoint3D(0.0d, treadHalf, 0.0d));
+
+        // Inclined treads.
+        AddQuad(
+            tris,
+            new VerticalPoint3D(1.2d, -treadHalf, 0.0d),
+            new VerticalPoint3D(8.8d, -treadHalf, 4.5d),
+            new VerticalPoint3D(8.8d, treadHalf, 4.5d),
+            new VerticalPoint3D(1.2d, treadHalf, 0.0d));
+
+        // Top comb.
+        AddQuad(
+            tris,
+            new VerticalPoint3D(8.8d, -treadHalf, 4.5d),
+            new VerticalPoint3D(10.0d, -treadHalf, 4.5d),
+            new VerticalPoint3D(10.0d, treadHalf, 4.5d),
+            new VerticalPoint3D(8.8d, treadHalf, 4.5d));
+
+        // Wide balustrade deck & handrail top caps on both sides spanning |v| in [0.33, 0.575] at +1.05 m.
+        AddQuad(
+            tris,
+            new VerticalPoint3D(0.0d, -halfOuter, 1.05d),
+            new VerticalPoint3D(1.2d, -halfOuter, 1.05d),
+            new VerticalPoint3D(1.2d, -capInner, 1.05d),
+            new VerticalPoint3D(0.0d, -capInner, 1.05d));
+        AddQuad(
+            tris,
+            new VerticalPoint3D(0.0d, capInner, 1.05d),
+            new VerticalPoint3D(1.2d, capInner, 1.05d),
+            new VerticalPoint3D(1.2d, halfOuter, 1.05d),
+            new VerticalPoint3D(0.0d, halfOuter, 1.05d));
+        AddQuad(
+            tris,
+            new VerticalPoint3D(1.2d, -halfOuter, 1.05d),
+            new VerticalPoint3D(8.8d, -halfOuter, 5.55d),
+            new VerticalPoint3D(8.8d, -capInner, 5.55d),
+            new VerticalPoint3D(1.2d, -capInner, 1.05d));
+        AddQuad(
+            tris,
+            new VerticalPoint3D(1.2d, capInner, 1.05d),
+            new VerticalPoint3D(8.8d, capInner, 5.55d),
+            new VerticalPoint3D(8.8d, halfOuter, 5.55d),
+            new VerticalPoint3D(1.2d, halfOuter, 1.05d));
+        AddQuad(
+            tris,
+            new VerticalPoint3D(8.8d, -halfOuter, 5.55d),
+            new VerticalPoint3D(10.0d, -halfOuter, 5.55d),
+            new VerticalPoint3D(10.0d, -capInner, 5.55d),
+            new VerticalPoint3D(8.8d, -capInner, 5.55d));
+        AddQuad(
+            tris,
+            new VerticalPoint3D(8.8d, capInner, 5.55d),
+            new VerticalPoint3D(10.0d, capInner, 5.55d),
+            new VerticalPoint3D(10.0d, halfOuter, 5.55d),
+            new VerticalPoint3D(8.8d, halfOuter, 5.55d));
+
+        EscalatorEnvelopeResult result = EscalatorEnvelopeSolver.SolveFromMesh(
+            elementKey: "esc-narrow-600mm",
+            triangles: tris,
+            knownLevels: ThreeFloorLevels,
+            baseLevelElevationHintMeters: 0.0d);
+
+        Assert.True(result.Success);
+        Assert.InRange(result.Obb!.WidthMeters, 1.12d, 1.18d);
+        Assert.Equal("L1", result.BaseLevelId);
+        Assert.Equal("L2", result.TopLevelId);
+        Assert.Equal(EscalatorLevelSnapStatus.Snapped, result.TopSnapStatus);
+        Assert.InRange(result.TopElevationMeters, 4.49d, 4.51d);
+        Assert.Equal(2, result.FloorProjections.Count);
+    }
+
+    [Fact]
+    public void TwinBankDisaggregator_RejectsSlenderBalustradeSubComponentsAndKeepsParentEscalator()
+    {
+        // Single escalator rotated in world space with two slender 10 m x 0.05 m balustrade subcomponents
+        // measured in local XY basis (width = 0.05 m, hasWalkableGeometry = false).
+        EscalatorComponentDescriptor leftBalustrade = new EscalatorComponentDescriptor(
+            elementId: 301,
+            familyName: "Balustrade_Glass_Sub",
+            category: null,
+            direction: null,
+            isExplicitMovingCirculation: false,
+            estimatedWidthMeters: 0.05d,
+            estimatedFootprintAreaSquareMeters: 0.50d,
+            hasWalkableGeometry: false,
+            parentElementId: 300);
+        EscalatorComponentDescriptor rightBalustrade = new EscalatorComponentDescriptor(
+            elementId: 302,
+            familyName: "Balustrade_Glass_Sub",
+            category: null,
+            direction: null,
+            isExplicitMovingCirculation: false,
+            estimatedWidthMeters: 0.05d,
+            estimatedFootprintAreaSquareMeters: 0.50d,
+            hasWalkableGeometry: false,
+            parentElementId: 300);
+        EscalatorComponentDescriptor parentEscalator = new EscalatorComponentDescriptor(
+            elementId: 300,
+            familyName: "Rotated_Single_Escalator",
+            category: "escalator",
+            direction: "up",
+            isExplicitMovingCirculation: true,
+            estimatedWidthMeters: 1.20d,
+            estimatedFootprintAreaSquareMeters: 12.0d,
+            hasWalkableGeometry: true,
+            subComponentIds: new long[] { 301, 302 });
+
+        Dictionary<long, EscalatorComponentDescriptor> subLookup = new Dictionary<long, EscalatorComponentDescriptor>
+        {
+            [301] = leftBalustrade,
+            [302] = rightBalustrade,
+        };
+
+        EscalatorDisaggregationResult res = EscalatorBankDisaggregator.Disaggregate(
+            new[] { parentEscalator },
+            subLookup);
+
+        DisaggregatedEscalatorTarget sole = Assert.Single(res.Targets);
+        Assert.Equal(300L, sole.ElementId);
+        Assert.Null(sole.DisaggregatedFromParentId);
+        Assert.Equal("up", sole.EffectiveDirection);
+    }
+
     private static List<MeshTriangle3D> BuildRealisticEscalatorMesh(
         double originX,
         double originY,

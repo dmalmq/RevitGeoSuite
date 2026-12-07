@@ -22,7 +22,11 @@ internal sealed class ResolvedRevitEscalatorTarget
         string? effectiveDirection,
         long? disaggregatedFromParentId,
         int bankIndex,
-        int bankCount)
+        int bankCount,
+        FamilyInstance? parentInstance = null,
+        string? parentFamilyName = null,
+        string? parentCategory = null,
+        string? parentDirection = null)
     {
         Instance = instance ?? throw new ArgumentNullException(nameof(instance));
         FamilyName = familyName ?? string.Empty;
@@ -31,6 +35,10 @@ internal sealed class ResolvedRevitEscalatorTarget
         DisaggregatedFromParentId = disaggregatedFromParentId;
         BankIndex = bankIndex;
         BankCount = Math.Max(1, bankCount);
+        ParentInstance = parentInstance;
+        ParentFamilyName = parentFamilyName;
+        ParentCategory = parentCategory;
+        ParentDirection = parentDirection;
     }
 
     public FamilyInstance Instance { get; }
@@ -46,6 +54,14 @@ internal sealed class ResolvedRevitEscalatorTarget
     public int BankIndex { get; }
 
     public int BankCount { get; }
+
+    public FamilyInstance? ParentInstance { get; }
+
+    public string? ParentFamilyName { get; }
+
+    public string? ParentCategory { get; }
+
+    public string? ParentDirection { get; }
 }
 
 /// <summary>
@@ -129,7 +145,8 @@ internal static class RevitEscalatorAdapter
         IReadOnlyList<FamilyInstance> familyUnits,
         Document document,
         UnitExtractor extractor,
-        ISet<long> handledMovingCirculationIds)
+        ISet<long> handledMovingCirculationIds,
+        EscalatorProfileCatalog? profileCatalog = null)
     {
         if (familyUnits == null || familyUnits.Count == 0 || document == null || extractor == null)
         {
@@ -138,7 +155,7 @@ internal static class RevitEscalatorAdapter
 
         List<EscalatorComponentDescriptor> topDescriptors = new();
         Dictionary<long, EscalatorComponentDescriptor> subDescriptors = new();
-        Dictionary<long, (FamilyInstance Instance, string FamilyName, string? Category)> instanceById = new();
+        Dictionary<long, (FamilyInstance Instance, string FamilyName, string? Category, string? Direction)> instanceById = new();
 
         for (int i = 0; i < familyUnits.Count; i++)
         {
@@ -155,8 +172,9 @@ internal static class RevitEscalatorAdapter
             }
 
             long elementId = instance.Id.Value;
+            string? parentDirection = ReadDirectionParameter(instance);
             handledMovingCirculationIds.Add(elementId);
-            instanceById[elementId] = (instance, familyName, zoneInfo.Category);
+            instanceById[elementId] = (instance, familyName, zoneInfo.Category, parentDirection);
 
             List<long> subIds = new();
             try
@@ -187,19 +205,24 @@ internal static class RevitEscalatorAdapter
                             subFamilyName = UnitExtractor.GetFamilyName(subInstance);
                         }
 
-                        instanceById[subLongId] = (subInstance, subFamilyName, subCategory);
+                        string? subDirection = ReadDirectionParameter(subInstance);
+                        instanceById[subLongId] = (subInstance, subFamilyName, subCategory, subDirection);
                         if (!subDescriptors.ContainsKey(subLongId))
                         {
-                            (double widthM, double areaM2, bool hasGeom) = EstimateInstancePlanFootprint(subInstance);
+                            bool matchesProfile = profileCatalog != null &&
+                                                  profileCatalog.Match(subFamilyName, subInstance.Symbol?.Name) != null;
+                            (double widthM, double areaM2, bool hasWalkableGeom) = EstimateInstancePlanFootprint(
+                                subInstance,
+                                requireWalkableFaces: !subIsMoving && !matchesProfile);
                             subDescriptors[subLongId] = new EscalatorComponentDescriptor(
                                 elementId: subLongId,
                                 familyName: subFamilyName,
                                 category: subCategory,
-                                direction: ReadDirectionParameter(subInstance),
-                                isExplicitMovingCirculation: subIsMoving,
+                                direction: subDirection,
+                                isExplicitMovingCirculation: subIsMoving || matchesProfile,
                                 estimatedWidthMeters: widthM,
                                 estimatedFootprintAreaSquareMeters: areaM2,
-                                hasWalkableGeometry: hasGeom,
+                                hasWalkableGeometry: hasWalkableGeom || matchesProfile,
                                 parentElementId: elementId);
                         }
                     }
@@ -209,13 +232,15 @@ internal static class RevitEscalatorAdapter
             {
             }
 
-            (double parentWidthM, double parentAreaM2, bool parentHasGeom) = EstimateInstancePlanFootprint(instance);
+            (double parentWidthM, double parentAreaM2, bool parentHasGeom) = EstimateInstancePlanFootprint(
+                instance,
+                requireWalkableFaces: false);
             long? superId = instance.SuperComponent?.Id?.Value;
             topDescriptors.Add(new EscalatorComponentDescriptor(
                 elementId: elementId,
                 familyName: familyName,
                 category: zoneInfo.Category,
-                direction: ReadDirectionParameter(instance),
+                direction: parentDirection,
                 isExplicitMovingCirculation: true,
                 estimatedWidthMeters: parentWidthM,
                 estimatedFootprintAreaSquareMeters: parentAreaM2,
@@ -244,6 +269,19 @@ internal static class RevitEscalatorAdapter
                 continue;
             }
 
+            FamilyInstance? parentInst = null;
+            string? parentFam = null;
+            string? parentCat = null;
+            string? parentDir = null;
+            if (target.DisaggregatedFromParentId.HasValue &&
+                instanceById.TryGetValue(target.DisaggregatedFromParentId.Value, out var parentEntry))
+            {
+                parentInst = parentEntry.Instance;
+                parentFam = parentEntry.FamilyName;
+                parentCat = parentEntry.Category;
+                parentDir = parentEntry.Direction;
+            }
+
             resolved.Add(new ResolvedRevitEscalatorTarget(
                 instance: entry.Instance,
                 familyName: entry.FamilyName,
@@ -251,7 +289,11 @@ internal static class RevitEscalatorAdapter
                 effectiveDirection: target.EffectiveDirection,
                 disaggregatedFromParentId: target.DisaggregatedFromParentId,
                 bankIndex: target.BankIndex,
-                bankCount: target.BankCount));
+                bankCount: target.BankCount,
+                parentInstance: parentInst,
+                parentFamilyName: parentFam,
+                parentCategory: parentCat,
+                parentDirection: parentDir));
         }
 
         return resolved;
@@ -432,12 +474,16 @@ internal static class RevitEscalatorAdapter
         bool isStarterKitEscalator = string.Equals(familyName, StarterKitEscalatorFamilyName, StringComparison.OrdinalIgnoreCase);
         bool isStarterKitWalkway = string.Equals(familyName, StarterKitMovingWalkwayFamilyName, StringComparison.OrdinalIgnoreCase);
 
-        List<XYZ> footprintPoints = CollectCoarseFootprintVertices(instance);
-        bool hasKFootprintSolid = footprintPoints.Count >= 3;
-        if (!hasKFootprintSolid && !isStarterKitEscalator && !isStarterKitWalkway)
+        // Restrict Tier 1 Starter Kit fast-path to canonical Starter Kit families so non-Starter-Kit
+        // families with a K_Footprint subcategory are never forced onto hardcoded local +Y before
+        // escalator-profiles.json (Tier 2) or 3D mesh analysis (Tier 3).
+        if (!isStarterKitEscalator && !isStarterKitWalkway)
         {
             return false;
         }
+
+        List<XYZ> footprintPoints = CollectCoarseFootprintVertices(instance);
+        bool hasKFootprintSolid = footprintPoints.Count >= 3;
 
         MovingCirculationKind kind = isStarterKitWalkway
             ? MovingCirculationKind.MovingWalkway
@@ -804,6 +850,17 @@ internal static class RevitEscalatorAdapter
             return null;
         }
 
+        // Upper-level-hosted ("top-down") escalators have their reference level at the upper landing;
+        // reject a base hint that sits in the upper half of a multi-meter vertical span so pit filtering
+        // never deletes the descending flight.
+        if (sourceMinZ.HasValue &&
+            sourceMaxZ.HasValue &&
+            (sourceMaxZ.Value - sourceMinZ.Value) > (1.5d / FeetToMeters) &&
+            lowerLandingSourceFeet.Value > ((sourceMinZ.Value + sourceMaxZ.Value) * 0.5d))
+        {
+            return null;
+        }
+
         XYZ hostPoint = toHost(new XYZ(0d, 0d, lowerLandingSourceFeet.Value));
         return hostPoint.Z * FeetToMeters;
     }
@@ -856,19 +913,77 @@ internal static class RevitEscalatorAdapter
         return trimmed.Length > 0 ? trimmed : null;
     }
 
-    private static (double WidthMeters, double FootprintAreaSquareMeters, bool HasGeometry) EstimateInstancePlanFootprint(FamilyInstance instance)
+    private static (double WidthMeters, double FootprintAreaSquareMeters, bool HasWalkableGeometry) EstimateInstancePlanFootprint(
+        FamilyInstance instance,
+        bool requireWalkableFaces)
     {
         try
         {
+            Transform inverseTransform = Transform.Identity;
+            try
+            {
+                Transform t = instance.GetTransform();
+                if (t != null && t.IsConformal)
+                {
+                    inverseTransform = t.Inverse;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            // Measure subcomponent width/area in the instance's own local XY basis (never world-AABB dx/dy)
+            // so rotated slender balustrades/handrails (e.g. 10 m x 0.05 m at 30-45 deg) are never mistaken
+            // for wide escalator lanes.
+            if (TryInspectVisibleLocalFootprint(
+                    instance,
+                    inverseTransform,
+                    out double localWidthMeters,
+                    out double localAreaSquareMeters,
+                    out double upwardWalkableAreaSquareMeters,
+                    out bool hasKFootprintSolid))
+            {
+                bool hasWalkable = hasKFootprintSolid ||
+                                   (requireWalkableFaces
+                                       ? upwardWalkableAreaSquareMeters >= EscalatorBankDisaggregator.MinSubComponentFootprintAreaSquareMeters &&
+                                         localWidthMeters >= EscalatorBankDisaggregator.MinSubComponentWidthMeters
+                                       : localAreaSquareMeters > 0.05d);
+                return (localWidthMeters, localAreaSquareMeters, hasWalkable);
+            }
+
+            if (requireWalkableFaces)
+            {
+                return (0d, 0d, false);
+            }
+
             BoundingBoxXYZ? box = instance.get_BoundingBox(null);
             if (box == null)
             {
                 return (0d, 0d, false);
             }
 
-            double dx = Math.Abs(box.Max.X - box.Min.X) * FeetToMeters;
-            double dy = Math.Abs(box.Max.Y - box.Min.Y) * FeetToMeters;
-            double dz = Math.Abs(box.Max.Z - box.Min.Z) * FeetToMeters;
+            Transform boxTransform = box.Transform ?? Transform.Identity;
+            double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+            double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+            double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
+            for (int i = 0; i < 8; i++)
+            {
+                XYZ worldCorner = boxTransform.OfPoint(new XYZ(
+                    (i & 1) != 0 ? box.Max.X : box.Min.X,
+                    (i & 2) != 0 ? box.Max.Y : box.Min.Y,
+                    (i & 4) != 0 ? box.Max.Z : box.Min.Z));
+                XYZ localCorner = inverseTransform.OfPoint(worldCorner);
+                if (localCorner.X < minX) minX = localCorner.X;
+                if (localCorner.X > maxX) maxX = localCorner.X;
+                if (localCorner.Y < minY) minY = localCorner.Y;
+                if (localCorner.Y > maxY) maxY = localCorner.Y;
+                if (localCorner.Z < minZ) minZ = localCorner.Z;
+                if (localCorner.Z > maxZ) maxZ = localCorner.Z;
+            }
+
+            double dx = Math.Max(0d, maxX - minX) * FeetToMeters;
+            double dy = Math.Max(0d, maxY - minY) * FeetToMeters;
+            double dz = Math.Max(0d, maxZ - minZ) * FeetToMeters;
             double minSide = Math.Min(dx, dy);
             double area = dx * dy;
             bool hasGeom = area > 0.05d || dz > 0.05d;
@@ -877,6 +992,220 @@ internal static class RevitEscalatorAdapter
         catch (Exception)
         {
             return (0d, 0d, false);
+        }
+    }
+
+    private static bool TryInspectVisibleLocalFootprint(
+        FamilyInstance instance,
+        Transform inverseTransform,
+        out double localWidthMeters,
+        out double localAreaSquareMeters,
+        out double upwardWalkableAreaSquareMeters,
+        out bool hasKFootprintSolid)
+    {
+        localWidthMeters = 0d;
+        localAreaSquareMeters = 0d;
+        upwardWalkableAreaSquareMeters = 0d;
+        hasKFootprintSolid = false;
+
+        Document? doc = instance.Document;
+        if (doc == null)
+        {
+            return false;
+        }
+
+        List<XYZ> kFootprintVerts = CollectCoarseFootprintVertices(instance);
+        if (kFootprintVerts.Count >= 3)
+        {
+            hasKFootprintSolid = true;
+            double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+            double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+            for (int i = 0; i < kFootprintVerts.Count; i++)
+            {
+                XYZ lp = inverseTransform.OfPoint(kFootprintVerts[i]);
+                if (lp.X < minX) minX = lp.X;
+                if (lp.X > maxX) maxX = lp.X;
+                if (lp.Y < minY) minY = lp.Y;
+                if (lp.Y > maxY) maxY = lp.Y;
+            }
+
+            double dx = Math.Max(0d, maxX - minX) * FeetToMeters;
+            double dy = Math.Max(0d, maxY - minY) * FeetToMeters;
+            localWidthMeters = Math.Min(dx, dy);
+            localAreaSquareMeters = dx * dy;
+            upwardWalkableAreaSquareMeters = localAreaSquareMeters;
+            return localAreaSquareMeters > 1e-4d;
+        }
+
+        Options geomOptions = new()
+        {
+            DetailLevel = ViewDetailLevel.Medium,
+            IncludeNonVisibleObjects = false,
+            ComputeReferences = false,
+        };
+
+        GeometryElement? geom = null;
+        try
+        {
+            geom = instance.get_Geometry(geomOptions);
+        }
+        catch (Exception)
+        {
+        }
+
+        if (geom == null)
+        {
+            return false;
+        }
+
+        double lMinX = double.PositiveInfinity, lMaxX = double.NegativeInfinity;
+        double lMinY = double.PositiveInfinity, lMaxY = double.NegativeInfinity;
+        double walkableAreaSqMeters = 0d;
+        int vertexCount = 0;
+
+        AccumulateVisibleLocalExtents(
+            geom,
+            inverseTransform,
+            ref lMinX,
+            ref lMaxX,
+            ref lMinY,
+            ref lMaxY,
+            ref walkableAreaSqMeters,
+            ref vertexCount);
+
+        if (vertexCount < 3 || lMaxX <= lMinX || lMaxY <= lMinY)
+        {
+            return false;
+        }
+
+        double ldx = (lMaxX - lMinX) * FeetToMeters;
+        double ldy = (lMaxY - lMinY) * FeetToMeters;
+        localWidthMeters = Math.Min(ldx, ldy);
+        localAreaSquareMeters = ldx * ldy;
+        upwardWalkableAreaSquareMeters = walkableAreaSqMeters;
+        return true;
+    }
+
+    private static void AccumulateVisibleLocalExtents(
+        GeometryElement geometryElement,
+        Transform inverseTransform,
+        ref double minX,
+        ref double maxX,
+        ref double minY,
+        ref double maxY,
+        ref double walkableAreaSqMeters,
+        ref int vertexCount)
+    {
+        const double sqFeetToSqMeters = FeetToMeters * FeetToMeters;
+        foreach (GeometryObject obj in geometryElement)
+        {
+            switch (obj)
+            {
+                case Solid solid when solid.Faces.Size > 0:
+                    foreach (Face face in solid.Faces)
+                    {
+                        bool isUpwardWalkable = false;
+                        try
+                        {
+                            if (face is PlanarFace planar)
+                            {
+                                isUpwardWalkable = planar.FaceNormal.Z > EscalatorAnalysisOptions.DefaultMinWalkableNormalZ;
+                            }
+                            else
+                            {
+                                BoundingBoxUV uv = face.GetBoundingBox();
+                                UV mid = new((uv.Min.U + uv.Max.U) * 0.5d, (uv.Min.V + uv.Max.V) * 0.5d);
+                                isUpwardWalkable = face.ComputeNormal(mid).Z > EscalatorAnalysisOptions.DefaultMinWalkableNormalZ;
+                            }
+
+                            if (isUpwardWalkable && face.Area > 0d)
+                            {
+                                double nz = face is PlanarFace pf ? Math.Max(0.5d, pf.FaceNormal.Z) : 0.7d;
+                                walkableAreaSqMeters += face.Area * sqFeetToSqMeters * nz;
+                            }
+                        }
+                        catch (Exception)
+                        {
+                        }
+
+                        try
+                        {
+                            Mesh? mesh = face.Triangulate();
+                            if (mesh != null)
+                            {
+                                for (int i = 0; i < mesh.NumTriangles; i++)
+                                {
+                                    MeshTriangle tri = mesh.get_Triangle(i);
+                                    for (int v = 0; v < 3; v++)
+                                    {
+                                        XYZ lp = inverseTransform.OfPoint(tri.get_Vertex(v));
+                                        if (lp.X < minX) minX = lp.X;
+                                        if (lp.X > maxX) maxX = lp.X;
+                                        if (lp.Y < minY) minY = lp.Y;
+                                        if (lp.Y > maxY) maxY = lp.Y;
+                                        vertexCount++;
+                                    }
+                                }
+                            }
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
+                    break;
+                case Mesh rawMesh when rawMesh.NumTriangles > 0:
+                    for (int i = 0; i < rawMesh.NumTriangles; i++)
+                    {
+                        MeshTriangle tri = rawMesh.get_Triangle(i);
+                        XYZ a = tri.get_Vertex(0);
+                        XYZ b = tri.get_Vertex(1);
+                        XYZ c = tri.get_Vertex(2);
+                        XYZ cross = (b - a).CrossProduct(c - a);
+                        double crossLen = cross.GetLength();
+                        if (crossLen > 1e-9d && (cross.Z / crossLen) > EscalatorAnalysisOptions.DefaultMinWalkableNormalZ)
+                        {
+                            walkableAreaSqMeters += 0.5d * Math.Abs(cross.Z) * sqFeetToSqMeters;
+                        }
+
+                        XYZ[] verts = { a, b, c };
+                        for (int v = 0; v < 3; v++)
+                        {
+                            XYZ lp = inverseTransform.OfPoint(verts[v]);
+                            if (lp.X < minX) minX = lp.X;
+                            if (lp.X > maxX) maxX = lp.X;
+                            if (lp.Y < minY) minY = lp.Y;
+                            if (lp.Y > maxY) maxY = lp.Y;
+                            vertexCount++;
+                        }
+                    }
+
+                    break;
+                case GeometryInstance inst:
+                    GeometryElement? instGeom = null;
+                    try
+                    {
+                        instGeom = inst.GetInstanceGeometry();
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    if (instGeom != null)
+                    {
+                        AccumulateVisibleLocalExtents(
+                            instGeom,
+                            inverseTransform,
+                            ref minX,
+                            ref maxX,
+                            ref minY,
+                            ref maxY,
+                            ref walkableAreaSqMeters,
+                            ref vertexCount);
+                    }
+
+                    break;
+            }
         }
     }
 }

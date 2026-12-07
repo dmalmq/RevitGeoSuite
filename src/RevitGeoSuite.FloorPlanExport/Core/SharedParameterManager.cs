@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.Utilities;
+using RevitGeoSuite.FloorPlanExport.Export;
 
 namespace RevitGeoSuite.FloorPlanExport.Core;
 
@@ -664,9 +667,9 @@ public sealed class SharedParameterManager
         Parameter? parameter = element.LookupParameter(parameterName);
         if (parameter == null || parameter.StorageType != StorageType.String)
         {
-            string generated = Guid.NewGuid().ToString();
+            string generated = CreateDeterministicFallbackId(element, parameterName);
             warnings.Add(
-                $"Element {element.Id.Value} is missing string parameter '{parameterName}'. Generated non-persisted ID '{generated}'.");
+                $"Element {element.Id.Value} is missing string parameter '{parameterName}'. Generated deterministic non-persisted ID '{generated}'.");
             return generated;
         }
 
@@ -678,9 +681,17 @@ public sealed class SharedParameterManager
 
         if (parameter.IsReadOnly)
         {
-            string generated = Guid.NewGuid().ToString();
+            string generated = CreateDeterministicFallbackId(element, parameterName);
             warnings.Add(
-                $"Element {element.Id.Value} parameter '{parameterName}' is read-only. Generated non-persisted ID '{generated}'.");
+                $"Element {element.Id.Value} parameter '{parameterName}' is read-only. Generated deterministic non-persisted ID '{generated}'.");
+            return generated;
+        }
+
+        if (!_document.IsModifiable)
+        {
+            string generated = CreateDeterministicFallbackId(element, parameterName);
+            warnings.Add(
+                $"Element {element.Id.Value} parameter '{parameterName}' is empty outside an active transaction. Generated deterministic non-persisted ID '{generated}'.");
             return generated;
         }
 
@@ -688,11 +699,26 @@ public sealed class SharedParameterManager
         bool setResult = parameter.Set(newValue);
         if (!setResult)
         {
+            string fallback = CreateDeterministicFallbackId(element, parameterName);
             warnings.Add(
-                $"Failed to write parameter '{parameterName}' for element {element.Id.Value}. Generated non-persisted ID '{newValue}'.");
+                $"Failed to write parameter '{parameterName}' for element {element.Id.Value}. Generated deterministic non-persisted ID '{fallback}'.");
+            return fallback;
         }
 
         return newValue;
+    }
+
+    private string CreateDeterministicFallbackId(Element element, string parameterName)
+    {
+        string docKey = DocumentProjectKeyBuilder.Create(_document);
+        string elementToken = string.IsNullOrWhiteSpace(element.UniqueId)
+            ? element.Id.Value.ToString(CultureInfo.InvariantCulture)
+            : element.UniqueId.Trim();
+        return DeterministicIdGenerator.CreateGuid(
+            "host-element-fallback",
+            docKey,
+            parameterName,
+            elementToken);
     }
 
     private static bool TrySetStringParameter(

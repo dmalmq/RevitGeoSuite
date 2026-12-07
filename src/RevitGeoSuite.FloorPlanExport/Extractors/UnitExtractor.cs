@@ -840,7 +840,8 @@ public sealed class UnitExtractor
 
         if (element is FamilyInstance familyInstance)
         {
-            if (IsMovingCirculationFamilyInstance(familyInstance, zoneCatalog, familyCategoryOverrides))
+            if (IsMovingCirculationFamilyInstance(familyInstance, zoneCatalog, familyCategoryOverrides) ||
+                HasMovingCirculationAncestor(familyInstance, zoneCatalog, familyCategoryOverrides))
             {
                 return false;
             }
@@ -1255,8 +1256,9 @@ public sealed class UnitExtractor
         string? direction = projection.Direction ?? target.EffectiveDirection ??
             VerticalCirculation.NormalizeDirection(ReadStringParameter(target.Instance, VerticalCirculation.GisDirectionParameterName));
 
-        feature = CreateFeature(
+        feature = CreateFeatureWithParentFallback(
             sourceElement: target.Instance,
+            parentElement: target.ParentInstance,
             polygons: effectivePolygons,
             levelId: levelId,
             zoneInfo: zoneInfo,
@@ -1309,14 +1311,97 @@ public sealed class UnitExtractor
             : null;
     }
 
-    private ZoneInfo ResolveMovingCirculationZoneInfo(ResolvedRevitEscalatorTarget target)
+    internal ZoneInfo ResolveMovingCirculationZoneInfo(ResolvedRevitEscalatorTarget target)
     {
-        if (TryResolveFamilyUnitZoneInfo(target.Instance, out _, out ZoneInfo direct))
+        if (TryResolveFamilyUnitZoneInfo(target.Instance, out _, out ZoneInfo direct) &&
+            VerticalCirculation.IsMovingCirculation(direct.Category))
         {
+            // Preserve parent restriction when subcomponent has none.
+            if (string.IsNullOrWhiteSpace(direct.Restriction) &&
+                target.ParentInstance != null &&
+                TryResolveFamilyUnitZoneInfo(target.ParentInstance, out _, out ZoneInfo parentForRestriction) &&
+                !string.IsNullOrWhiteSpace(parentForRestriction.Restriction))
+            {
+                return new ZoneInfo(direct.Category, direct.FillColor, parentForRestriction.Restriction);
+            }
+
             return direct;
         }
 
-        return new ZoneInfo(target.Category, string.Empty, restriction: null);
+        if (target.ParentInstance != null &&
+            TryResolveFamilyUnitZoneInfo(target.ParentInstance, out _, out ZoneInfo parentZone) &&
+            VerticalCirculation.IsMovingCirculation(parentZone.Category))
+        {
+            return string.Equals(parentZone.Category, target.Category, StringComparison.OrdinalIgnoreCase)
+                ? parentZone
+                : new ZoneInfo(target.Category, parentZone.FillColor, parentZone.Restriction);
+        }
+
+        ZoneInfo catalogFallback = _zoneCatalog.GetZoneInfoOrDefault(target.Category);
+        return VerticalCirculation.IsMovingCirculation(catalogFallback.Category)
+            ? catalogFallback
+            : new ZoneInfo(target.Category, catalogFallback.FillColor, catalogFallback.Restriction);
+    }
+
+    private ExportPolygon CreateFeatureWithParentFallback(
+        Element sourceElement,
+        Element? parentElement,
+        IReadOnlyList<Polygon2D> polygons,
+        string levelId,
+        ZoneInfo zoneInfo,
+        string? sourceLabel,
+        string? viewName,
+        ICollection<string> warnings)
+    {
+        ExportElementMetadata metadata = _metadataProvider.GetElementMetadata(sourceElement, warnings);
+        string? name = _metadataProvider.GetOptionalStringParameter(sourceElement, SharedParameterManager.ImdfNameParameterName);
+        if (string.IsNullOrWhiteSpace(name) && parentElement != null)
+        {
+            name = _metadataProvider.GetOptionalStringParameter(parentElement, SharedParameterManager.ImdfNameParameterName);
+        }
+
+        string? altName = _metadataProvider.GetOptionalStringParameter(sourceElement, SharedParameterManager.ImdfAltNameParameterName);
+        if (string.IsNullOrWhiteSpace(altName) && parentElement != null)
+        {
+            altName = _metadataProvider.GetOptionalStringParameter(parentElement, SharedParameterManager.ImdfAltNameParameterName);
+        }
+
+        return CreateFeature(
+            metadata.ExportId,
+            polygons,
+            levelId,
+            zoneInfo,
+            name,
+            altName,
+            sourceElement,
+            sourceElement.Id.Value,
+            metadata,
+            null,
+            sourceLabel,
+            viewName,
+            warnings);
+    }
+
+    private static bool HasMovingCirculationAncestor(
+        FamilyInstance instance,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string>? familyCategoryOverrides)
+    {
+        Element? current = instance.SuperComponent;
+        HashSet<long> visited = new() { instance.Id.Value };
+        int depth = 0;
+        while (current is FamilyInstance parent && depth < 8 && visited.Add(parent.Id.Value))
+        {
+            if (IsMovingCirculationFamilyInstance(parent, zoneCatalog, familyCategoryOverrides))
+            {
+                return true;
+            }
+
+            current = parent.SuperComponent;
+            depth++;
+        }
+
+        return false;
     }
 
     private string? ResolveToLevelFromKnownHostLevelId(
@@ -1347,7 +1432,10 @@ public sealed class UnitExtractor
         ICollection<string> warnings,
         out ExportPolygon? feature,
         ViewPlan? view = null,
-        double? linkZOffset = null)
+        double? linkZOffset = null,
+        ZoneInfo? zoneInfoOverride = null,
+        string? directionOverride = null,
+        FamilyInstance? parentInstance = null)
     {
         feature = null;
         if (escalator is null || polygons == null || polygons.Count == 0)
@@ -1355,8 +1443,15 @@ public sealed class UnitExtractor
             return false;
         }
 
-        if (!TryResolveFamilyUnitZoneInfo(escalator, out string familyName, out ZoneInfo zoneInfo) ||
-            !VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
+        string familyName;
+        ZoneInfo zoneInfo;
+        if (zoneInfoOverride != null && VerticalCirculation.IsMovingCirculation(zoneInfoOverride.Category))
+        {
+            familyName = GetFamilyName(escalator);
+            zoneInfo = zoneInfoOverride;
+        }
+        else if (!TryResolveFamilyUnitZoneInfo(escalator, out familyName, out zoneInfo) ||
+                 !VerticalCirculation.IsMovingCirculation(zoneInfo.Category))
         {
             return false;
         }
@@ -1406,17 +1501,20 @@ public sealed class UnitExtractor
             return false;
         }
 
-        feature = CreateFeature(
+        feature = CreateFeatureWithParentFallback(
             sourceElement: escalator,
+            parentElement: parentInstance,
             polygons: effectivePolygons,
             levelId: levelId,
             zoneInfo: zoneInfo,
             sourceLabel: familyName,
             viewName: viewName,
             warnings: warnings);
+        string? effectiveDirection = VerticalCirculation.NormalizeDirection(directionOverride) ??
+            VerticalCirculation.NormalizeDirection(ReadStringParameter(escalator, VerticalCirculation.GisDirectionParameterName));
         feature = WithDirection(
             feature,
-            VerticalCirculation.NormalizeDirection(ReadStringParameter(escalator, VerticalCirculation.GisDirectionParameterName)),
+            effectiveDirection,
             isEscalator ? ResolveEscalatorToLevel(escalator, levelId, warnings) : null);
         return true;
     }
@@ -1735,11 +1833,13 @@ public sealed class UnitExtractor
 
     private static double? TryReadPlacementOffsetFeet(FamilyInstance escalator)
     {
+        // Prefer relative level-offset parameters first; INSTANCE_ELEVATION_PARAM can carry absolute
+        // elevation above datum on some hosted families and double-count Level.ProjectElevation.
         BuiltInParameter[] offsetParams =
         {
-            BuiltInParameter.INSTANCE_ELEVATION_PARAM,
-            BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
             BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM,
+            BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
+            BuiltInParameter.INSTANCE_ELEVATION_PARAM,
         };
 
         for (int i = 0; i < offsetParams.Length; i++)

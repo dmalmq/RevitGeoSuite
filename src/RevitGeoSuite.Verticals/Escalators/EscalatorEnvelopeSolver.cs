@@ -118,7 +118,7 @@ public static class EscalatorEnvelopeSolver
         }
 
         // 1. Filter out pit (< baseLevelZ - 0.15 m), downward/vertical truss faces, and degenerate triangles.
-        List<MeshTriangle3D> walkable = new List<MeshTriangle3D>(triangles.Count);
+        List<MeshTriangle3D> allUpwardWalkable = new List<MeshTriangle3D>(triangles.Count);
         double? pitCutoffZ = baseLevelElevationHintMeters.HasValue &&
                              !double.IsNaN(baseLevelElevationHintMeters.Value) &&
                              !double.IsInfinity(baseLevelElevationHintMeters.Value)
@@ -143,21 +143,70 @@ public static class EscalatorEnvelopeSolver
                 continue;
             }
 
+            double nz = tri.Normal.Z;
+            if (nz > effective.MinWalkableNormalZ)
+            {
+                allUpwardWalkable.Add(tri);
+            }
+            else if (nz < -0.50d)
+            {
+                downwardTruss.Add(tri);
+            }
+        }
+
+        // Sanity-check baseLevelElevationHintMeters against unfiltered upward walkable faces:
+        // upper-level-hosted ("top-down") escalators can pass their upper floor elevation as the hint,
+        // so ignore pitCutoffZ when substantial sloped walkable geometry extends > 1.5 m below it.
+        if (pitCutoffZ.HasValue && allUpwardWalkable.Count > 0)
+        {
+            double totalUpwardArea = 0d;
+            double belowArea = 0d;
+            double belowMinZ = double.PositiveInfinity;
+            double belowMaxZ = double.NegativeInfinity;
+            int belowCount = 0;
+
+            for (int i = 0; i < allUpwardWalkable.Count; i++)
+            {
+                MeshTriangle3D tri = allUpwardWalkable[i];
+                double area = tri.AreaXY;
+                totalUpwardArea += area;
+                if (tri.Centroid.Z < pitCutoffZ.Value || tri.MaxZ < pitCutoffZ.Value)
+                {
+                    belowCount++;
+                    belowArea += area;
+                    if (tri.MinZ < belowMinZ) belowMinZ = tri.MinZ;
+                    if (tri.MaxZ > belowMaxZ) belowMaxZ = tri.MaxZ;
+                }
+            }
+
+            bool looksLikeTopDownFlight =
+                belowCount > 0 &&
+                (pitCutoffZ.Value - belowMinZ) > 1.50d &&
+                (belowMaxZ - belowMinZ) >= 1.00d &&
+                belowArea >= Math.Max(0.50d, totalUpwardArea * 0.25d);
+
+            if (looksLikeTopDownFlight)
+            {
+                diagnostics.Add(new VerticalDiagnostic(
+                    VerticalDiagnosticSeverity.Info,
+                    "ESC_BASE_HINT_IGNORED_TOPDOWN",
+                    $"Ignoring base elevation hint ({baseLevelElevationHintMeters!.Value:F2} m) for '{elementKey}' because sloped walkable geometry extends to {belowMinZ:F2} m (upper-level-hosted flight).",
+                    elementKey));
+                pitCutoffZ = null;
+            }
+        }
+
+        List<MeshTriangle3D> walkable = new List<MeshTriangle3D>(allUpwardWalkable.Count);
+        for (int i = 0; i < allUpwardWalkable.Count; i++)
+        {
+            MeshTriangle3D tri = allUpwardWalkable[i];
             if (pitCutoffZ.HasValue && (tri.Centroid.Z < pitCutoffZ.Value || tri.MaxZ < pitCutoffZ.Value))
             {
                 filteredPitCount++;
                 continue;
             }
 
-            double nz = tri.Normal.Z;
-            if (nz > effective.MinWalkableNormalZ)
-            {
-                walkable.Add(tri);
-            }
-            else if (nz < -0.50d)
-            {
-                downwardTruss.Add(tri);
-            }
+            walkable.Add(tri);
         }
 
         if (walkable.Count == 0)
@@ -255,9 +304,10 @@ public static class EscalatorEnvelopeSolver
 
         double vCenter = (vMin + vMax) * 0.5d;
 
-        // 4. Identify central walkable tread corridor (excluding narrow outer handrail top caps)
-        //    and detect bottom & top comb-plate landing plateaus (normal.Z > +0.98).
-        double coreHalfWidth = widthMeters * 0.30d;
+        // 4. Identify central walkable tread corridor by triangle centroid (excluding inner/outer
+        //    balustrade & handrail caps even on narrow 600 mm-step escalators) and detect bottom/top
+        //    comb-plate landing plateaus (normal.Z > +0.98).
+        double coreHalfWidth = widthMeters * 0.22d;
         double coreVMin = vCenter - coreHalfWidth;
         double coreVMax = vCenter + coreHalfWidth;
 
@@ -268,9 +318,8 @@ public static class EscalatorEnvelopeSolver
         for (int i = 0; i < walkable.Count; i++)
         {
             MeshTriangle3D tri = walkable[i];
-            GetTriangleAxisBounds(tri, vAxis, out double tvMin, out double tvMax);
-            bool overlapsCore = tvMax >= coreVMin && tvMin <= coreVMax;
-            if (!overlapsCore)
+            double triCenterV = VerticalPoint2D.Dot(tri.Centroid.XY, vAxis);
+            if (Math.Abs(triCenterV - vCenter) > coreHalfWidth)
             {
                 continue;
             }
@@ -327,6 +376,8 @@ public static class EscalatorEnvelopeSolver
                 (centralMinU, centralMaxU) = (-centralMaxU, -centralMinU);
                 (vMin, vMax) = (-vMax, -vMin);
                 vCenter = -vCenter;
+                coreVMin = vCenter - coreHalfWidth;
+                coreVMax = vCenter + coreHalfWidth;
             }
         }
 
@@ -360,10 +411,12 @@ public static class EscalatorEnvelopeSolver
             double maxInclinedZ = centralInclined.Count > 0 ? centralInclined.Max(t => t.MaxZ) : centralMaxZ;
             double minInclinedZ = centralInclined.Count > 0 ? centralInclined.Min(t => t.MinZ) : centralMinZ;
 
-            // Bottom comb plateau: lowest flat cluster near the lower longitudinal end.
+            // Bottom comb plateau: only accept when it actually sits at the terminal lower end
+            // (no lower/earlier walkable central geometry continues past it, preventing Step #1
+            // from amputating a beveled/slightly sloped lower comb plate).
             FlatCombCluster? bottomComb = combClusters
-                .Where(c => c.MinU <= centralMinU + (spanU * 0.35d) &&
-                            c.MedianZ <= centralMinZ + Math.Max(0.35d, centralZSpan * 0.30d) &&
+                .Where(c => c.MinU <= centralMinU + 0.15d &&
+                            c.MedianZ <= centralMinZ + 0.10d &&
                             (centralInclined.Count == 0 || c.MedianZ <= minInclinedZ + 0.60d))
                 .OrderBy(c => c.MedianZ)
                 .ThenByDescending(c => c.TotalAreaXY)
@@ -373,8 +426,8 @@ public static class EscalatorEnvelopeSolver
             {
                 hasBottomComb = true;
                 rawBaseZ = bottomComb.MedianZ;
-                uStart = bottomComb.MinU;
-                bottomCombLength = Math.Max(0.20d, Math.Min(spanU * 0.30d, bottomComb.MaxU - bottomComb.MinU));
+                uStart = Math.Min(bottomComb.MinU, centralMinU);
+                bottomCombLength = Math.Max(0.20d, Math.Min(spanU * 0.30d, bottomComb.MaxU - uStart));
             }
             else
             {
@@ -382,9 +435,12 @@ public static class EscalatorEnvelopeSolver
                 uStart = centralMinU;
             }
 
-            // Top comb plateau: highest flat cluster near the upper longitudinal end, rejecting floating canopies.
+            // Top comb plateau: only accept when it sits at the terminal upper end (no higher/further
+            // walkable central geometry continues past it, preventing Step #N from amputating a
+            // beveled/slightly sloped upper comb plate, while still rejecting floating canopies).
             FlatCombCluster? topComb = combClusters
-                .Where(c => c.MaxU >= centralMaxU - (spanU * 0.35d) &&
+                .Where(c => c.MaxU >= centralMaxU - 0.15d &&
+                            c.MedianZ >= centralMaxZ - 0.10d &&
                             c.MedianZ >= rawBaseZ + effective.MovingWalkwayMaxRiseMeters &&
                             (centralInclined.Count == 0 || c.MedianZ <= maxInclinedZ + 0.50d))
                 .OrderByDescending(c => c.MedianZ)
@@ -395,8 +451,8 @@ public static class EscalatorEnvelopeSolver
             {
                 hasTopComb = true;
                 rawTopZ = topComb.MedianZ;
-                uEnd = topComb.MaxU;
-                topCombLength = Math.Max(0.20d, Math.Min(spanU * 0.30d, topComb.MaxU - topComb.MinU));
+                uEnd = Math.Max(topComb.MaxU, centralMaxU);
+                topCombLength = Math.Max(0.20d, Math.Min(spanU * 0.30d, uEnd - topComb.MinU));
             }
             else
             {
