@@ -249,4 +249,119 @@ public sealed class StairEdgeCaseTests
         // 3.0 * 3.5 - 0.6 * 0.6 = 10.5 - 0.36 = 10.14 m²
         Assert.Equal(10.14d, landingUnit.Footprint.AreaSquareMeters, 3);
     }
+
+    [Fact]
+    public void MultipleLandingsAtSameElevation_SelectsLandingClosestToRunEndpointNotOppositeEnd()
+    {
+        // Two landings at z=2.0: "a-opposite" sits over run1's START (x=0..1, y=0..1.5),
+        // while "z-actual" sits at run1's END / run2's START (x=4..5.5, y=0..1.5).
+        // Even though "a-opposite" sorts first alphabetically and touches run1's XY footprint,
+        // run1's top endpoint at (4, 0.75) MUST bind to "z-actual", not "a-opposite"!
+        StairRunSpec r1 = new StairRunSpec(
+            "r1",
+            new[] { new VerticalPoint2D(0d, 0.75d), new VerticalPoint2D(4d, 0.75d) },
+            StairTestFixtures.Rect(0d, 0d, 4d, 1.5d),
+            1.5d, 0d, 2d, 10, 0.30d);
+
+        StairLandingSpec oppositeLanding = new StairLandingSpec("a-opposite", StairTestFixtures.Rect(0d, 0d, 1d, 1.5d), 2d);
+        StairLandingSpec actualLanding = new StairLandingSpec("z-actual", StairTestFixtures.Rect(4d, 0d, 5.5d, 1.5d), 2d);
+
+        StairRunSpec r2 = new StairRunSpec(
+            "r2",
+            new[] { new VerticalPoint2D(4.75d, 1.5d), new VerticalPoint2D(4.75d, 5.5d) },
+            StairTestFixtures.Rect(4d, 1.5d, 5.5d, 5.5d),
+            1.5d, 2d, 4d, 10, 0.30d);
+
+        StairSpec spec = new StairSpec("multi-landing-prox", "L1", 0d, "L2", 4d, new[] { r1, r2 }, new[] { oppositeLanding, actualLanding });
+        StairTopology topo = StairTopologyBuilder.Build(spec);
+
+        Assert.Equal(StairKind.L, topo.StairKind);
+        StairTopologyEdge e1 = Assert.Single(topo.Edges, e => e.RunId == "r1");
+        StairTopologyEdge e2 = Assert.Single(topo.Edges, e => e.RunId == "r2");
+        Assert.Equal("landing:z-actual", e1.ToNodeId);
+        Assert.Equal("landing:z-actual", e2.FromNodeId);
+    }
+
+    [Fact]
+    public void TwoConsecutiveQuarterTurnCurvedRuns_ClassifiesU_AndOpposingQuarterTurnsClassifyIrregular()
+    {
+        // Two 90-deg CCW curved runs meeting smoothly at theta=90 deg with aligned tangents (0 deg junction turn,
+        // +90 deg + +90 deg = +180 deg total path turn -> U!).
+        StairRunSpec firstArc = CreateQuarterArcRun("arc1", 0d, Math.PI * 0.5d, 0d, 2d);
+        StairRunSpec secondArc = CreateQuarterArcRun("arc2", Math.PI * 0.5d, Math.PI, 2d, 4d);
+
+        StairSpec uArcSpec = new StairSpec("two-arc-u", "L1", 0d, "L2", 4d, new[] { firstArc, secondArc });
+        StairTopology uTopo = StairTopologyBuilder.Build(uArcSpec);
+        Assert.Equal(StairKind.U, uTopo.StairKind);
+
+        // Two opposing 90-deg runs (+90 deg then -90 deg S-curve) -> Irregular!
+        StairRunSpec reverseSecondArc = CreateQuarterArcRunCentered("arc2-rev", centerX: 0d, centerY: 4d, startAngleRad: -Math.PI * 0.5d, endAngleRad: -Math.PI, baseZ: 2d, topZ: 4d);
+        StairSpec sArcSpec = new StairSpec("two-arc-s", "L1", 0d, "L2", 4d, new[] { firstArc, reverseSecondArc });
+        StairTopology sTopo = StairTopologyBuilder.Build(sArcSpec);
+        Assert.Equal(StairKind.Irregular, sTopo.StairKind);
+    }
+
+    [Fact]
+    public void StackedStraightStairsOnL2_ArrivingArrowShaftAndBarbsNeverBleedOverDepartingMask()
+    {
+        StairSpec flight12 = StairTestFixtures.CreateStraightStair("s12", "L1", 0d, "L2", 3.6d, length: 6.0d, width: 2.0d, risers: 18, multistoryKey: "ms-arr");
+        StairSpec flight23 = StairTestFixtures.CreateStraightStair("s23", "L2", 3.6d, "L3", 7.2d, length: 6.0d, width: 2.0d, risers: 18, multistoryKey: "ms-arr");
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.ProjectStack(new[] { flight12, flight23 });
+        StairFloorProjection l2 = floors[1];
+
+        // Departing stair covers x in [0, 3.90]. Arriving stair is trimmed to x in [3.90, 6.00].
+        // We should have 2 arrows on L2: one on the departing flight (in [0, 3.90]) and one cleanly clipped
+        // on the arriving flight whose ENTIRE shaft AND both barbs lie strictly in x > 3.90!
+        Assert.Equal(2, l2.UpDirectionArrows.Count);
+        DirectionArrow2D arrivingArrow = l2.UpDirectionArrows.OrderByDescending(a => a.Shaft.Midpoint.X).First();
+
+        Assert.True(arrivingArrow.Shaft.Start.X > 3.90d, $"Arriving arrow shaft tail X={arrivingArrow.Shaft.Start.X:F4} bled into departing mask [0, 3.90].");
+        Assert.True(arrivingArrow.Shaft.End.X > 3.90d, $"Arriving arrow shaft tip X={arrivingArrow.Shaft.End.X:F4} bled into departing mask [0, 3.90].");
+        Assert.True(arrivingArrow.LeftBarb.End.X > 3.90d, $"Arriving arrow left barb X={arrivingArrow.LeftBarb.End.X:F4} bled into departing mask [0, 3.90].");
+        Assert.True(arrivingArrow.RightBarb.End.X > 3.90d, $"Arriving arrow right barb X={arrivingArrow.RightBarb.End.X:F4} bled into departing mask [0, 3.90].");
+    }
+
+    private static StairRunSpec CreateQuarterArcRun(string runId, double startAngleRad, double endAngleRad, double baseZ, double topZ)
+    {
+        return CreateQuarterArcRunCentered(runId, 0d, 0d, startAngleRad, endAngleRad, baseZ, topZ);
+    }
+
+    private static StairRunSpec CreateQuarterArcRunCentered(
+        string runId,
+        double centerX,
+        double centerY,
+        double startAngleRad,
+        double endAngleRad,
+        double baseZ,
+        double topZ)
+    {
+        const double innerR = 1.2d;
+        const double outerR = 2.8d;
+        const double midR = 2.0d;
+        const int segs = 12;
+
+        List<VerticalPoint2D> path = new List<VerticalPoint2D>(segs + 1);
+        List<VerticalPoint2D> outer = new List<VerticalPoint2D>(segs + 1);
+        List<VerticalPoint2D> inner = new List<VerticalPoint2D>(segs + 1);
+        for (int i = 0; i <= segs; i++)
+        {
+            double a = startAngleRad + ((i / (double)segs) * (endAngleRad - startAngleRad));
+            double c = Math.Cos(a);
+            double s = Math.Sin(a);
+            path.Add(new VerticalPoint2D(centerX + (midR * c), centerY + (midR * s)));
+            outer.Add(new VerticalPoint2D(centerX + (outerR * c), centerY + (outerR * s)));
+            inner.Add(new VerticalPoint2D(centerX + (innerR * c), centerY + (innerR * s)));
+        }
+
+        List<VerticalPoint2D> ring = new List<VerticalPoint2D>();
+        ring.AddRange(outer);
+        for (int i = inner.Count - 1; i >= 0; i--)
+        {
+            ring.Add(inner[i]);
+        }
+
+        ring.Add(outer[0]);
+        return new StairRunSpec(runId, path, new VerticalPolygon2D(ring), outerR - innerR, baseZ, topZ, 10, 0.30d, isCurved: true);
+    }
 }

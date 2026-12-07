@@ -332,9 +332,12 @@ public static class StairTopologyBuilder
     {
         double pointTolerance = Math.Max(0.5d * Math.Max(0.5d, runWidthMeters), 0.75d);
         Point endPt = NtsGeometryHelper.Factory.CreatePoint(new Coordinate(endpoint.X, endpoint.Y));
+        NetTopologySuite.Geometries.Geometry endpointRegion =
+            NtsGeometryHelper.SafeIntersection(runGeometry, endPt.Buffer(pointTolerance)) ?? endPt;
 
         MutableNode? best = null;
-        double bestScore = double.PositiveInfinity;
+        double bestPointDist = double.PositiveInfinity;
+        double bestLocalPolyDist = double.PositiveInfinity;
 
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -347,13 +350,14 @@ public static class StairTopologyBuilder
             if (c.LandingGeometry != null)
             {
                 double ptDist = c.LandingGeometry.Distance(endPt);
-                double polyDist = c.LandingGeometry.Distance(runGeometry);
-                if (ptDist <= pointTolerance || polyDist <= FootprintTouchToleranceMeters)
+                double localPolyDist = c.LandingGeometry.Distance(endpointRegion);
+                if (ptDist <= pointTolerance || localPolyDist <= FootprintTouchToleranceMeters)
                 {
-                    double score = Math.Min(ptDist, polyDist);
-                    if (score < bestScore)
+                    if (ptDist < bestPointDist - 1e-6d ||
+                        (Math.Abs(ptDist - bestPointDist) <= 1e-6d && localPolyDist < bestLocalPolyDist - 1e-6d))
                     {
-                        bestScore = score;
+                        bestPointDist = ptDist;
+                        bestLocalPolyDist = localPolyDist;
                         best = c;
                     }
                 }
@@ -361,9 +365,12 @@ public static class StairTopologyBuilder
             else
             {
                 double ptDist = c.Position.DistanceTo(endpoint);
-                if (ptDist <= pointTolerance && ptDist < bestScore)
+                if (ptDist <= pointTolerance &&
+                    (ptDist < bestPointDist - 1e-6d ||
+                     (Math.Abs(ptDist - bestPointDist) <= 1e-6d && ptDist < bestLocalPolyDist - 1e-6d)))
                 {
-                    bestScore = ptDist;
+                    bestPointDist = ptDist;
+                    bestLocalPolyDist = ptDist;
                     best = c;
                 }
             }
@@ -478,19 +485,59 @@ public static class StairTopologyBuilder
                 VerticalPoint2D.Dot(first.ExitTangentUnit, second.EntryTangentUnit),
                 -1d,
                 1d);
-            double turnDeg = Math.Acos(dot) * (180d / Math.PI);
+            double cross = VerticalPoint2D.Cross(first.ExitTangentUnit, second.EntryTangentUnit);
+            double junctionSignedDeg = Math.Atan2(cross, dot) * (180d / Math.PI);
 
-            if (turnDeg < 30d)
+            // For exact 180-deg switchbacks, align sign with any existing internal turn sense so we do not
+            // create an artificial sign reversal at the +/-180 deg branch cut.
+            if (Math.Abs(Math.Abs(junctionSignedDeg) - 180d) <= 1e-3d)
+            {
+                double internalSum = first.NetTurnDegrees + second.NetTurnDegrees;
+                if (internalSum < -1e-3d)
+                {
+                    junctionSignedDeg = -180d;
+                }
+            }
+
+            double totalNetTurn = first.NetTurnDegrees + junctionSignedDeg + second.NetTurnDegrees;
+            double totalAbsTurn = first.CumulativeAbsTurnDegrees + Math.Abs(junctionSignedDeg) + second.CumulativeAbsTurnDegrees;
+
+            double positiveTurns = 0d;
+            double negativeTurns = 0d;
+            double[] components = { first.NetTurnDegrees, junctionSignedDeg, second.NetTurnDegrees };
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] > 0d)
+                {
+                    positiveTurns += components[i];
+                }
+                else if (components[i] < 0d)
+                {
+                    negativeTurns += -components[i];
+                }
+            }
+
+            bool hasSignReversal = first.HasTurnSignReversal
+                || second.HasTurnSignReversal
+                || (positiveTurns >= 25d && negativeTurns >= 25d);
+
+            double absNet = Math.Abs(totalNetTurn);
+            if (hasSignReversal || totalAbsTurn > 215d)
+            {
+                return StairKind.Irregular;
+            }
+
+            if (totalAbsTurn < 30d && absNet < 30d)
             {
                 return StairKind.Straight;
             }
 
-            if (turnDeg >= 60d && turnDeg <= 120d)
+            if (absNet >= 60d && absNet <= 120d && Math.Abs(totalAbsTurn - absNet) <= 25d)
             {
                 return StairKind.L;
             }
 
-            if (turnDeg >= 150d && turnDeg <= 180d)
+            if (absNet >= 150d && absNet <= 210d && Math.Abs(totalAbsTurn - absNet) <= 30d)
             {
                 return StairKind.U;
             }

@@ -602,18 +602,11 @@ public static class StairPlanProjector
 
             for (int a = 0; a < arr.UpDirectionArrows.Count; a++)
             {
-                DirectionArrow2D arrow = arr.UpDirectionArrows[a];
-                if (allDepartingMask != null)
+                DirectionArrow2D? clippedArrow = ClipDirectionArrowOutsideMask(arr.UpDirectionArrows[a], allDepartingMask);
+                if (clippedArrow != null)
                 {
-                    VerticalPoint2D mid = arrow.Shaft.Midpoint;
-                    Point midPt = NtsGeometryHelper.Factory.CreatePoint(new Coordinate(mid.X, mid.Y));
-                    if (allDepartingMask.Covers(midPt))
-                    {
-                        continue;
-                    }
+                    arrows.Add(clippedArrow);
                 }
-
-                arrows.Add(arrow);
             }
         }
 
@@ -937,15 +930,119 @@ public static class StairPlanProjector
         }
 
         VerticalSegment2D shaft = new VerticalSegment2D(tailSample.Point, tipSample.Point);
+        contrib.UpDirectionArrows.Add(BuildDirectionArrow(shaft, dir));
+    }
+
+    private static DirectionArrow2D BuildDirectionArrow(VerticalSegment2D shaft, VerticalPoint2D directionUnit)
+    {
+        VerticalPoint2D dir = directionUnit.LengthSquared >= 0.5d
+            ? directionUnit.Normalized()
+            : shaft.DirectionUnit;
         double barbLength = Math.Min(0.25d, shaft.Length * 0.35d);
         const double barbAngleRad = 150d * (Math.PI / 180d);
         VerticalPoint2D leftDir = dir.Rotate(barbAngleRad).Normalized();
         VerticalPoint2D rightDir = dir.Rotate(-barbAngleRad).Normalized();
 
-        VerticalSegment2D leftBarb = new VerticalSegment2D(tipSample.Point, tipSample.Point + (leftDir * barbLength));
-        VerticalSegment2D rightBarb = new VerticalSegment2D(tipSample.Point, tipSample.Point + (rightDir * barbLength));
+        VerticalSegment2D leftBarb = new VerticalSegment2D(shaft.End, shaft.End + (leftDir * barbLength));
+        VerticalSegment2D rightBarb = new VerticalSegment2D(shaft.End, shaft.End + (rightDir * barbLength));
+        return new DirectionArrow2D(shaft, leftBarb, rightBarb, dir);
+    }
 
-        contrib.UpDirectionArrows.Add(new DirectionArrow2D(shaft, leftBarb, rightBarb, dir));
+    private static DirectionArrow2D? ClipDirectionArrowOutsideMask(
+        DirectionArrow2D arrow,
+        NetTopologySuite.Geometries.Geometry? occluderMask)
+    {
+        if (occluderMask is null || occluderMask.IsEmpty)
+        {
+            return arrow;
+        }
+
+        if (!ArrowIntersectsMask(arrow, occluderMask))
+        {
+            return arrow;
+        }
+
+        List<VerticalSegment2D> remainingShafts = NtsGeometryHelper.ClipSegmentsOutsideMask(
+            new[] { arrow.Shaft },
+            occluderMask);
+        if (remainingShafts.Count == 0)
+        {
+            return null;
+        }
+
+        VerticalSegment2D best = remainingShafts
+            .OrderByDescending(s => s.Length)
+            .First();
+        if (best.Length < 0.25d)
+        {
+            return null;
+        }
+
+        // Preserve original climb orientation.
+        VerticalPoint2D tail = best.Start;
+        VerticalPoint2D tip = best.End;
+        if (VerticalPoint2D.Dot(tip - tail, arrow.DirectionUnit) < 0d)
+        {
+            (tail, tip) = (tip, tail);
+        }
+
+        // Inset endpoints slightly away from the occlusion boundary so neither shaft nor barbs bleed over the mask.
+        VerticalPoint2D dir = (tip - tail).Normalized();
+        double inset = Math.Min(0.05d, best.Length * 0.15d);
+        VerticalPoint2D insetTail = tail + (dir * inset);
+        VerticalPoint2D insetTip = tip - (dir * inset);
+        if (insetTail.DistanceTo(insetTip) < 0.15d)
+        {
+            return null;
+        }
+
+        DirectionArrow2D candidate = BuildDirectionArrow(new VerticalSegment2D(insetTail, insetTip), dir);
+        if (!ArrowIntersectsMask(candidate, occluderMask))
+        {
+            return candidate;
+        }
+
+        // If barbs still cross the mask (e.g. narrow remaining strip near boundary), pull back further and recheck.
+        double largerInset = Math.Min(0.15d, best.Length * 0.25d);
+        VerticalPoint2D safeTail = tail + (dir * largerInset);
+        VerticalPoint2D safeTip = tip - (dir * largerInset);
+        if (safeTail.DistanceTo(safeTip) < 0.15d)
+        {
+            return null;
+        }
+
+        DirectionArrow2D retracted = BuildDirectionArrow(new VerticalSegment2D(safeTail, safeTip), dir);
+        return ArrowIntersectsMask(retracted, occluderMask) ? null : retracted;
+    }
+
+    private static bool ArrowIntersectsMask(
+        DirectionArrow2D arrow,
+        NetTopologySuite.Geometries.Geometry occluderMask)
+    {
+        return SegmentIntersectsMask(arrow.Shaft, occluderMask)
+            || SegmentIntersectsMask(arrow.LeftBarb, occluderMask)
+            || SegmentIntersectsMask(arrow.RightBarb, occluderMask);
+    }
+
+    private static bool SegmentIntersectsMask(
+        VerticalSegment2D segment,
+        NetTopologySuite.Geometries.Geometry occluderMask)
+    {
+        LineString line = NtsGeometryHelper.Factory.CreateLineString(new[]
+        {
+            new Coordinate(segment.Start.X, segment.Start.Y),
+            new Coordinate(segment.End.X, segment.End.Y),
+        });
+
+        NetTopologySuite.Geometries.Geometry? inter = NtsGeometryHelper.SafeIntersection(line, occluderMask);
+        if (inter != null && !inter.IsEmpty && inter.Length > 1e-4d)
+        {
+            return true;
+        }
+
+        Point startPt = NtsGeometryHelper.Factory.CreatePoint(new Coordinate(segment.Start.X, segment.Start.Y));
+        Point endPt = NtsGeometryHelper.Factory.CreatePoint(new Coordinate(segment.End.X, segment.End.Y));
+        return occluderMask.Contains(startPt) || occluderMask.Contains(endPt);
     }
 
     private static double SnapDownToGrid(double value, double spacing, double min, double max)
