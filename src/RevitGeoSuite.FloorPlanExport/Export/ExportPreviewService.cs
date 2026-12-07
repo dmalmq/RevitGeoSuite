@@ -210,13 +210,41 @@ public sealed class ExportPreviewService
         }
 
         Temp3DViewScope? threeDViewScope = null;
+        Temp3DViewScope? verticalFallbackScope = null;
         string? threeDScopeError = null;
         if (_use3DSectionBoxExport)
         {
             try
             {
-                _projectBounds ??= Temp3DViewScope.ProjectBounds.Compute(_document);
-                threeDViewScope = new Temp3DViewScope(_document, new[] { view }, _sectionBoxAboveFloorMeters, _sectionBoxBelowFloorMeters, _keep3DTempViewsForDebug, _projectBounds);
+                threeDViewScope = new Temp3DViewScope(
+                    _document,
+                    new[] { view },
+                    _sectionBoxAboveFloorMeters,
+                    _sectionBoxBelowFloorMeters,
+                    _keep3DTempViewsForDebug,
+                    projectBounds: _projectBounds,
+                    projectBoundsFactory: () => _projectBounds ??= Temp3DViewScope.ProjectBounds.Compute(_document));
+                // Explicit 3D section-box opt-in: materialize 3D view upfront for consistent whole-view extraction.
+                threeDViewScope.EnsureCreated();
+            }
+            catch (Exception ex)
+            {
+                threeDScopeError = $"{ex.GetType().Name}: {ex.Message}";
+            }
+        }
+        else
+        {
+            try
+            {
+                // Lazy fallback-only scope: creates zero temporary 3D views unless a non-parametric fallback triggers it.
+                verticalFallbackScope = new Temp3DViewScope(
+                    _document,
+                    new[] { view },
+                    _sectionBoxAboveFloorMeters,
+                    _sectionBoxBelowFloorMeters,
+                    keepViewsForInspection: false,
+                    projectBounds: _projectBounds,
+                    projectBoundsFactory: () => _projectBounds ??= Temp3DViewScope.ProjectBounds.Compute(_document));
             }
             catch (Exception ex)
             {
@@ -226,14 +254,15 @@ public sealed class ExportPreviewService
 
         try
         {
-            IReadOnlyList<ViewExportContext>? prebuiltContexts = threeDViewScope != null
+            IReadOnlyList<ViewExportContext>? prebuiltContexts = (threeDViewScope != null || verticalFallbackScope != null)
                 ? _contextProvider.BuildContexts(
                     new[] { view },
                     _zoneCatalog,
                     _familyCategoryOverrides,
                     _acceptedOpeningFamilies,
                     _linkExportOptions,
-                    threeDViewScope)
+                    threeDViewScope,
+                    verticalFallbackThreeDViewScope: verticalFallbackScope)
                 : null;
 
             PreparedViewExportData prepared = _preparer.PrepareView(
@@ -260,17 +289,19 @@ public sealed class ExportPreviewService
                     UnitCategories = _unitCategories,
                     ViewContexts = prebuiltContexts,
                 });
-            return BuildPreviewViewData(prepared, threeDViewScope, threeDScopeError);
+            return BuildPreviewViewData(prepared, threeDViewScope, verticalFallbackScope, threeDScopeError);
         }
         finally
         {
             threeDViewScope?.Dispose();
+            verticalFallbackScope?.Dispose();
         }
     }
 
     private PreviewViewData BuildPreviewViewData(
         PreparedViewExportData prepared,
         Temp3DViewScope? threeDViewScope,
+        Temp3DViewScope? verticalFallbackScope,
         string? threeDScopeError)
     {
         List<PreviewFeatureData> features = new();
@@ -438,6 +469,17 @@ public sealed class ExportPreviewService
                     floorZ));
             }
         }
+
+        if (threeDViewScope != null && threeDViewScope.Warnings.Count > 0)
+        {
+            combinedWarnings.AddRange(threeDViewScope.Warnings);
+        }
+
+        if (verticalFallbackScope != null && verticalFallbackScope.Warnings.Count > 0)
+        {
+            combinedWarnings.AddRange(verticalFallbackScope.Warnings);
+        }
+
         combinedWarnings.AddRange(prepared.Warnings);
 
         return new PreviewViewData(

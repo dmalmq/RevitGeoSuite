@@ -28,7 +28,8 @@ public sealed class ViewExportContextProvider
         IReadOnlyList<string>? acceptedOpeningFamilies = null,
         LinkExportOptions? linkExportOptions = null,
         Temp3DViewScope? threeDViewScope = null,
-        ICollection<LinkCoverageProblem>? linkReadFailures = null)
+        ICollection<LinkCoverageProblem>? linkReadFailures = null,
+        Temp3DViewScope? verticalFallbackThreeDViewScope = null)
     {
         if (selectedViews is null)
         {
@@ -92,13 +93,18 @@ public sealed class ViewExportContextProvider
             }
 
             ClipRegion2D? clipRegion = TryGetViewClipRegion(view);
-            View3D? geometryView = threeDViewScope?.GetGeometryView(view);
-            if (clipRegion == null && geometryView != null)
+            View3D? explicitGeometryView = threeDViewScope?.TryGetCreatedView(view);
+            if (clipRegion == null && explicitGeometryView != null)
             {
-                clipRegion = TryGetSectionBoxClipRegion(geometryView);
+                clipRegion = TryGetSectionBoxClipRegion(explicitGeometryView);
             }
 
             ViewVisibilityFilterState viewVisibility = ViewVisibilityFilterState.Create(_document, view);
+            ViewPlan capturedView = view;
+            Temp3DViewScope? fallbackScope = verticalFallbackThreeDViewScope ?? threeDViewScope;
+            Func<View3D?>? verticalFallbackFactory = explicitGeometryView == null && fallbackScope != null
+                ? () => fallbackScope.GetOrCreateView(capturedView)
+                : null;
 
             contexts.Add(
                 new ViewExportContext(
@@ -125,9 +131,10 @@ public sealed class ViewExportContextProvider
                         viewVisibility,
                         clipRegion,
                         linkReadFailures),
-                    geometryView,
-                    CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
-                    CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility)));
+                    geometryView: explicitGeometryView,
+                    columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
+                    nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
+                    verticalFallbackGeometryViewFactory: verticalFallbackFactory));
         }
 
         return contexts;

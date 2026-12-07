@@ -63,6 +63,13 @@ public sealed class FloorExportPreparationOptions
     public bool SubtractEscalatorOpenSoffit { get; set; }
 
     /// <summary>
+    /// When true (default), writes the additive <c>kanizu.vertical-circulation</c> v2 sidecar
+    /// (<c>vertical_circulation.v2.json</c>) beside the exported GeoPackage/Shapefile whenever vertical
+    /// circulation elements are present.
+    /// </summary>
+    public bool EmitVerticalCirculationSidecar { get; set; } = true;
+
+    /// <summary>
     /// Optional explicit path to a lightweight <c>escalator-profiles.json</c> fast-path catalog.
     /// When null, auto-discovers <c>escalator-profiles.json</c> beside the station folder or model if present.
     /// </summary>

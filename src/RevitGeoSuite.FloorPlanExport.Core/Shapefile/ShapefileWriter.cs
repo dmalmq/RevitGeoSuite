@@ -181,12 +181,16 @@ public sealed class ShapefileWriter
 
     private static object? CoerceAttributeValue(object? value, ExportAttributeType type)
     {
-        if (value == null)
+        if (value == null || value == DBNull.Value)
         {
+            // Keep null Integer/Real attributes as null so DbaseFileWriter emits standard dBASE III
+            // blank spaces (NULL) instead of fabricating 0 / 0.0 on non-applicable features
+            // (e.g. vc_azimuth, vc_z0_m, vc_z1_m, vc_risers, vc_width_m on non-vertical rooms,
+            // or vc_risers on escalators).
             return type switch
             {
-                ExportAttributeType.Integer => 0,
-                ExportAttributeType.Real => 0.0,
+                ExportAttributeType.Integer => null,
+                ExportAttributeType.Real => null,
                 ExportAttributeType.Boolean => false,
                 _ => string.Empty,
             };

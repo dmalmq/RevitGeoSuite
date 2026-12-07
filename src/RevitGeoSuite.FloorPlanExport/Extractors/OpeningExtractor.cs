@@ -13,6 +13,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.Verticals.Adapters;
+using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Geometry;
 using RevitGeoSuite.Verticals.Projection;
@@ -298,7 +299,8 @@ public sealed class OpeningExtractor
                             planned,
                             levelId,
                             viewName,
-                            warnings);
+                            warnings,
+                            parentVerticalAttributes: entry.Visibility.ExportAttributes);
                     }
                 }
                 else
@@ -351,7 +353,8 @@ public sealed class OpeningExtractor
                     planned,
                     levelId,
                     viewName,
-                    warnings);
+                    warnings,
+                    parentVerticalAttributes: meshStair.Visibility.ExportAttributes);
             }
         }
 
@@ -385,7 +388,8 @@ public sealed class OpeningExtractor
                     viewName,
                     warnings,
                     idPrefix: "opening.escalator.mouth",
-                    sourceLabelPrefix: labelPrefix);
+                    sourceLabelPrefix: labelPrefix,
+                    parentVerticalAttributes: esc.Visibility.ExportAttributes);
             }
         }
     }
@@ -484,7 +488,8 @@ public sealed class OpeningExtractor
         string? viewName,
         ICollection<string> warnings,
         string idPrefix = "opening.stair.mouth",
-        string? sourceLabelPrefix = null)
+        string? sourceLabelPrefix = null,
+        VerticalCirculationExportAttributes? parentVerticalAttributes = null)
     {
         if (plannedMouths.Count == 0)
         {
@@ -563,6 +568,12 @@ public sealed class OpeningExtractor
                 ["source_link_instance_id"] = _sourceDescriptor.LinkInstanceId,
                 ["source_link_instance_name"] = _sourceDescriptor.LinkInstanceName,
             };
+            if (parentVerticalAttributes != null)
+            {
+                VerticalCirculationExportAttributes
+                    .ForMouthOpening(parentVerticalAttributes, mouth.Role, snappedSeg.Length)
+                    .ApplyTo(attributes);
+            }
             SchemaAttributeMapper.ApplyMappings(
                 _schemaProfile,
                 SchemaLayerType.Opening,

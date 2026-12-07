@@ -16,9 +16,13 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Extractors;
 using RevitGeoSuite.FloorPlanExport.GisTools;
+using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
+using RevitGeoSuite.Verticals.Geometry;
+using RevitGeoSuite.Verticals.Handover;
 using RevitGeoSuite.Verticals.Mesh;
 using RevitGeoSuite.Verticals.Projection;
+using RevitGeoSuite.Verticals.Specs;
 using NetTopologySuite.Simplify;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
@@ -162,6 +166,9 @@ public sealed class FloorExportDataPreparer
         IReadOnlyList<KnownLevelElevation> knownHostLevels = RevitMeshStairCollector.CollectKnownLevels(_document);
         Dictionary<(long SourceKey, long ElementId), MeshStairAnalysisResult> meshStairAnalysisCache = new();
         Dictionary<(long SourceKey, long ElementId), EscalatorEnvelopeResult> escalatorEnvelopeCache = new();
+        Dictionary<string, VerticalHandoverStairInput> handoverStairsByKey = new(StringComparer.Ordinal);
+        Dictionary<string, VerticalHandoverEscalatorInput> handoverEscalatorsByKey = new(StringComparer.Ordinal);
+        IReadOnlyList<Level> referenceLevels = allLevels.Count > 0 ? allLevels : contexts.Select(x => x.Level).ToList();
         unitExtractor.StairDrawingSettings = _stairDrawingSettings;
         unitExtractor.StairProjectionProfile = _stairProjectionProfile;
         unitExtractor.SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit;
@@ -182,8 +189,8 @@ public sealed class FloorExportDataPreparer
         List<PreparedViewExportData> preparedViews = new(contexts.Count);
         foreach (ViewExportContext context in contexts)
         {
-            unitExtractor.SetCurrentGeometryView(context.GeometryView);
-            detailExtractor.SetCurrentGeometryView(context.GeometryView);
+            unitExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
+            detailExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
             List<string> viewWarnings = new();
             GeometryRepairResult geometryRepair = new();
             ExportLevelMetadata levelMetadata = metadataProvider.GetLevelMetadata(context.Level, viewWarnings);
@@ -244,7 +251,7 @@ public sealed class FloorExportDataPreparer
                         SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit,
                         EscalatorProfiles = escalatorProfiles,
                     };
-                    linkedExtractor.SetCurrentGeometryView(context.GeometryView);
+                    linkedExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
                     linkedExtractorsByLinkId[linkedSource.LinkInstance.Id.Value] = linkedExtractor;
                 }
 
@@ -297,18 +304,22 @@ public sealed class FloorExportDataPreparer
                     precomputedHostVerticalIds.Add(kvp.Key);
                     for (int s = 0; s < kvp.Value.Count; s++)
                     {
-                        if (kvp.Value[s].Visibility.ExportFeature is ExportPolygon stairFeature)
+                        VerticalCirculationVisibilityResult stairVis = kvp.Value[s].Visibility;
+                        if (stairVis.ExportFeature is ExportPolygon stairFeature)
                         {
                             hostVerticalCirculationFeatures.Add(stairFeature);
+                            TryRegisterHandoverStair(handoverStairsByKey, stairFeature, stairVis, referenceLevels);
                         }
                     }
                 }
 
                 for (int m = 0; m < hostNonParametricStairResults.Count; m++)
                 {
-                    if (hostNonParametricStairResults[m].Visibility.ExportFeature is ExportPolygon meshStairFeature)
+                    VerticalCirculationVisibilityResult meshVis = hostNonParametricStairResults[m].Visibility;
+                    if (meshVis.ExportFeature is ExportPolygon meshStairFeature)
                     {
                         hostVerticalCirculationFeatures.Add(meshStairFeature);
+                        TryRegisterHandoverStair(handoverStairsByKey, meshStairFeature, meshVis, referenceLevels);
                     }
                 }
 
@@ -318,6 +329,7 @@ public sealed class FloorExportDataPreparer
                     if (kvp.Value.ExportFeature is ExportPolygon escalatorFeature)
                     {
                         hostVerticalCirculationFeatures.Add(escalatorFeature);
+                        TryRegisterHandoverEscalator(handoverEscalatorsByKey, escalatorFeature, kvp.Value, referenceLevels);
                     }
                 }
 
@@ -372,6 +384,33 @@ public sealed class FloorExportDataPreparer
                         sourceCacheKey: linkId,
                         meshStairAnalysisCache,
                         excludedElementIds: handledLinkedMovingIds);
+
+                    foreach (IReadOnlyList<StairStoreyVisibilityResult> linkedStairEntries in linkedStairVisibilityByLinkId[linkId].Values)
+                    {
+                        for (int s = 0; s < linkedStairEntries.Count; s++)
+                        {
+                            if (linkedStairEntries[s].Visibility.ExportFeature is ExportPolygon linkedStairFeature)
+                            {
+                                TryRegisterHandoverStair(handoverStairsByKey, linkedStairFeature, linkedStairEntries[s].Visibility, referenceLevels);
+                            }
+                        }
+                    }
+
+                    foreach (NonParametricStairVisibilityResult linkedMesh in linkedNonParametricStairsByLinkId[linkId])
+                    {
+                        if (linkedMesh.Visibility.ExportFeature is ExportPolygon linkedMeshFeature)
+                        {
+                            TryRegisterHandoverStair(handoverStairsByKey, linkedMeshFeature, linkedMesh.Visibility, referenceLevels);
+                        }
+                    }
+
+                    foreach (VerticalCirculationVisibilityResult linkedEsc in linkedEscalatorVisibilityByLinkId[linkId].Values)
+                    {
+                        if (linkedEsc.ExportFeature is ExportPolygon linkedEscFeature)
+                        {
+                            TryRegisterHandoverEscalator(handoverEscalatorsByKey, linkedEscFeature, linkedEsc, referenceLevels);
+                        }
+                    }
                 }
             }
 
@@ -578,6 +617,10 @@ public sealed class FloorExportDataPreparer
                 }
             }
 
+            ExportLayer? uniqueUnitLayer = EnsureUniqueUnitKeys(
+                unitLayer,
+                handoverStairsByKey,
+                handoverEscalatorsByKey);
             warnings.AddRange(viewWarnings);
             preparedViews.Add(
                 new PreparedViewExportData(
@@ -585,7 +628,7 @@ public sealed class FloorExportDataPreparer
                     context.Level,
                     levelId,
                     levelOrdinal,
-                    EnsureUniqueKeys(unitLayer),
+                    uniqueUnitLayer,
                     EnsureUniqueKeys(detailLayer),
                     EnsureUniqueKeys(openingLayer),
                     EnsureUniqueKeys(levelLayer),
@@ -594,7 +637,17 @@ public sealed class FloorExportDataPreparer
                     viewWarnings.ToList()));
         }
 
-        return new FloorExportPreparationResult(preparedViews, warnings);
+        IReadOnlyList<VerticalHandoverShaftInput> handoverShafts = BuildHandoverShafts(
+            preparedViews,
+            referenceLevels,
+            metadataProvider,
+            warnings);
+        return new FloorExportPreparationResult(
+            preparedViews,
+            warnings,
+            handoverStairsByKey.Values.ToList(),
+            handoverEscalatorsByKey.Values.ToList(),
+            handoverShafts);
     }
 
     public PreparedViewExportData PrepareView(
@@ -615,6 +668,50 @@ public sealed class FloorExportDataPreparer
     private static ExportLayer? EnsureUniqueKeys(ExportLayer? layer)
     {
         return layer == null ? null : RevitKey.EnsureUnique(layer);
+    }
+
+    private static ExportLayer? EnsureUniqueUnitKeys(
+        ExportLayer? unitLayer,
+        IDictionary<string, VerticalHandoverStairInput> handoverStairsByKey,
+        IDictionary<string, VerticalHandoverEscalatorInput> handoverEscalatorsByKey)
+    {
+        if (unitLayer == null)
+        {
+            return null;
+        }
+
+        ExportLayer reconciled = VerticalKeyReconciler.EnsureUniqueAndReconcile(
+            unitLayer,
+            out IReadOnlyDictionary<string, string> rekeyedGroups);
+
+        foreach (KeyValuePair<string, string> kvp in rekeyedGroups)
+        {
+            if (handoverStairsByKey.TryGetValue(kvp.Key, out VerticalHandoverStairInput? stair) &&
+                !handoverStairsByKey.ContainsKey(kvp.Value))
+            {
+                handoverStairsByKey.Remove(kvp.Key);
+                handoverStairsByKey[kvp.Value] = new VerticalHandoverStairInput(
+                    groupKey: kvp.Value,
+                    spec: stair.Spec,
+                    baseLevelLabel: stair.BaseLevelLabel,
+                    topLevelLabel: stair.TopLevelLabel,
+                    stairsTypeName: stair.StairsTypeName);
+            }
+
+            if (handoverEscalatorsByKey.TryGetValue(kvp.Key, out VerticalHandoverEscalatorInput? escalator) &&
+                !handoverEscalatorsByKey.ContainsKey(kvp.Value))
+            {
+                handoverEscalatorsByKey.Remove(kvp.Key);
+                handoverEscalatorsByKey[kvp.Value] = new VerticalHandoverEscalatorInput(
+                    groupKey: kvp.Value,
+                    envelope: escalator.Envelope,
+                    baseLevelLabel: escalator.BaseLevelLabel,
+                    upperLevelLabel: escalator.UpperLevelLabel,
+                    familyName: escalator.FamilyName);
+            }
+        }
+
+        return reconciled;
     }
 
     private static bool NeedsUnitContext(ExportFeatureType featureTypes)
@@ -1059,10 +1156,13 @@ public sealed class FloorExportDataPreparer
                     ? occluded.WithClippedPolygons(feature.Polygons, clippedGeometry)
                     : occluded;
 
-            ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(feature, syncedVisibility);
+            ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(
+                feature,
+                syncedVisibility,
+                out VerticalCirculationExportAttributes? exportAttributes);
             finalized.Add(new NonParametricStairVisibilityResult(
                 entry.SourceElement,
-                syncedVisibility.WithExportFeature(attributedFeature),
+                syncedVisibility.WithExportFeature(attributedFeature, exportAttributes),
                 entry.MinElevationMeters,
                 entry.MaxElevationMeters));
         }
@@ -1176,9 +1276,12 @@ public sealed class FloorExportDataPreparer
             finalVisibility = finalVisibility.WithClippedPolygons(feature.Polygons, clippedGeometry);
         }
 
-        ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(feature, finalVisibility);
+        ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(
+            feature,
+            finalVisibility,
+            out VerticalCirculationExportAttributes? exportAttributes);
         return new StairStoreyVisibilityResult(
-            finalVisibility.WithExportFeature(attributedFeature),
+            finalVisibility.WithExportFeature(attributedFeature, exportAttributes),
             multistoryStorey,
             forcedSide);
     }
@@ -1393,7 +1496,9 @@ public sealed class FloorExportDataPreparer
                         visibility.OverCoverageArea,
                         exportFeature: feature,
                         stairProjection: null,
-                        escalatorProjection: floorProjection);
+                        escalatorProjection: floorProjection,
+                        stairSpec: null,
+                        escalatorEnvelope: envelope);
                     VerticalCirculationVisibilityResult? occluded = ApplyDirectionalVerticalOcclusion(
                         "Escalator",
                         familyUnit.Id.Value,
@@ -1420,8 +1525,33 @@ public sealed class FloorExportDataPreparer
                 }
             }
 
-            ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(feature, finalVisibility);
-            VerticalCirculationVisibilityResult stored = finalVisibility.WithExportFeature(attributedFeature);
+            VerticalCirculationVisibilityResult visibilityWithEnvelope =
+                finalVisibility.EscalatorEnvelope == null && envelope != null
+                    ? new VerticalCirculationVisibilityResult(
+                        finalVisibility.VisiblePolygons,
+                        finalVisibility.SourceKind,
+                        finalVisibility.Area,
+                        finalVisibility.EvidenceCount,
+                        finalVisibility.CoveredEvidenceCount,
+                        finalVisibility.EvidenceCoverageRatio,
+                        finalVisibility.CandidateCount,
+                        finalVisibility.MaskApplied,
+                        finalVisibility.Warning,
+                        finalVisibility.Geometry,
+                        finalVisibility.Evidence,
+                        finalVisibility.OverCoverageArea,
+                        exportFeature: feature,
+                        stairProjection: finalVisibility.StairProjection,
+                        escalatorProjection: floorProjection ?? finalVisibility.EscalatorProjection,
+                        stairSpec: finalVisibility.StairSpec,
+                        escalatorEnvelope: envelope)
+                    : finalVisibility;
+
+            ExportPolygon attributedFeature = ApplyVerticalCirculationVisibilityAttributes(
+                feature,
+                visibilityWithEnvelope,
+                out VerticalCirculationExportAttributes? exportAttributes);
+            VerticalCirculationVisibilityResult stored = visibilityWithEnvelope.WithExportFeature(attributedFeature, exportAttributes);
             results[familyUnit.Id.Value] = stored;
 
             if (floorProjection != null && envelope != null)
@@ -2216,7 +2346,8 @@ public sealed class FloorExportDataPreparer
 
     private static ExportPolygon ApplyVerticalCirculationVisibilityAttributes(
         ExportPolygon feature,
-        VerticalCirculationVisibilityResult visibility)
+        VerticalCirculationVisibilityResult visibility,
+        out VerticalCirculationExportAttributes? exportAttributes)
     {
         Dictionary<string, object?> attributes = new(StringComparer.Ordinal);
         foreach (KeyValuePair<string, object?> kvp in feature.Attributes)
@@ -2229,7 +2360,288 @@ public sealed class FloorExportDataPreparer
             attributes[kvp.Key] = kvp.Value;
         }
 
+        string? groupKey = attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey)
+            ? rawKey?.ToString()
+            : null;
+        if (string.IsNullOrWhiteSpace(groupKey) && attributes.TryGetValue("id", out object? rawId))
+        {
+            groupKey = rawId?.ToString();
+        }
+
+        exportAttributes = visibility.ExportAttributes;
+        if (exportAttributes == null)
+        {
+            if (visibility.StairProjection != null)
+            {
+                exportAttributes = VerticalCirculationExportAttributes.FromStairProjection(
+                    visibility.StairProjection,
+                    groupIdOverride: groupKey);
+            }
+            else if (visibility.EscalatorEnvelope != null && visibility.EscalatorProjection != null)
+            {
+                exportAttributes = VerticalCirculationExportAttributes.FromEscalatorProjection(
+                    visibility.EscalatorEnvelope,
+                    visibility.EscalatorProjection,
+                    groupIdOverride: groupKey);
+            }
+        }
+
+        exportAttributes?.ApplyTo(attributes);
         return new ExportPolygon(feature.Polygons, attributes);
+    }
+
+    private static void TryRegisterHandoverStair(
+        IDictionary<string, VerticalHandoverStairInput> target,
+        ExportPolygon feature,
+        VerticalCirculationVisibilityResult visibility,
+        IReadOnlyList<Level> referenceLevels)
+    {
+        if (visibility.StairSpec == null)
+        {
+            return;
+        }
+
+        string? groupKey = visibility.ExportAttributes?.GroupId;
+        if (string.IsNullOrWhiteSpace(groupKey) && feature.Attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey))
+        {
+            groupKey = rawKey?.ToString();
+        }
+
+        if (string.IsNullOrWhiteSpace(groupKey))
+        {
+            groupKey = visibility.StairSpec.GroupId;
+        }
+
+        if (target.ContainsKey(groupKey!))
+        {
+            return;
+        }
+
+        string baseLabel = ResolveLevelLabelByElevation(referenceLevels, visibility.StairSpec.BaseElevationMeters, visibility.StairSpec.BaseLevelId);
+        string topLabel = ResolveLevelLabelByElevation(referenceLevels, visibility.StairSpec.TopElevationMeters, visibility.StairSpec.TopLevelId);
+        string? stairsType = feature.Attributes.TryGetValue("source_label", out object? rawSource)
+            ? rawSource?.ToString()
+            : null;
+        if (string.Equals(stairsType, "stairs", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(stairsType, "stairs-mesh-fallback", StringComparison.OrdinalIgnoreCase))
+        {
+            stairsType = null;
+        }
+
+        target[groupKey!] = new VerticalHandoverStairInput(
+            groupKey: groupKey!,
+            spec: visibility.StairSpec,
+            baseLevelLabel: baseLabel,
+            topLevelLabel: topLabel,
+            stairsTypeName: stairsType);
+    }
+
+    private static void TryRegisterHandoverEscalator(
+        IDictionary<string, VerticalHandoverEscalatorInput> target,
+        ExportPolygon feature,
+        VerticalCirculationVisibilityResult visibility,
+        IReadOnlyList<Level> referenceLevels)
+    {
+        if (visibility.EscalatorEnvelope == null || !visibility.EscalatorEnvelope.Success)
+        {
+            return;
+        }
+
+        string? groupKey = visibility.ExportAttributes?.GroupId;
+        if (string.IsNullOrWhiteSpace(groupKey) && feature.Attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey))
+        {
+            groupKey = rawKey?.ToString();
+        }
+
+        if (string.IsNullOrWhiteSpace(groupKey))
+        {
+            groupKey = visibility.EscalatorEnvelope.ElementKey;
+        }
+
+        if (target.ContainsKey(groupKey!))
+        {
+            return;
+        }
+
+        string baseLabel = ResolveLevelLabelByElevation(
+            referenceLevels,
+            visibility.EscalatorEnvelope.BaseElevationMeters,
+            visibility.EscalatorEnvelope.BaseLevelId ?? "L0");
+        string upperLabel = ResolveLevelLabelByElevation(
+            referenceLevels,
+            visibility.EscalatorEnvelope.TopElevationMeters,
+            visibility.EscalatorEnvelope.TopLevelId ?? baseLabel);
+        string? familyName = feature.Attributes.TryGetValue("source_label", out object? rawFamily)
+            ? rawFamily?.ToString()
+            : null;
+
+        target[groupKey!] = new VerticalHandoverEscalatorInput(
+            groupKey: groupKey!,
+            envelope: visibility.EscalatorEnvelope,
+            baseLevelLabel: baseLabel,
+            upperLevelLabel: upperLabel,
+            familyName: familyName);
+    }
+
+    private static IReadOnlyList<VerticalHandoverShaftInput> BuildHandoverShafts(
+        IReadOnlyList<PreparedViewExportData> preparedViews,
+        IReadOnlyList<Level> referenceLevels,
+        IExportMetadataProvider metadataProvider,
+        ICollection<string> warnings)
+    {
+        Dictionary<string, (string Name, double ElevationMeters)> levelByExportId = new(StringComparer.Ordinal);
+        for (int i = 0; i < preparedViews.Count; i++)
+        {
+            PreparedViewExportData view = preparedViews[i];
+            if (!string.IsNullOrWhiteSpace(view.LevelId) && !levelByExportId.ContainsKey(view.LevelId))
+            {
+                string label = string.IsNullOrWhiteSpace(view.Level?.Name) ? view.LevelId : view.Level!.Name;
+                double elevM = (view.Level?.ProjectElevation ?? 0d) * FeetToMeters;
+                levelByExportId[view.LevelId] = (label, elevM);
+            }
+        }
+
+        for (int i = 0; i < referenceLevels.Count; i++)
+        {
+            Level level = referenceLevels[i];
+            if (level == null)
+            {
+                continue;
+            }
+
+            string? exportId = metadataProvider.GetReferencedLevelId(level, warnings);
+            string label = string.IsNullOrWhiteSpace(level.Name)
+                ? (exportId ?? level.Id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                : level.Name;
+            double elevM = level.ProjectElevation * FeetToMeters;
+            if (!string.IsNullOrWhiteSpace(exportId) && !levelByExportId.ContainsKey(exportId!))
+            {
+                levelByExportId[exportId!] = (label, elevM);
+            }
+
+            if (!string.IsNullOrWhiteSpace(level.Name) && !levelByExportId.ContainsKey(level.Name))
+            {
+                levelByExportId[level.Name] = (label, elevM);
+            }
+        }
+
+        Dictionary<string, VerticalHandoverShaftInput> shaftsByKey = new(StringComparer.Ordinal);
+        HashSet<string> warnedUnresolvedStops = new(StringComparer.Ordinal);
+        for (int i = 0; i < preparedViews.Count; i++)
+        {
+            ExportLayer? unitLayer = preparedViews[i].UnitLayer;
+            if (unitLayer == null)
+            {
+                continue;
+            }
+
+            foreach (ExportPolygon poly in unitLayer.Features.OfType<ExportPolygon>())
+            {
+                if (!string.Equals(GetCategory(poly), VerticalCirculation.ElevatorCategory, StringComparison.OrdinalIgnoreCase) ||
+                    poly.Polygons.Count == 0 ||
+                    poly.Polygons[0].ExteriorRing.Count < 3)
+                {
+                    continue;
+                }
+
+                string? rawStops = poly.Attributes.TryGetValue(VerticalCirculation.LevelsServedAttributeName, out object? rawStopsObj)
+                    ? rawStopsObj?.ToString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(rawStops))
+                {
+                    continue;
+                }
+
+                string? groupKey = VerticalKeyReconciler.ResolveShaftGroupKey(poly);
+                if (string.IsNullOrWhiteSpace(groupKey) || shaftsByKey.ContainsKey(groupKey!))
+                {
+                    continue;
+                }
+
+                List<(string Label, double ElevationMeters)> stopInfos = new();
+                foreach (string token in rawStops!.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string trimmed = token.Trim();
+                    if (trimmed.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (levelByExportId.TryGetValue(trimmed, out var info))
+                    {
+                        stopInfos.Add(info);
+                    }
+                    else if (warnedUnresolvedStops.Add(trimmed))
+                    {
+                        warnings.Add(
+                            $"Vertical handover shaft '{groupKey}' references level '{trimmed}' which could not be resolved to any document level; skipping unresolved stop.");
+                    }
+                }
+
+                if (stopInfos.Count < 2)
+                {
+                    continue;
+                }
+
+                double minZ = stopInfos.Min(s => s.ElevationMeters);
+                double maxZ = stopInfos.Max(s => s.ElevationMeters);
+                double heightM = Math.Max(3.0d, maxZ - minZ);
+                string baseLabel = stopInfos.OrderBy(s => s.ElevationMeters).First().Label;
+                List<string> orderedStops = stopInfos
+                    .OrderBy(s => s.ElevationMeters)
+                    .Select(s => s.Label)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                if (orderedStops.Count < 2)
+                {
+                    continue;
+                }
+
+                List<VerticalPoint2D> ring = poly.Polygons[0].ExteriorRing
+                    .Select(p => new VerticalPoint2D(p.X, p.Y))
+                    .ToList();
+                shaftsByKey[groupKey!] = new VerticalHandoverShaftInput(
+                    groupKey: groupKey!,
+                    baseLevelLabel: baseLabel,
+                    baseElevationMeters: minZ,
+                    heightMeters: heightM,
+                    ring: ring,
+                    stops: orderedStops);
+            }
+        }
+
+        return shaftsByKey.Values.ToList();
+    }
+
+    private static string ResolveLevelLabelByElevation(
+        IReadOnlyList<Level> levels,
+        double elevationMeters,
+        string fallbackId)
+    {
+        Level? best = null;
+        double bestDiff = double.PositiveInfinity;
+        for (int i = 0; i < levels.Count; i++)
+        {
+            Level level = levels[i];
+            if (level == null)
+            {
+                continue;
+            }
+
+            double diff = Math.Abs((level.ProjectElevation * FeetToMeters) - elevationMeters);
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                best = level;
+            }
+        }
+
+        if (best != null && bestDiff <= 0.50d && !string.IsNullOrWhiteSpace(best.Name))
+        {
+            return best.Name.Trim();
+        }
+
+        return string.IsNullOrWhiteSpace(fallbackId) ? "L0" : fallbackId.Trim();
     }
 
     private void AddLinkedUnitFeatures(

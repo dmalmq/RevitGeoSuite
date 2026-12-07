@@ -7,6 +7,9 @@ namespace RevitGeoSuite.FloorPlanExport.Export;
 
 public sealed class ViewExportContext
 {
+    private readonly View3D? _explicitGeometryView;
+    private readonly Func<View3D?>? _verticalFallbackGeometryViewFactory;
+
     public ViewExportContext(
         ViewPlan view,
         Level level,
@@ -21,7 +24,8 @@ public sealed class ViewExportContext
         IReadOnlyList<LinkedViewSourceContext>? linkedSources = null,
         View3D? geometryView = null,
         IReadOnlyList<FamilyInstance>? columns = null,
-        IReadOnlyList<Element>? nonParametricStairs = null)
+        IReadOnlyList<Element>? nonParametricStairs = null,
+        Func<View3D?>? verticalFallbackGeometryViewFactory = null)
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
         Level = level ?? throw new ArgumentNullException(nameof(level));
@@ -34,14 +38,32 @@ public sealed class ViewExportContext
         UnsupportedOpenings = unsupportedOpenings ?? throw new ArgumentNullException(nameof(unsupportedOpenings));
         DetailCurves = detailCurves ?? throw new ArgumentNullException(nameof(detailCurves));
         LinkedSources = linkedSources ?? Array.Empty<LinkedViewSourceContext>();
-        GeometryView = geometryView;
+        _explicitGeometryView = geometryView;
+        _verticalFallbackGeometryViewFactory = verticalFallbackGeometryViewFactory;
         Columns = columns ?? Array.Empty<FamilyInstance>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
     }
 
     public ViewPlan View { get; }
 
-    public View3D? GeometryView { get; }
+    /// <summary>
+    /// The materialized 3D section-box view when explicit 3D section-box export mode is active,
+    /// or <c>null</c> in standard 2D/parametric mode. Never mutates mid-view.
+    /// </summary>
+    public View3D? GeometryView => _explicitGeometryView;
+
+    /// <summary>True when a 3D geometry view is available directly or via a lazy vertical fallback factory.</summary>
+    public bool HasVerticalFallbackGeometryViewProvider =>
+        _explicitGeometryView != null || _verticalFallbackGeometryViewFactory != null;
+
+    /// <summary>
+    /// Returns the explicit 3D geometry view if active, or lazily materializes a fallback-only
+    /// temporary 3D view when a non-parametric stair/escalator fallback requires it.
+    /// </summary>
+    public View3D? GetOrCreateVerticalFallbackGeometryView()
+    {
+        return _explicitGeometryView ?? _verticalFallbackGeometryViewFactory?.Invoke();
+    }
 
     public View EffectiveGeometryView => (View?)GeometryView ?? View;
 

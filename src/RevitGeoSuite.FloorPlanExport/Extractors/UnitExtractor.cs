@@ -20,6 +20,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
 using RevitGeoSuite.Verticals.Geometry;
 using RevitGeoSuite.Verticals.Mesh;
@@ -66,12 +67,31 @@ public sealed class UnitExtractor
     private readonly PreviewPaletteResolver _paletteResolver = new();
     private readonly StairVisibilityResolver _stairVisibilityResolver;
 
-    internal View3D? CurrentGeometryView { get; private set; }
+    private View3D? _explicitGeometryView;
+    private Func<View3D?>? _verticalFallbackGeometryViewProvider;
+    private bool _suppressGeometryView;
+
+    /// <summary>
+    /// Active 3D geometry view (explicitly assigned for 3D section-box mode, or temporarily scoped
+    /// during a single legacy vertical fallback call). Never triggers lazy creation on read.
+    /// </summary>
+    internal View3D? CurrentGeometryView =>
+        _suppressGeometryView ? null : _explicitGeometryView;
 
     internal void SetCurrentGeometryView(View3D? geometryView)
     {
-        CurrentGeometryView = geometryView;
+        _explicitGeometryView = geometryView;
+        _verticalFallbackGeometryViewProvider = null;
         _stairVisibilityResolver.CurrentGeometryView = geometryView;
+    }
+
+    internal void SetGeometryViewContext(
+        View3D? explicitGeometryView,
+        Func<View3D?>? verticalFallbackGeometryViewProvider = null)
+    {
+        _explicitGeometryView = explicitGeometryView;
+        _verticalFallbackGeometryViewProvider = verticalFallbackGeometryViewProvider;
+        _stairVisibilityResolver.SetGeometryViewContext(explicitGeometryView, verticalFallbackGeometryViewProvider);
     }
 
     public UnitExtractor(
@@ -997,7 +1017,8 @@ public sealed class UnitExtractor
                         view.Name,
                         warnings,
                         out feature,
-                        out _);
+                        out _,
+                        envelope);
                 }
             }
 
@@ -1222,7 +1243,8 @@ public sealed class UnitExtractor
         string? viewName,
         ICollection<string> warnings,
         out ExportPolygon? feature,
-        out VerticalCirculationVisibilityResult? visibility)
+        out VerticalCirculationVisibilityResult? visibility,
+        EscalatorEnvelopeResult? envelope = null)
     {
         feature = null;
         visibility = null;
@@ -1267,6 +1289,23 @@ public sealed class UnitExtractor
             warnings: warnings);
         feature = WithDirection(feature, direction, projection.IsSingleFloorMovingWalkway ? null : toLevel);
 
+        VerticalCirculationExportAttributes? exportAttrs = null;
+        if (envelope != null)
+        {
+            string? groupKey = feature.Attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey)
+                ? rawKey?.ToString()
+                : null;
+            exportAttrs = VerticalCirculationExportAttributes.FromEscalatorProjection(envelope, projection, groupKey);
+            Dictionary<string, object?> attrsWithVc = new(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, object?> kvp in feature.Attributes)
+            {
+                attrsWithVc[kvp.Key] = kvp.Value;
+            }
+
+            exportAttrs.ApplyTo(attrsWithVc);
+            feature = new ExportPolygon(feature.Polygons, attrsWithVc);
+        }
+
         visibility = new VerticalCirculationVisibilityResult(
             effectivePolygons,
             VerticalCirculationVisibilitySourceKind.EscalatorEnvelope,
@@ -1282,7 +1321,10 @@ public sealed class UnitExtractor
             overCoverageArea: 0d,
             exportFeature: feature,
             stairProjection: null,
-            escalatorProjection: projection);
+            escalatorProjection: projection,
+            stairSpec: null,
+            escalatorEnvelope: envelope,
+            exportAttributes: exportAttrs);
         return true;
     }
 
@@ -2513,25 +2555,43 @@ public sealed class UnitExtractor
             return false;
         }
 
+        // Legacy fallback when Tier 1 (K_Footprint), Tier 2 (escalator-profiles.json), and Tier 3
+        // (direct element mesh envelope) did not resolve this escalator: lazily request a 3D view
+        // scoped ONLY to this call so CurrentGeometryView is never mutated for subsequent floor/family extractions.
+        View3D? fallbackGeometryView = _suppressGeometryView
+            ? null
+            : (_explicitGeometryView ?? _verticalFallbackGeometryViewProvider?.Invoke());
+        View3D? previousGeometryView = _explicitGeometryView;
+        if (fallbackGeometryView != null)
+        {
+            _explicitGeometryView = fallbackGeometryView;
+        }
+
         List<Polygon2D> viewPolygons;
         VerticalCirculationVisibilitySourceKind sourceKind;
-
-        if (view != null &&
-            DocumentComparer.IsSameDocument(view.Document, _document) &&
-            TryExtractElementPolygonsInView(escalator, view, out viewPolygons) &&
-            viewPolygons.Count > 0)
+        try
         {
-            sourceKind = VerticalCirculationVisibilitySourceKind.ViewGeometry;
+            if (view != null &&
+                DocumentComparer.IsSameDocument(view.Document, _document) &&
+                TryExtractElementPolygonsInView(escalator, view, out viewPolygons) &&
+                viewPolygons.Count > 0)
+            {
+                sourceKind = VerticalCirculationVisibilitySourceKind.ViewGeometry;
+            }
+            else if (TryExtractElementPolygonsModelSpace(escalator, out viewPolygons) && viewPolygons.Count > 0)
+            {
+                warnings.Add($"Escalator {escalator.Id.Value} visible geometry could not be extracted from view '{(view?.Name ?? "<none>")}'. Using element geometry fallback.");
+                sourceKind = VerticalCirculationVisibilitySourceKind.RawGeometry;
+            }
+            else
+            {
+                warnings.Add($"Escalator {escalator.Id.Value} geometry could not be extracted.");
+                return false;
+            }
         }
-        else if (TryExtractElementPolygonsModelSpace(escalator, out viewPolygons) && viewPolygons.Count > 0)
+        finally
         {
-            warnings.Add($"Escalator {escalator.Id.Value} visible geometry could not be extracted from view '{(view?.Name ?? "<none>")}'. Using element geometry fallback.");
-            sourceKind = VerticalCirculationVisibilitySourceKind.RawGeometry;
-        }
-        else
-        {
-            warnings.Add($"Escalator {escalator.Id.Value} geometry could not be extracted.");
-            return false;
+            _explicitGeometryView = previousGeometryView;
         }
 
         if (!TryCreateVerticalCirculationGeometry(viewPolygons, out Geometry geometry, out double area))
@@ -3062,16 +3122,16 @@ public sealed class UnitExtractor
             return true;
         }
 
-        View3D? savedGeometryView = CurrentGeometryView;
+        bool savedSuppress = _suppressGeometryView;
         try
         {
-            CurrentGeometryView = null;
+            _suppressGeometryView = true;
             List<List<XYZ>> loops = ExtractLoopsFromSolidGeometry(element, includeNonVisibleObjects: false);
             return loops.Count > 0 && BuildPolygonsFromLoops(loops, out polygons);
         }
         finally
         {
-            CurrentGeometryView = savedGeometryView;
+            _suppressGeometryView = savedSuppress;
         }
     }
 

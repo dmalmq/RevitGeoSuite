@@ -15,6 +15,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.Verticals.Adapters;
+using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Projection;
 
 namespace RevitGeoSuite.FloorPlanExport.Extractors;
@@ -36,6 +37,13 @@ public sealed class DetailExtractor
     internal void SetCurrentGeometryView(View3D? geometryView)
     {
         _stairVisibilityResolver.CurrentGeometryView = geometryView;
+    }
+
+    internal void SetGeometryViewContext(
+        View3D? explicitGeometryView,
+        Func<View3D?>? verticalFallbackGeometryViewProvider = null)
+    {
+        _stairVisibilityResolver.SetGeometryViewContext(explicitGeometryView, verticalFallbackGeometryViewProvider);
     }
 
     public DetailExtractor(
@@ -392,7 +400,8 @@ public sealed class DetailExtractor
                         viewName,
                         stairVisibilityAttributes,
                         geometryRepair,
-                        warnings);
+                        warnings,
+                        stairVisibility.ExportAttributes);
                     continue;
                 }
 
@@ -494,7 +503,8 @@ public sealed class DetailExtractor
                 viewName,
                 entry.Visibility.BuildDebugAttributes(),
                 geometryRepair,
-                warnings);
+                warnings,
+                entry.Visibility.ExportAttributes);
         }
 
         return features;
@@ -535,7 +545,9 @@ public sealed class DetailExtractor
             }
 
             string? parentKey = RevitKey.Create(_modelKey, entry.SourceElement.UniqueId);
-            IReadOnlyDictionary<string, object?> debugAttributes = entry.Visibility.BuildDebugAttributes();
+            IReadOnlyDictionary<string, object?>? debugAttributes = MergeBreakLineAttributes(
+                entry.Visibility.BuildDebugAttributes(),
+                entry.Visibility.ExportAttributes);
             for (int b = 0; b < clippedBreaks.Count; b++)
             {
                 string featureId = DeterministicIdGenerator.CreateGuid(
@@ -577,7 +589,8 @@ public sealed class DetailExtractor
         string? viewName,
         IReadOnlyDictionary<string, object?>? stairVisibilityAttributes,
         GeometryRepairResult geometryRepair,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        VerticalCirculationExportAttributes? parentVerticalAttributes = null)
     {
         IReadOnlyList<PlannedStairDetailLine> planned = StairExportFeaturePlanner.PlanDetailLines(
             projection,
@@ -665,6 +678,10 @@ public sealed class DetailExtractor
                     : RevitKey.Create(_modelKey, sourceElement.UniqueId, partIndex);
                 partIndex++;
 
+                IReadOnlyDictionary<string, object?>? breakAttributes = MergeBreakLineAttributes(
+                    stairVisibilityAttributes,
+                    parentVerticalAttributes);
+
                 features.Add(
                     CreateFeature(
                         sourceElement,
@@ -677,9 +694,31 @@ public sealed class DetailExtractor
                         parentKey,
                         viewName,
                         warnings,
-                        stairVisibilityAttributes));
+                        breakAttributes));
             }
         }
+    }
+
+    private static IReadOnlyDictionary<string, object?>? MergeBreakLineAttributes(
+        IReadOnlyDictionary<string, object?>? debugAttributes,
+        VerticalCirculationExportAttributes? parentVerticalAttributes)
+    {
+        if (parentVerticalAttributes == null)
+        {
+            return debugAttributes;
+        }
+
+        Dictionary<string, object?> merged = new(StringComparer.Ordinal);
+        if (debugAttributes != null)
+        {
+            foreach (KeyValuePair<string, object?> kvp in debugAttributes)
+            {
+                merged[kvp.Key] = kvp.Value;
+            }
+        }
+
+        VerticalCirculationExportAttributes.ForBreakLine(parentVerticalAttributes).ApplyTo(merged);
+        return merged;
     }
 
     /// <summary>

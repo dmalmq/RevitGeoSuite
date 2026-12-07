@@ -39,7 +39,9 @@ public sealed class PreparedExportSession
         LinkExportOptions? linkExportOptions,
         SchemaProfile? activeSchemaProfile,
         ValidationPolicyProfile? activeValidationPolicyProfile,
-        IReadOnlyList<LinkedModelSummary>? includedLinks)
+        IReadOnlyList<LinkedModelSummary>? includedLinks,
+        string? sourceModelId = null,
+        bool emitVerticalCirculationSidecar = true)
     {
         OutputDirectory = string.IsNullOrWhiteSpace(outputDirectory)
             ? throw new ArgumentException("An output directory is required.", nameof(outputDirectory))
@@ -77,6 +79,10 @@ public sealed class PreparedExportSession
         ActiveSchemaProfile = activeSchemaProfile?.Clone() ?? SchemaProfile.CreateCoreProfile();
         ActiveValidationPolicyProfile = activeValidationPolicyProfile?.Clone() ?? ValidationPolicyProfile.CreateRecommendedProfile();
         IncludedLinks = includedLinks ?? Array.Empty<LinkedModelSummary>();
+        SourceModelId = !string.IsNullOrWhiteSpace(sourceModelId) && !RevitKey.IsDocumentModelKey(sourceModelId)
+            ? sourceModelId!.Trim()
+            : string.Empty;
+        EmitVerticalCirculationSidecar = emitVerticalCirculationSidecar;
     }
 
     public string OutputDirectory { get; }
@@ -111,6 +117,12 @@ public sealed class PreparedExportSession
 
     public string SourceDocumentKey { get; }
 
+    /// <summary>
+    /// Stable model GUID from <c>RevitModelKeyResolver</c> (empty when the model has no persisted GUID
+    /// so local filesystem paths are never leaked into handover sidecars).
+    /// </summary>
+    public string SourceModelId { get; }
+
     public string SourceModelName { get; }
 
     public CoordinateExportMode CoordinateMode { get; }
@@ -142,4 +154,10 @@ public sealed class PreparedExportSession
     public ExportFormat OutputFormat { get; set; } = ExportFormat.GeoPackage;
 
     public string OutputNamePrefix { get; set; } = string.Empty;
+
+    /// <summary>
+    /// When true (default), emits <c>vertical_circulation.v2.json</c> beside the exported artifacts
+    /// whenever vertical circulation elements are present.
+    /// </summary>
+    public bool EmitVerticalCirculationSidecar { get; set; } = true;
 }

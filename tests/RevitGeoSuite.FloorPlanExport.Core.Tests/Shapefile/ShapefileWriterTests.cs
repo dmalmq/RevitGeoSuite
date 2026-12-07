@@ -139,6 +139,145 @@ public sealed class ShapefileWriterTests
         }
     }
 
+    [Fact]
+    public void WritesBlankDbfCells_ForNullNumericVerticalAttributes_InsteadOfZero()
+    {
+        string directory = CreateTemporaryDirectory();
+        string shapefilePath = Path.Combine(directory, "vertical_nulls_unit.shp");
+
+        try
+        {
+            ExportLayer layer = new(
+                name: "unit",
+                geometryType: GpkgGeometryType.MultiPolygon,
+                attributes: new[]
+                {
+                    new AttributeDefinition("id", ExportAttributeType.Text),
+                    new AttributeDefinition("category", ExportAttributeType.Text),
+                    new AttributeDefinition("vc_role", ExportAttributeType.Text),
+                    new AttributeDefinition("vc_azimuth", ExportAttributeType.Real),
+                    new AttributeDefinition("vc_z0_m", ExportAttributeType.Real),
+                    new AttributeDefinition("vc_z1_m", ExportAttributeType.Real),
+                    new AttributeDefinition("vc_risers", ExportAttributeType.Integer),
+                    new AttributeDefinition("vc_width_m", ExportAttributeType.Real),
+                });
+
+            Polygon2D geometry = new(
+                new[]
+                {
+                    new Point2D(0, 0),
+                    new Point2D(5, 0),
+                    new Point2D(5, 5),
+                    new Point2D(0, 5),
+                });
+
+            // Record 0: non-vertical room (all vc_* numeric fields null)
+            layer.AddFeature(new ExportPolygon(geometry, new Dictionary<string, object?>
+            {
+                ["id"] = "room-1",
+                ["category"] = "room",
+                ["vc_role"] = null,
+                ["vc_azimuth"] = null,
+                ["vc_z0_m"] = null,
+                ["vc_z1_m"] = null,
+                ["vc_risers"] = null,
+                ["vc_width_m"] = null,
+            }));
+
+            // Record 1: escalator (vc_risers null, other vc_* numeric fields populated)
+            layer.AddFeature(new ExportPolygon(geometry, new Dictionary<string, object?>
+            {
+                ["id"] = "esc-1",
+                ["category"] = "escalator",
+                ["vc_role"] = "escalator",
+                ["vc_azimuth"] = 90.0,
+                ["vc_z0_m"] = 0.0,
+                ["vc_z1_m"] = 4.2,
+                ["vc_risers"] = null,
+                ["vc_width_m"] = 1.0,
+            }));
+
+            // Record 2: stair (all numeric fields populated)
+            layer.AddFeature(new ExportPolygon(geometry, new Dictionary<string, object?>
+            {
+                ["id"] = "stair-1",
+                ["category"] = "stairs",
+                ["vc_role"] = "stair_run",
+                ["vc_azimuth"] = 180.0,
+                ["vc_z0_m"] = 0.0,
+                ["vc_z1_m"] = 4.0,
+                ["vc_risers"] = 22,
+                ["vc_width_m"] = 1.5,
+            }));
+
+            ShapefileWriter writer = new();
+            writer.Write(shapefilePath, srsId: 6677, layers: new[] { layer });
+
+            AssertShapefileSetExists(shapefilePath);
+            AssertShapefileFeatureCount(shapefilePath, 3);
+
+            string dbfPath = Path.ChangeExtension(shapefilePath, ".dbf");
+            List<Dictionary<string, string>> rawRecords = ReadRawDbfFieldStrings(dbfPath);
+            Assert.Equal(3, rawRecords.Count);
+
+            // Non-vertical room: every numeric vc_* DBF cell must be all-spaces (dBASE III NULL), never "0" or "0.00000000".
+            Assert.Equal(string.Empty, rawRecords[0]["vc_azimuth"].Trim());
+            Assert.Equal(string.Empty, rawRecords[0]["vc_z0_m"].Trim());
+            Assert.Equal(string.Empty, rawRecords[0]["vc_z1_m"].Trim());
+            Assert.Equal(string.Empty, rawRecords[0]["vc_risers"].Trim());
+            Assert.Equal(string.Empty, rawRecords[0]["vc_width_m"].Trim());
+
+            // Escalator: vc_risers must be blank/NULL while populated fields carry their numeric values.
+            Assert.Equal(string.Empty, rawRecords[1]["vc_risers"].Trim());
+            Assert.StartsWith("90.", rawRecords[1]["vc_azimuth"].Trim(), StringComparison.Ordinal);
+            Assert.StartsWith("4.2", rawRecords[1]["vc_z1_m"].Trim(), StringComparison.Ordinal);
+            Assert.StartsWith("1.", rawRecords[1]["vc_width_m"].Trim(), StringComparison.Ordinal);
+
+            // Stair: all numeric fields populated.
+            Assert.Equal("22", rawRecords[2]["vc_risers"].Trim());
+            Assert.StartsWith("180.", rawRecords[2]["vc_azimuth"].Trim(), StringComparison.Ordinal);
+            Assert.StartsWith("1.5", rawRecords[2]["vc_width_m"].Trim(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteDirectoryIfExists(directory);
+        }
+    }
+
+    private static List<Dictionary<string, string>> ReadRawDbfFieldStrings(string dbfPath)
+    {
+        byte[] bytes = File.ReadAllBytes(dbfPath);
+        int recordCount = BitConverter.ToInt32(bytes, 4);
+        int headerLength = BitConverter.ToInt16(bytes, 8);
+        int recordLength = BitConverter.ToInt16(bytes, 10);
+
+        List<(string Name, int Length)> fields = new();
+        int offset = 32;
+        while (offset < headerLength && bytes[offset] != 0x0D)
+        {
+            string name = Encoding.ASCII.GetString(bytes, offset, 11).TrimEnd('\0');
+            int length = bytes[offset + 16];
+            fields.Add((name, length));
+            offset += 32;
+        }
+
+        List<Dictionary<string, string>> rows = new(recordCount);
+        for (int r = 0; r < recordCount; r++)
+        {
+            int pos = headerLength + (r * recordLength) + 1; // +1 skips deletion flag byte
+            Dictionary<string, string> row = new(StringComparer.OrdinalIgnoreCase);
+            foreach ((string name, int length) in fields)
+            {
+                row[name] = Encoding.ASCII.GetString(bytes, pos, length);
+                pos += length;
+            }
+
+            rows.Add(row);
+        }
+
+        return rows;
+    }
+
     private static ExportLayer CreateUnitLayer()
     {
         return new ExportLayer(

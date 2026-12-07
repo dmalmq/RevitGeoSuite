@@ -331,4 +331,34 @@ public sealed class CesiumViewerPushClientTests : IDisposable
         Assert.Contains("8d7f3c1e-2b4a-4f1e-9a51-0d3c2e1f4b6a", server.RequestBody);
         Assert.DoesNotContain("PRIVATE", server.RequestBody);
     }
+
+    [Fact]
+    public async Task PushAsync_IncludesVerticalCirculationV2SidecarWhenPresent()
+    {
+        var layout = new CesiumPackageLayout(_packageRoot);
+        const string sidecarPayload = "{\"schema_version\":\"2.0\",\"handover_id\":\"h:0123456789abcdef\",\"elements\":[]}";
+        File.WriteAllText(
+            Path.Combine(layout.GisDirectory, "vertical_circulation.v2.json"),
+            sidecarPayload);
+        new CesiumPackageLayoutBuilder().WriteManifest(layout, new CesiumPackageBuildInputs
+        {
+            BuildingId = "tower",
+            BuildingName = "Tower",
+            GeneratorVersion = "1.0.0",
+        });
+        using var server = new StubServer(200, "{\"ok\":true}");
+        var client = new CesiumViewerPushClient();
+
+        CesiumViewerPushResult result = await client.PushAsync(
+            new CesiumViewerPushRequest
+            {
+                ViewerUrl = $"http://localhost:{server.Port}",
+                PackageRoot = _packageRoot,
+            },
+            CancellationToken.None);
+
+        Assert.Equal(CesiumViewerPushStatus.Success, result.Status);
+        Assert.Contains("gis/vertical_circulation.v2.json", server.RequestBody);
+        Assert.Contains("h:0123456789abcdef", server.RequestBody);
+    }
 }

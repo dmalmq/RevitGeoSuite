@@ -37,6 +37,9 @@ public sealed class FloorGeoPackageExportResult
     /// <summary>The QGIS project written beside the exported files, when QGIS artifacts were asked for.</summary>
     public string? QgisProjectPath { get; private set; }
 
+    /// <summary>The symmetrical <c>kanizu.vertical-circulation</c> v2 sidecar written beside the exported files, when vertical circulation elements were exported.</summary>
+    public string? VerticalCirculationSidecarPath { get; private set; }
+
     /// <summary>The rules this export used, as the package manifest's <c>gis.rules</c> says it.</summary>
     public GisRulesStamp? GisRules { get; set; }
 
@@ -97,6 +100,11 @@ public sealed class FloorGeoPackageExportResult
     public void SetQgisProjectPath(string? qgisProjectPath)
     {
         QgisProjectPath = string.IsNullOrWhiteSpace(qgisProjectPath) ? null : qgisProjectPath!.Trim();
+    }
+
+    public void SetVerticalCirculationSidecarPath(string? sidecarPath)
+    {
+        VerticalCirculationSidecarPath = string.IsNullOrWhiteSpace(sidecarPath) ? null : sidecarPath!.Trim();
     }
 
     public void SetChangeSummary(ExportChangeSummary? changeSummary)

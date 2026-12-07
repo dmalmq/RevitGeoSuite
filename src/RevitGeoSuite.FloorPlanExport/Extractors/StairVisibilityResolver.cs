@@ -42,7 +42,30 @@ internal sealed class StairVisibilityResolver
     private readonly Func<XYZ, Point2D> _projectPoint;
     private readonly Func<XYZ, XYZ> _transformPointToHost;
 
-    internal View3D? CurrentGeometryView { get; set; }
+    private View3D? _explicitGeometryView;
+    private Func<View3D?>? _verticalFallbackGeometryViewProvider;
+
+    /// <summary>
+    /// Active 3D geometry view (explicitly assigned for 3D section-box mode, or temporarily scoped
+    /// during a single legacy vertical fallback call). Never triggers lazy creation on read.
+    /// </summary>
+    internal View3D? CurrentGeometryView
+    {
+        get => _explicitGeometryView;
+        set
+        {
+            _explicitGeometryView = value;
+            _verticalFallbackGeometryViewProvider = null;
+        }
+    }
+
+    internal void SetGeometryViewContext(
+        View3D? explicitGeometryView,
+        Func<View3D?>? verticalFallbackGeometryViewProvider = null)
+    {
+        _explicitGeometryView = explicitGeometryView;
+        _verticalFallbackGeometryViewProvider = verticalFallbackGeometryViewProvider;
+    }
 
     /// <summary>
     /// The stair drawing rule's settings. On the stair's base and top levels the rule decides the
@@ -124,56 +147,70 @@ internal sealed class StairVisibilityResolver
             return true;
         }
 
-        bool useSectionBoxClipOnly = CurrentGeometryView != null;
-        VerticalCirculationVisibilityEvidence evidence = useSectionBoxClipOnly
-            ? VerticalCirculationVisibilityEvidence.Empty
-            : ExtractEvidence(stairs, view);
-        List<StairVisibilityCandidate> candidates = BuildCandidates(stairs, view, warnings, evidence, useSectionBoxClipOnly);
-        if (candidates.Count == 0)
+        // Only materialize a lazy temporary 3D view when both parametric stair projection AND
+        // MeshStairAnalyzer fallback could not resolve this element and legacy view-based
+        // section-box extraction is needed. Scope the fallback view to THIS call only so
+        // CurrentGeometryView is never mutated for subsequent extractions on the same floor.
+        View3D? fallbackGeometryView = _explicitGeometryView ?? _verticalFallbackGeometryViewProvider?.Invoke();
+        View3D? previousGeometryView = _explicitGeometryView;
+        _explicitGeometryView = fallbackGeometryView;
+        try
         {
-            return false;
-        }
-
-        StairVisibilityCandidate best = candidates
-            .OrderByDescending(candidate => candidate, StairVisibilityCandidateComparer.ForEvidence(evidence.HasEvidence))
-            .First();
-
-        StairVisibilityCandidate? footprintCutPlane = candidates
-            .FirstOrDefault(candidate => candidate.SourceKind == VerticalCirculationVisibilitySourceKind.FootprintCutPlane);
-        if (!useSectionBoxClipOnly &&
-            footprintCutPlane != null &&
-            best.SourceKind != VerticalCirculationVisibilitySourceKind.FootprintCutPlane &&
-            best.Area > footprintCutPlane.Area + MinPolygonAreaSquareMeters)
-        {
-            StairVisibilityCandidate? clipped = TryClipCandidateToCutPlaneBound(best, footprintCutPlane, evidence);
-            if (clipped != null)
+            bool useSectionBoxClipOnly = fallbackGeometryView != null;
+            VerticalCirculationVisibilityEvidence evidence = useSectionBoxClipOnly
+                ? VerticalCirculationVisibilityEvidence.Empty
+                : ExtractEvidence(stairs, view);
+            List<StairVisibilityCandidate> candidates = BuildCandidates(stairs, view, warnings, evidence, useSectionBoxClipOnly);
+            if (candidates.Count == 0)
             {
-                best = clipped;
+                return false;
             }
-        }
 
-        string? disagreementWarning = useSectionBoxClipOnly
-            ? null
-            : BuildDisagreementWarning(stairs, candidates, best, evidence.HasEvidence);
-        if (!string.IsNullOrWhiteSpace(disagreementWarning))
+            StairVisibilityCandidate best = candidates
+                .OrderByDescending(candidate => candidate, StairVisibilityCandidateComparer.ForEvidence(evidence.HasEvidence))
+                .First();
+
+            StairVisibilityCandidate? footprintCutPlane = candidates
+                .FirstOrDefault(candidate => candidate.SourceKind == VerticalCirculationVisibilitySourceKind.FootprintCutPlane);
+            if (!useSectionBoxClipOnly &&
+                footprintCutPlane != null &&
+                best.SourceKind != VerticalCirculationVisibilitySourceKind.FootprintCutPlane &&
+                best.Area > footprintCutPlane.Area + MinPolygonAreaSquareMeters)
+            {
+                StairVisibilityCandidate? clipped = TryClipCandidateToCutPlaneBound(best, footprintCutPlane, evidence);
+                if (clipped != null)
+                {
+                    best = clipped;
+                }
+            }
+
+            string? disagreementWarning = useSectionBoxClipOnly
+                ? null
+                : BuildDisagreementWarning(stairs, candidates, best, evidence.HasEvidence);
+            if (!string.IsNullOrWhiteSpace(disagreementWarning))
+            {
+                warnings.Add(disagreementWarning!);
+            }
+
+            result = new VerticalCirculationVisibilityResult(
+                best.Polygons,
+                best.SourceKind,
+                best.Area,
+                best.EvidenceCount,
+                best.CoveredEvidenceCount,
+                best.EvidenceCoverageRatio,
+                candidates.Count,
+                maskApplied: false,
+                disagreementWarning,
+                best.Geometry,
+                evidence,
+                best.OverCoverageArea);
+            return true;
+        }
+        finally
         {
-            warnings.Add(disagreementWarning!);
+            _explicitGeometryView = previousGeometryView;
         }
-
-        result = new VerticalCirculationVisibilityResult(
-            best.Polygons,
-            best.SourceKind,
-            best.Area,
-            best.EvidenceCount,
-            best.CoveredEvidenceCount,
-            best.EvidenceCoverageRatio,
-            candidates.Count,
-            maskApplied: false,
-            disagreementWarning,
-            best.Geometry,
-            evidence,
-            best.OverCoverageArea);
-        return true;
     }
 
     /// <summary>The floor of the stair a view shows under the drawing rule, or null where the rule does not apply.</summary>
@@ -201,7 +238,7 @@ internal sealed class StairVisibilityResolver
             return results;
         }
 
-        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> projected =
+        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons, StairSpec Spec)> projected =
             RevitStairsAdapter.ProjectAllStairsBatchForLevel(
                 stairsList,
                 activeMultistoryStoreysByStairId,
@@ -211,13 +248,14 @@ internal sealed class StairVisibilityResolver
                 _projectPoint,
                 _transformPointToHost);
 
-        foreach (KeyValuePair<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> kvp in projected)
+        foreach (KeyValuePair<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons, StairSpec Spec)> kvp in projected)
         {
             if (TryBuildProjectionVisibilityResult(
                     kvp.Value.Polygons,
                     VerticalCirculationVisibilitySourceKind.DrawingRule,
                     kvp.Value.Projection,
-                    out VerticalCirculationVisibilityResult? built) &&
+                    out VerticalCirculationVisibilityResult? built,
+                    kvp.Value.Spec) &&
                 built != null)
             {
                 results[kvp.Key] = built;
@@ -359,7 +397,8 @@ internal sealed class StairVisibilityResolver
                     polygons,
                     VerticalCirculationVisibilitySourceKind.MeshFallback,
                     elementProjection,
-                    out VerticalCirculationVisibilityResult? visibility) &&
+                    out VerticalCirculationVisibilityResult? visibility,
+                    spec) &&
                 visibility != null)
             {
                 resolved.Add(new NonParametricStairVisibilityResult(
@@ -460,7 +499,8 @@ internal sealed class StairVisibilityResolver
                 polygons,
                 VerticalCirculationVisibilitySourceKind.MeshFallback,
                 matching,
-                out VerticalCirculationVisibilityResult? built) ||
+                out VerticalCirculationVisibilityResult? built,
+                analysis.Spec) ||
             built == null)
         {
             return false;
@@ -500,12 +540,14 @@ internal sealed class StairVisibilityResolver
                 _projectPoint,
                 _transformPointToHost,
                 out StairFloorProjection? projection,
-                out IReadOnlyList<Polygon2D> projectedPolygons) &&
+                out IReadOnlyList<Polygon2D> projectedPolygons,
+                out StairSpec? stairSpec) &&
             TryBuildProjectionVisibilityResult(
                 projectedPolygons,
                 VerticalCirculationVisibilitySourceKind.DrawingRule,
                 projection,
-                out VerticalCirculationVisibilityResult? built) &&
+                out VerticalCirculationVisibilityResult? built,
+                stairSpec) &&
             built != null)
         {
             result = built;
@@ -531,7 +573,8 @@ internal sealed class StairVisibilityResolver
         IReadOnlyList<Polygon2D> polygons,
         VerticalCirculationVisibilitySourceKind sourceKind,
         StairFloorProjection? stairProjection,
-        out VerticalCirculationVisibilityResult? result)
+        out VerticalCirculationVisibilityResult? result,
+        StairSpec? stairSpec = null)
     {
         result = null;
         if (polygons == null || polygons.Count == 0)
@@ -566,7 +609,9 @@ internal sealed class StairVisibilityResolver
             VerticalCirculationVisibilityEvidence.Empty,
             0d,
             exportFeature: null,
-            stairProjection: stairProjection);
+            stairProjection: stairProjection,
+            escalatorProjection: null,
+            stairSpec: stairSpec);
         return true;
     }
 

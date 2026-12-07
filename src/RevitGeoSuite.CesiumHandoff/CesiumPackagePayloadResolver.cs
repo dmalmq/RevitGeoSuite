@@ -16,6 +16,9 @@ internal static class CesiumPackagePayloadResolver
     /// <summary>Written by the GIS export beside its GeoPackage; Kanizu reads it by this name.</summary>
     private const string GisFieldListFileName = "gis-fields.json";
 
+    /// <summary>Additive symmetrical vertical-circulation v2 sidecar written beside GIS artifacts.</summary>
+    private const string VerticalCirculationSidecarFileName = "vertical_circulation.v2.json";
+
     /// <summary>
     /// Every file of the package but the manifest itself, relative to <paramref name="root"/>:
     /// the tileset with what it references, the level, element and room indexes, the GIS
@@ -44,7 +47,8 @@ internal static class CesiumPackagePayloadResolver
             foreach (CesiumPackageGisArtifact artifact in manifest.Gis.Artifacts ?? new List<CesiumPackageGisArtifact>())
             {
                 AddPath(fullRoot, paths, artifact.Path);
-                AddFieldList(fullRoot, paths, artifact.Path);
+                AddGisSidecar(fullRoot, paths, artifact.Path, GisFieldListFileName);
+                AddGisSidecar(fullRoot, paths, artifact.Path, VerticalCirculationSidecarFileName);
                 if (string.Equals(Path.GetExtension(artifact.Path), ".shp", StringComparison.OrdinalIgnoreCase))
                 {
                     AddShapefileComponents(fullRoot, paths, artifact.Path);
@@ -130,10 +134,11 @@ internal static class CesiumPackagePayloadResolver
     }
 
     /// <summary>
-    /// The field list a GIS export writes beside its artifact. The manifest does not name it, so
-    /// it is part of the payload only where the file is there.
+    /// A sidecar file a GIS export writes beside its artifact (such as <c>gis-fields.json</c> or
+    /// <c>vertical_circulation.v2.json</c>). The manifest does not name it directly, so it is part
+    /// of the payload only where the file exists on disk.
     /// </summary>
-    private static void AddFieldList(string root, HashSet<string> paths, string? artifactPath)
+    private static void AddGisSidecar(string root, HashSet<string> paths, string? artifactPath, string sidecarFileName)
     {
         if (string.IsNullOrWhiteSpace(artifactPath))
         {
@@ -142,10 +147,10 @@ internal static class CesiumPackagePayloadResolver
 
         string normalized = NormalizeRelativePath(root, artifactPath!);
         string directory = Path.GetDirectoryName(normalized) ?? string.Empty;
-        string fieldList = Path.Combine(directory, GisFieldListFileName);
-        if (File.Exists(ToFullPath(root, fieldList)))
+        string sidecar = Path.Combine(directory, sidecarFileName);
+        if (File.Exists(ToFullPath(root, sidecar)))
         {
-            paths.Add(NormalizeRelativePath(root, fieldList));
+            paths.Add(NormalizeRelativePath(root, sidecar));
         }
     }
 

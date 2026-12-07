@@ -118,4 +118,40 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
         });
         Assert.NotEqual(manifest.ContentHash, changed.ContentHash);
     }
+
+    [Fact]
+    public void WriteManifest_IncludesVerticalCirculationSidecarInContentHash()
+    {
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout layout = builder.CreateLayout(_root);
+        SeedPackageContent();
+
+        CesiumPackageManifest withoutSidecar = builder.WriteManifest(layout, new CesiumPackageBuildInputs
+        {
+            BuildingId = "tower",
+            BuildingName = "Tower",
+            GeneratorVersion = "1.0.0",
+        });
+
+        string sidecarPath = Path.Combine(layout.GisDirectory, "vertical_circulation.v2.json");
+        File.WriteAllText(sidecarPath, "{\"schema_version\":\"2.0\",\"handover_id\":\"h:0123456789abcdef\",\"elements\":[]}");
+        CesiumPackageManifest withSidecar = builder.WriteManifest(layout, new CesiumPackageBuildInputs
+        {
+            BuildingId = "tower",
+            BuildingName = "Tower",
+            GeneratorVersion = "1.0.0",
+        });
+
+        Assert.NotEqual(withoutSidecar.ContentHash, withSidecar.ContentHash);
+
+        File.WriteAllText(sidecarPath, "{\"schema_version\":\"2.0\",\"handover_id\":\"h:fedcba9876543210\",\"elements\":[]}");
+        CesiumPackageManifest withUpdatedSidecar = builder.WriteManifest(layout, new CesiumPackageBuildInputs
+        {
+            BuildingId = "tower",
+            BuildingName = "Tower",
+            GeneratorVersion = "1.0.0",
+        });
+
+        Assert.NotEqual(withSidecar.ContentHash, withUpdatedSidecar.ContentHash);
+    }
 }

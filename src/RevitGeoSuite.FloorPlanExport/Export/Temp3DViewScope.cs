@@ -5,6 +5,7 @@ using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.Verticals.Scope;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -108,10 +109,18 @@ public sealed class Temp3DViewScope : IDisposable
     }
 
     private readonly Document _document;
-    private readonly Dictionary<ElementId, View3D> _viewsByPlanId = new();
+    private readonly Dictionary<long, ViewPlan> _planViewsById = new();
     private readonly List<SectionBoxDiagnostic> _diagnostics = new();
-    private readonly bool _keepViewsForInspection;
-    private bool _disposed;
+    private readonly List<string> _warnings = new();
+    private readonly HashSet<string> _warningSet = new(StringComparer.Ordinal);
+    private readonly HashSet<long> _failedPlanViewIds = new();
+    private readonly LazyViewScope<long, View3D> _scope;
+    private readonly double _aboveFloorFeet;
+    private readonly double _belowFloorFeet;
+    private readonly Func<ProjectBounds>? _projectBoundsFactory;
+    private ProjectBounds? _cachedProjectBounds;
+    private ElementId? _cachedViewFamilyTypeId;
+    private bool _viewFamilyTypeLookedUp;
 
     public Temp3DViewScope(
         Document document,
@@ -119,9 +128,9 @@ public sealed class Temp3DViewScope : IDisposable
         double aboveFloorMeters = DefaultAboveFloorMeters,
         double belowFloorMeters = DefaultBelowFloorMeters,
         bool keepViewsForInspection = false,
-        ProjectBounds? projectBounds = null)
+        ProjectBounds? projectBounds = null,
+        Func<ProjectBounds>? projectBoundsFactory = null)
     {
-        _keepViewsForInspection = keepViewsForInspection;
         _document = document ?? throw new ArgumentNullException(nameof(document));
         if (planViews == null)
         {
@@ -138,123 +147,366 @@ public sealed class Temp3DViewScope : IDisposable
             belowFloorMeters = DefaultBelowFloorMeters;
         }
 
-        ElementId? viewFamilyTypeId = TryFindThreeDimensionalViewFamilyType();
-        if (viewFamilyTypeId == null)
+        _aboveFloorFeet = UnitUtils.ConvertToInternalUnits(aboveFloorMeters, UnitTypeId.Meters);
+        _belowFloorFeet = UnitUtils.ConvertToInternalUnits(belowFloorMeters, UnitTypeId.Meters);
+        _cachedProjectBounds = projectBounds;
+        _projectBoundsFactory = projectBoundsFactory;
+
+        List<long> registeredIds = new(planViews.Count);
+        foreach (ViewPlan? planView in planViews)
         {
-            return;
-        }
-
-        double aboveFloorFeet = UnitUtils.ConvertToInternalUnits(
-            aboveFloorMeters, UnitTypeId.Meters);
-        double belowFloorFeet = UnitUtils.ConvertToInternalUnits(
-            belowFloorMeters, UnitTypeId.Meters);
-
-        // Cache project-wide bounds candidates ONCE so all temp views share them. A caller
-        // that creates a scope per view should hand in a shared instance so this document
-        // scan happens once for the whole session rather than once per view.
-        ProjectBounds bounds = projectBounds ?? ProjectBounds.Compute(_document);
-        BoundingBoxXYZ? scopeBoxUnion = bounds.ScopeBoxUnion;
-        BoundingBoxXYZ? buildingBounds = bounds.BuildingBounds;
-        BoundingBoxXYZ? modelBounds = bounds.ModelBounds;
-
-        using Transaction transaction = new(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export views");
-        TransactionFailures failures = TransactionFailures.Attach(transaction);
-        transaction.Start();
-        try
-        {
-            foreach (ViewPlan? planView in planViews)
+            if (planView == null || planView.GenLevel == null)
             {
-                if (planView == null)
-                {
-                    continue;
-                }
-
-                Level? level = planView.GenLevel;
-                if (level == null)
-                {
-                    continue;
-                }
-
-                View3D? view3D = TryCreateBoxedView(planView, level, viewFamilyTypeId, aboveFloorFeet, belowFloorFeet, scopeBoxUnion, buildingBounds, modelBounds);
-                if (view3D != null)
-                {
-                    _viewsByPlanId[planView.Id] = view3D;
-                }
+                continue;
             }
 
-            failures.Commit(transaction);
-        }
-        catch
-        {
-            if (transaction.HasStarted() && !transaction.HasEnded())
+            long id = planView.Id.Value;
+            if (!_planViewsById.ContainsKey(id))
             {
-                transaction.RollBack();
+                _planViewsById[id] = planView;
+                registeredIds.Add(id);
             }
-            _viewsByPlanId.Clear();
-            _diagnostics.Clear();
-            throw;
         }
+
+        _scope = new LazyViewScope<long, View3D>(
+            registeredIds,
+            CreateSingleViewLazily,
+            DisposeCreatedViews,
+            keepViewsOnDispose: keepViewsForInspection,
+            createBatchViews: CreateBatchViewsLazily);
     }
 
-    public int CreatedViewCount => _viewsByPlanId.Count;
+    public int CreatedViewCount => _scope.CreatedViewCount;
+
+    public bool HasCreatedViews => _scope.HasCreatedViews;
 
     public IReadOnlyList<SectionBoxDiagnostic> Diagnostics => _diagnostics;
 
-    public View3D? GetGeometryView(ViewPlan planView)
+    public IReadOnlyList<string> Warnings => _warnings;
+
+    /// <summary>
+    /// Non-materializing lookup: returns the cached temporary 3D view for <paramref name="planView"/>
+    /// if one was already created, or <c>null</c> without creating a view or starting a transaction.
+    /// </summary>
+    public View3D? TryGetCreatedView(ViewPlan? planView)
     {
         if (planView == null)
         {
             return null;
         }
 
-        return _viewsByPlanId.TryGetValue(planView.Id, out View3D? view) ? view : null;
+        return _scope.TryGetCreatedView(planView.Id.Value);
+    }
+
+    /// <summary>
+    /// Lazily creates (and caches) a section-boxed temporary 3D view for <paramref name="planView"/>
+    /// on first request. Never triggers view creation or document regeneration until explicitly called.
+    /// </summary>
+    public View3D? GetOrCreateView(ViewPlan? planView)
+    {
+        if (planView == null || planView.GenLevel == null)
+        {
+            return null;
+        }
+
+        long id = planView.Id.Value;
+        if (!_planViewsById.ContainsKey(id))
+        {
+            _planViewsById[id] = planView;
+        }
+
+        return _scope.GetOrCreateView(id);
+    }
+
+    /// <summary>
+    /// Lazily materializes any registered plan views whose temporary 3D views have not yet been created
+    /// in a single transaction. No-op when all views are already created or none were registered.
+    /// </summary>
+    public void EnsureCreated()
+    {
+        _scope.EnsureCreated();
+    }
+
+    /// <summary>
+    /// Returns the section-boxed temporary 3D view for <paramref name="planView"/>, creating it lazily if needed.
+    /// </summary>
+    public View3D? GetGeometryView(ViewPlan planView)
+    {
+        return GetOrCreateView(planView);
     }
 
     public void Dispose()
     {
-        if (_disposed)
-        {
-            return;
-        }
-        _disposed = true;
+        _scope.Dispose();
+    }
 
-        if (_viewsByPlanId.Count == 0)
+    private ElementId? ResolveViewFamilyTypeId()
+    {
+        if (!_viewFamilyTypeLookedUp)
         {
-            return;
-        }
-
-        if (_keepViewsForInspection)
-        {
-            _viewsByPlanId.Clear();
-            return;
+            _viewFamilyTypeLookedUp = true;
+            _cachedViewFamilyTypeId = TryFindThreeDimensionalViewFamilyType();
         }
 
+        return _cachedViewFamilyTypeId;
+    }
+
+    private ProjectBounds ResolveProjectBounds()
+    {
+        return _cachedProjectBounds ??= (_projectBoundsFactory != null
+            ? _projectBoundsFactory()
+            : ProjectBounds.Compute(_document));
+    }
+
+    private View3D? CreateSingleViewLazily(long planViewId)
+    {
+        if (_failedPlanViewIds.Contains(planViewId) ||
+            !_planViewsById.TryGetValue(planViewId, out ViewPlan? planView) ||
+            planView.GenLevel == null)
+        {
+            return null;
+        }
+
+        if (!CanStartViewTransaction(out string? skipReason))
+        {
+            RecordWarningOnce(skipReason!);
+            return null;
+        }
+
+        ElementId? viewFamilyTypeId = ResolveViewFamilyTypeId();
+        if (viewFamilyTypeId == null)
+        {
+            _failedPlanViewIds.Add(planViewId);
+            return null;
+        }
+
+        int diagnosticStart = _diagnostics.Count;
+        Transaction? transaction = null;
         try
         {
-            using Transaction transaction = new(_document, "RevitGeoSuite FloorPlanExport - delete temp 3D export views");
-            TransactionFailures.Attach(transaction);
+            ProjectBounds bounds = ResolveProjectBounds();
+            transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export view");
+            TransactionFailures failures = TransactionFailures.Attach(transaction);
             transaction.Start();
-            foreach (View3D view in _viewsByPlanId.Values)
+
+            View3D? view3D = TryCreateBoxedView(
+                planView,
+                planView.GenLevel,
+                viewFamilyTypeId,
+                _aboveFloorFeet,
+                _belowFloorFeet,
+                bounds.ScopeBoxUnion,
+                bounds.BuildingBounds,
+                bounds.ModelBounds);
+
+            if (view3D == null)
             {
-                try
+                RollbackIfOpen(transaction);
+                TrimDiagnosticsTo(diagnosticStart);
+                _failedPlanViewIds.Add(planViewId);
+                return null;
+            }
+
+            failures.Commit(transaction);
+            return view3D;
+        }
+        catch (Exception ex)
+        {
+            RollbackIfOpen(transaction);
+            TrimDiagnosticsTo(diagnosticStart);
+            _failedPlanViewIds.Add(planViewId);
+            RecordWarningOnce(
+                $"Temporary 3D view creation failed for view '{planView.Name}' ({ex.GetType().Name}: {ex.Message}); falling back to 2D/model-space extraction.");
+            return null;
+        }
+        finally
+        {
+            transaction?.Dispose();
+        }
+    }
+
+    private IReadOnlyDictionary<long, View3D> CreateBatchViewsLazily(IReadOnlyList<long> planViewIds)
+    {
+        Dictionary<long, View3D> created = new();
+        if (planViewIds.Count == 0)
+        {
+            return created;
+        }
+
+        if (!CanStartViewTransaction(out string? skipReason))
+        {
+            RecordWarningOnce(skipReason!);
+            return created;
+        }
+
+        ElementId? viewFamilyTypeId = ResolveViewFamilyTypeId();
+        if (viewFamilyTypeId == null)
+        {
+            return created;
+        }
+
+        int diagnosticStart = _diagnostics.Count;
+        Transaction? transaction = null;
+        try
+        {
+            ProjectBounds bounds = ResolveProjectBounds();
+            transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - create temp 3D export views");
+            TransactionFailures failures = TransactionFailures.Attach(transaction);
+            transaction.Start();
+
+            for (int i = 0; i < planViewIds.Count; i++)
+            {
+                long id = planViewIds[i];
+                if (_failedPlanViewIds.Contains(id) ||
+                    !_planViewsById.TryGetValue(id, out ViewPlan? planView) ||
+                    planView.GenLevel == null)
                 {
-                    if (view != null && view.IsValidObject)
-                    {
-                        _document.Delete(view.Id);
-                    }
+                    continue;
                 }
-                catch
+
+                View3D? view3D = TryCreateBoxedView(
+                    planView,
+                    planView.GenLevel,
+                    viewFamilyTypeId,
+                    _aboveFloorFeet,
+                    _belowFloorFeet,
+                    bounds.ScopeBoxUnion,
+                    bounds.BuildingBounds,
+                    bounds.ModelBounds);
+                if (view3D != null)
                 {
+                    created[id] = view3D;
+                }
+                else
+                {
+                    _failedPlanViewIds.Add(id);
                 }
             }
+
+            if (created.Count == 0)
+            {
+                RollbackIfOpen(transaction);
+                TrimDiagnosticsTo(diagnosticStart);
+                return created;
+            }
+
+            failures.Commit(transaction);
+            return created;
+        }
+        catch (Exception ex)
+        {
+            RollbackIfOpen(transaction);
+            created.Clear();
+            TrimDiagnosticsTo(diagnosticStart);
+            for (int i = 0; i < planViewIds.Count; i++)
+            {
+                _failedPlanViewIds.Add(planViewIds[i]);
+            }
+
+            RecordWarningOnce(
+                $"Batch temporary 3D view creation failed ({ex.GetType().Name}: {ex.Message}); falling back to 2D/model-space extraction.");
+            return created;
+        }
+        finally
+        {
+            transaction?.Dispose();
+        }
+    }
+
+    private void DisposeCreatedViews(IReadOnlyCollection<View3D> views)
+    {
+        if (views.Count == 0 || _document.IsReadOnly)
+        {
+            return;
+        }
+
+        if (_document.IsModifiable)
+        {
+            DeleteViewsDirectly(views);
+            return;
+        }
+
+        Transaction? transaction = null;
+        try
+        {
+            transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - delete temp 3D export views");
+            TransactionFailures.Attach(transaction);
+            transaction.Start();
+            DeleteViewsDirectly(views);
             transaction.Commit();
         }
         catch
         {
+            RollbackIfOpen(transaction);
         }
         finally
         {
-            _viewsByPlanId.Clear();
+            transaction?.Dispose();
+        }
+    }
+
+    private void DeleteViewsDirectly(IReadOnlyCollection<View3D> views)
+    {
+        foreach (View3D view in views)
+        {
+            try
+            {
+                if (view != null && view.IsValidObject)
+                {
+                    _document.Delete(view.Id);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private bool CanStartViewTransaction(out string? skipReason)
+    {
+        if (_document.IsReadOnly)
+        {
+            skipReason = "Skipped temporary 3D view creation because the Revit document is read-only; falling back to 2D/model-space extraction.";
+            return false;
+        }
+
+        if (_document.IsModifiable)
+        {
+            skipReason = "Skipped temporary 3D view creation because a Revit transaction is already active; falling back to 2D/model-space extraction.";
+            return false;
+        }
+
+        skipReason = null;
+        return true;
+    }
+
+    private static void RollbackIfOpen(Transaction? transaction)
+    {
+        try
+        {
+            if (transaction != null && transaction.HasStarted() && !transaction.HasEnded())
+            {
+                transaction.RollBack();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void RecordWarningOnce(string warning)
+    {
+        if (!string.IsNullOrWhiteSpace(warning) && _warningSet.Add(warning))
+        {
+            _warnings.Add(warning);
+        }
+    }
+
+    private void TrimDiagnosticsTo(int targetCount)
+    {
+        if (_diagnostics.Count > targetCount)
+        {
+            _diagnostics.RemoveRange(targetCount, _diagnostics.Count - targetCount);
         }
     }
 
