@@ -349,6 +349,36 @@ public sealed class StairEdgeCaseTests
         Assert.Single(floors[1].Mouths, m => m.Role == MouthRole.Exit);
     }
 
+    [Fact]
+    public void SharedBaseAndSharedTopLandings_PreserveAllEntryAndExitBoundaryMouths()
+    {
+        // Two parallel runs sharing both a base entry landing (z=0) and a top exit landing (z=3.6).
+        StairLandingSpec baseLanding = new StairLandingSpec("base-l", StairTestFixtures.Rect(-1.5d, 0d, 0d, 4d), 0d);
+        StairLandingSpec topLanding = new StairLandingSpec("top-l", StairTestFixtures.Rect(6d, 0d, 7.5d, 4d), 3.6d);
+
+        StairRunSpec runA = new StairRunSpec(
+            "run-a",
+            new[] { new VerticalPoint2D(0d, 0.75d), new VerticalPoint2D(6d, 0.75d) },
+            StairTestFixtures.Rect(0d, 0d, 6d, 1.5d),
+            1.5d, 0d, 3.6d, 18, 0.33d);
+
+        StairRunSpec runB = new StairRunSpec(
+            "run-b",
+            new[] { new VerticalPoint2D(0d, 3.25d), new VerticalPoint2D(6d, 3.25d) },
+            StairTestFixtures.Rect(0d, 2.5d, 6d, 4d),
+            1.5d, 0d, 3.6d, 18, 0.33d);
+
+        StairSpec spec = new StairSpec("shared-landings", "L1", 0d, "L2", 3.6d, new[] { runA, runB }, new[] { baseLanding, topLanding });
+        StairTopology topo = StairTopologyBuilder.Build(spec);
+
+        Assert.Equal(2, topo.Mouths.Count(m => m.Role == MouthRole.Entry));
+        Assert.Equal(2, topo.Mouths.Count(m => m.Role == MouthRole.Exit));
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(spec);
+        Assert.Equal(2, floors[0].Mouths.Count(m => m.Role == MouthRole.Entry));
+        Assert.Equal(2, floors[1].Mouths.Count(m => m.Role == MouthRole.Exit));
+    }
+
     private static StairRunSpec CreateQuarterArcRun(string runId, double startAngleRad, double endAngleRad, double baseZ, double topZ)
     {
         return CreateQuarterArcRunCentered(runId, 0d, 0d, startAngleRad, endAngleRad, baseZ, topZ);

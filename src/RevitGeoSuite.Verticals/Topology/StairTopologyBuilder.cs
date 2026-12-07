@@ -206,7 +206,6 @@ public static class StairTopologyBuilder
 
         // Materialize classified nodes (drop completely isolated unused landings from node graph, or keep as warning).
         List<StairTopologyNode> nodes = new List<StairTopologyNode>(mutableNodes.Count);
-        Dictionary<string, StairNodeKind> nodeKinds = new Dictionary<string, StairNodeKind>(StringComparer.Ordinal);
         for (int i = 0; i < mutableNodes.Count; i++)
         {
             MutableNode mn = mutableNodes[i];
@@ -216,7 +215,6 @@ public static class StairTopologyBuilder
             }
 
             StairNodeKind kind = ClassifyNode(mn);
-            nodeKinds[mn.NodeId] = kind;
             nodes.Add(new StairTopologyNode(
                 mn.NodeId,
                 kind,
@@ -263,11 +261,11 @@ public static class StairTopologyBuilder
                 absTurn,
                 hasSignReversal));
 
-            MouthRole startRole = nodeKinds.TryGetValue(fromNode.NodeId, out StairNodeKind fk) && fk == StairNodeKind.StartMouth
+            MouthRole startRole = fromNode.IncomingRuns.Count == 0
                 ? MouthRole.Entry
                 : MouthRole.Intermediate;
 
-            MouthRole endRole = nodeKinds.TryGetValue(toNode.NodeId, out StairNodeKind tk) && tk == StairNodeKind.EndMouth
+            MouthRole endRole = toNode.OutgoingRuns.Count == 0
                 ? MouthRole.Exit
                 : MouthRole.Intermediate;
 
@@ -280,7 +278,7 @@ public static class StairTopologyBuilder
 
         // Compute primary climb azimuth from lowest entry edge (fallback to first edge).
         StairTopologyEdge primaryEdge = edges
-            .OrderBy(e => nodeKinds.TryGetValue(e.FromNodeId, out StairNodeKind k) && k == StairNodeKind.StartMouth ? 0 : 1)
+            .OrderBy(e => runStartNode[e.RunId].IncomingRuns.Count == 0 ? 0 : 1)
             .ThenBy(e => e.BaseElevationMeters)
             .ThenBy(e => e.RunId, StringComparer.Ordinal)
             .First();
