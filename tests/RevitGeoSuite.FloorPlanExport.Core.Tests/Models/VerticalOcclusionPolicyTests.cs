@@ -233,6 +233,28 @@ public sealed class VerticalOcclusionPolicyTests
         Assert.Null(nonMatching.EffectiveOpeningMask);
     }
 
+    [Fact]
+    public void DepartingEscalatorWithPitAndFinishSlabOffset_IsNotOccludedOnOwnBaseFloor()
+    {
+        // Escalator departing from L1 (0.0 m) has a 1.2 m mechanical pit reaching -1.2 m.
+        // Clamping pit geometry with pitClampToleranceMeters: 0d preserves the full 0.15 m
+        // SameLevelSurfaceToleranceMeters headroom so a +20 mm finish slab on L1 does NOT occlude it.
+        double effectiveMinZMeters = VerticalSpanFilter.ResolveEscalatorEffectiveMinZ(
+            bboxMinZMeters: -1.2d,
+            baseLevelElevationMeters: 0.0d,
+            pitClampToleranceMeters: 0d);
+
+        Assert.Equal(0.0d, effectiveMinZMeters, 6);
+        Assert.False(VerticalOcclusionPolicy.CanSlabOccludeSurface(
+            surfaceElevationMeters: effectiveMinZMeters,
+            slabTopElevationMeters: 0.020d));
+
+        // Meanwhile, an unbroken slab one floor above (L2 = 4.0 m) still occludes it.
+        Assert.True(VerticalOcclusionPolicy.CanSlabOccludeSurface(
+            surfaceElevationMeters: effectiveMinZMeters,
+            slabTopElevationMeters: 4.0d));
+    }
+
     private static Polygon Box(double minX, double minY, double maxX, double maxY)
     {
         GeometryFactory factory = new();

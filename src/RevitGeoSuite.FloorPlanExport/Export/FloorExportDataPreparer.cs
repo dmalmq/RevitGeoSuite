@@ -1358,21 +1358,22 @@ public sealed class FloorExportDataPreparer
         }
 
         Transform boxTransform = box.Transform ?? Transform.Identity;
+        double sourceMinZ = double.MaxValue;
+        double sourceMaxZ = double.MinValue;
         double minZ = double.MaxValue;
         double maxZ = double.MinValue;
         for (int i = 0; i < 8; i++)
         {
-            XYZ corner = boxTransform.OfPoint(new XYZ(
+            XYZ sourceCorner = boxTransform.OfPoint(new XYZ(
                 (i & 1) != 0 ? box.Max.X : box.Min.X,
                 (i & 2) != 0 ? box.Max.Y : box.Min.Y,
                 (i & 4) != 0 ? box.Max.Z : box.Min.Z));
-            if (transformToHost != null)
-            {
-                corner = transformToHost.OfPoint(corner);
-            }
+            if (sourceCorner.Z < sourceMinZ) sourceMinZ = sourceCorner.Z;
+            if (sourceCorner.Z > sourceMaxZ) sourceMaxZ = sourceCorner.Z;
 
-            if (corner.Z < minZ) minZ = corner.Z;
-            if (corner.Z > maxZ) maxZ = corner.Z;
+            XYZ hostCorner = transformToHost != null ? transformToHost.OfPoint(sourceCorner) : sourceCorner;
+            if (hostCorner.Z < minZ) minZ = hostCorner.Z;
+            if (hostCorner.Z > maxZ) maxZ = hostCorner.Z;
         }
 
         if (maxZ < minZ)
@@ -1381,10 +1382,10 @@ public sealed class FloorExportDataPreparer
         }
 
         double? baseLevelMeters = null;
-        if (escalator.LevelId != ElementId.InvalidElementId &&
-            escalator.Document.GetElement(escalator.LevelId) is Level baseLevel)
+        double? sourceLowerLandingFeet = UnitExtractor.TryResolveEscalatorLowerLandingFeet(escalator, sourceMinZ, sourceMaxZ);
+        if (sourceLowerLandingFeet.HasValue)
         {
-            XYZ basePoint = new(0d, 0d, baseLevel.ProjectElevation);
+            XYZ basePoint = new(0d, 0d, sourceLowerLandingFeet.Value);
             if (transformToHost != null)
             {
                 basePoint = transformToHost.OfPoint(basePoint);
@@ -1393,7 +1394,14 @@ public sealed class FloorExportDataPreparer
             baseLevelMeters = basePoint.Z * FeetToMeters;
         }
 
-        minZMeters = VerticalSpanFilter.ResolveEscalatorEffectiveMinZ(minZ * FeetToMeters, baseLevelMeters);
+        // Clamp mechanical pit geometry directly to the departing lower-landing elevation
+        // (pitClampToleranceMeters: 0d) so same-level finish floors with small positive Height
+        // Offset From Level stay within VerticalOcclusionPolicy.SameLevelSurfaceToleranceMeters
+        // and never occlude a departing escalator on its own floor.
+        minZMeters = VerticalSpanFilter.ResolveEscalatorEffectiveMinZ(
+            minZ * FeetToMeters,
+            baseLevelMeters,
+            pitClampToleranceMeters: 0d);
         maxZMeters = maxZ * FeetToMeters;
         if (maxZMeters < minZMeters)
         {

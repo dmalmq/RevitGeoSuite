@@ -53,4 +53,38 @@ public sealed class VerticalSpanFilterTests
                 topElevationMeters,
                 geometryMaxZMeters));
     }
+
+    [Fact]
+    public void ResolveEscalatorLowerLandingElevation_AccountsForVerticalPlacementOffset()
+    {
+        // Escalator associated with L1 (0 m) but vertically offset +4 m so it runs L2 (4 m) -> L3 (8 m),
+        // with a 1.2 m pit (2.8 m) and 1.0 m top balustrade (9.0 m).
+        double? lowerLanding = VerticalSpanFilter.ResolveEscalatorLowerLandingElevation(
+            referenceLevelElevationMeters: 0.0d,
+            placementOffsetMeters: 4.0d,
+            placementOriginZMeters: 4.0d,
+            geometryMinZMeters: 2.8d,
+            geometryMaxZMeters: 9.0d);
+
+        Assert.Equal(4.0d, lowerLanding!.Value, 6);
+        Assert.False(VerticalSpanFilter.IsEscalatorServedLevel(0.0d, lowerLanding, 8.0d, 9.0d));
+        Assert.True(VerticalSpanFilter.IsEscalatorServedLevel(4.0d, lowerLanding, 8.0d, 9.0d));
+        Assert.True(VerticalSpanFilter.IsEscalatorServedLevel(8.0d, lowerLanding, 8.0d, 9.0d));
+    }
+
+    [Fact]
+    public void ResolveEscalatorLowerLandingElevation_FallsBackToOriginWhenReferenceLevelIsStale()
+    {
+        // Face-hosted escalator whose reference level remained L1 (0 m, offset 0) while placed on L2 (4 m).
+        double? lowerLanding = VerticalSpanFilter.ResolveEscalatorLowerLandingElevation(
+            referenceLevelElevationMeters: 0.0d,
+            placementOffsetMeters: 0.0d,
+            placementOriginZMeters: 4.0d,
+            geometryMinZMeters: 2.8d,
+            geometryMaxZMeters: 9.0d);
+
+        Assert.Equal(4.0d, lowerLanding!.Value, 6);
+        Assert.True(VerticalSpanFilter.IsEscalatorServedLevel(4.0d, lowerLanding, 8.0d, 9.0d));
+        Assert.True(VerticalSpanFilter.IsEscalatorServedLevel(8.0d, lowerLanding, 8.0d, 9.0d));
+    }
 }

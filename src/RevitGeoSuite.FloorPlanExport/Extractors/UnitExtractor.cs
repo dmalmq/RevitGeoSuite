@@ -414,15 +414,23 @@ public sealed class UnitExtractor
         }
         else
         {
-            ElementId? baseLevelId = GetStairsBaseLevelId(stair);
-            ElementId? topLevelId = GetStairsTopLevelId(stair);
+            if (ReferenceEquals(stair.Document, viewLevel.Document))
+            {
+                ElementId? baseLevelId = GetStairsBaseLevelId(stair);
+                ElementId? topLevelId = GetStairsTopLevelId(stair);
 
-            needBeginning = baseLevelId != null && baseLevelId.Value == viewLevel.Id.Value;
-            needEnd = topLevelId != null && topLevelId.Value == viewLevel.Id.Value;
+                needBeginning = baseLevelId != null && baseLevelId.Value == viewLevel.Id.Value;
+                needEnd = topLevelId != null && topLevelId.Value == viewLevel.Id.Value;
+            }
+            else
+            {
+                needBeginning = false;
+                needEnd = false;
+            }
 
             if (!needBeginning && !needEnd)
             {
-                // Linked or offset stairs may match by host project elevation rather than host level ElementId.
+                // Linked or offset stairs match by host project elevation rather than host level ElementId.
                 if (StairDrawingPieces.TryGetStairElevationSpanHostFeet(
                         stair,
                         point => _sourceDescriptor.TransformToHost.OfPoint(point),
@@ -1184,26 +1192,41 @@ public sealed class UnitExtractor
     }
 
     /// <summary>
-    /// The escalator's other floor. The bottom is the level the escalator is placed on; the top is
-    /// the next level up nearest the top of its geometry, which sits under the upper floor's slab.
+    /// The escalator's other floor. The bottom is the level matching its physical lower landing
+    /// (accounting for vertical placement offset); the top is the next level up nearest the top
+    /// of its geometry, which sits under the upper floor's slab.
     /// </summary>
     private string? ResolveEscalatorToLevel(FamilyInstance escalator, string levelId, ICollection<string> warnings)
     {
-        if (_document.GetElement(escalator.LevelId) is not Level bottomLevel)
-        {
-            return null;
-        }
-
         List<(Point2D Projected, double Z)> vertices = CollectEscalator3DVertices(escalator);
         if (vertices.Count == 0)
         {
             return null;
         }
 
+        double minZFeet = vertices.Min(vertex => vertex.Z);
+        double maxZFeet = vertices.Max(vertex => vertex.Z);
+        double? bottomFeet = TryResolveEscalatorLowerLandingFeet(escalator, minZFeet, maxZFeet);
+
+        List<Level> levels = new FilteredElementCollector(_document).OfClass(typeof(Level)).Cast<Level>().ToList();
+        Level? bottomLevel = bottomFeet.HasValue
+            ? FindNearestLevelWithinTolerance(levels, bottomFeet.Value, VerticalSpanFilter.EscalatorLandingToleranceMeters / FeetToMeters)
+            : null;
+        if (bottomLevel == null)
+        {
+            bottomLevel = ResolveEscalatorReferenceLevel(escalator);
+        }
+
+        if (bottomLevel == null)
+        {
+            return null;
+        }
+
+        double effectiveBottomFeet = bottomFeet ?? bottomLevel.ProjectElevation;
         Level? topLevel = VerticalCirculation.EscalatorTopLevel(
-            bottomLevel.ProjectElevation,
-            vertices.Max(vertex => vertex.Z),
-            new FilteredElementCollector(_document).OfClass(typeof(Level)).Cast<Level>(),
+            effectiveBottomFeet,
+            maxZFeet,
+            levels,
             level => level.ProjectElevation);
 
         return VerticalCirculation.ResolveToLevel(
@@ -1219,19 +1242,29 @@ public sealed class UnitExtractor
         double? topElevationMeters = null;
         double? geometryMaxMeters = null;
 
-        if (escalator.LevelId != ElementId.InvalidElementId &&
-            _document.GetElement(escalator.LevelId) is Level bottomLevel)
+        List<(Point2D Projected, double Z)> vertices = CollectEscalator3DVertices(escalator);
+        double? minZFeet = null;
+        double? maxZFeet = null;
+        if (vertices.Count > 0)
         {
-            bottomElevationMeters = bottomLevel.ProjectElevation * FeetToMeters;
-            List<(Point2D Projected, double Z)> vertices = CollectEscalator3DVertices(escalator);
-            double? maxZFeet = vertices.Count > 0
-                ? vertices.Max(vertex => vertex.Z)
-                : TryGetElementMaxZFeet(escalator);
+            minZFeet = vertices.Min(vertex => vertex.Z);
+            maxZFeet = vertices.Max(vertex => vertex.Z);
+        }
+        else if (TryGetElementZSpanFeet(escalator, out double boxMinFeet, out double boxMaxFeet))
+        {
+            minZFeet = boxMinFeet;
+            maxZFeet = boxMaxFeet;
+        }
+
+        double? bottomFeet = TryResolveEscalatorLowerLandingFeet(escalator, minZFeet, maxZFeet);
+        if (bottomFeet.HasValue)
+        {
+            bottomElevationMeters = bottomFeet.Value * FeetToMeters;
             if (maxZFeet.HasValue)
             {
                 geometryMaxMeters = maxZFeet.Value * FeetToMeters;
                 Level? topLevel = VerticalCirculation.EscalatorTopLevel(
-                    bottomLevel.ProjectElevation,
+                    bottomFeet.Value,
                     maxZFeet.Value,
                     new FilteredElementCollector(_document).OfClass(typeof(Level)).Cast<Level>(),
                     level => level.ProjectElevation);
@@ -1249,17 +1282,164 @@ public sealed class UnitExtractor
             geometryMaxMeters);
     }
 
-    private static double? TryGetElementMaxZFeet(Element element)
+    /// <summary>
+    /// Resolves an escalator's physical lower-landing elevation in source-document feet, accounting
+    /// for <see cref="Element.LevelId"/>, <see cref="BuiltInParameter.FAMILY_LEVEL_PARAM"/>,
+    /// <see cref="BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM"/>, vertical placement
+    /// offsets, and placement origin when the reference level is stale.
+    /// </summary>
+    internal static double? TryResolveEscalatorLowerLandingFeet(
+        FamilyInstance escalator,
+        double? geometryMinZFeet = null,
+        double? geometryMaxZFeet = null)
     {
+        if (escalator == null)
+        {
+            return null;
+        }
+
+        Level? referenceLevel = ResolveEscalatorReferenceLevel(escalator);
+        double? referenceLevelMeters = referenceLevel != null ? referenceLevel.ProjectElevation * FeetToMeters : (double?)null;
+        double? offsetFeet = TryReadPlacementOffsetFeet(escalator);
+        double? offsetMeters = offsetFeet.HasValue ? offsetFeet.Value * FeetToMeters : (double?)null;
+        double? originFeet = TryReadPlacementOriginZFeet(escalator);
+        double? originMeters = originFeet.HasValue ? originFeet.Value * FeetToMeters : (double?)null;
+        double? minMeters = geometryMinZFeet.HasValue ? geometryMinZFeet.Value * FeetToMeters : (double?)null;
+        double? maxMeters = geometryMaxZFeet.HasValue ? geometryMaxZFeet.Value * FeetToMeters : (double?)null;
+
+        double? resolvedMeters = VerticalSpanFilter.ResolveEscalatorLowerLandingElevation(
+            referenceLevelMeters,
+            offsetMeters,
+            originMeters,
+            minMeters,
+            maxMeters);
+        return resolvedMeters.HasValue ? resolvedMeters.Value / FeetToMeters : (double?)null;
+    }
+
+    private static Level? ResolveEscalatorReferenceLevel(FamilyInstance escalator)
+    {
+        try
+        {
+            Document doc = escalator.Document;
+            if (escalator.LevelId != ElementId.InvalidElementId &&
+                doc.GetElement(escalator.LevelId) is Level directLevel)
+            {
+                return directLevel;
+            }
+
+            ElementId? familyLevelId = escalator.get_Parameter(BuiltInParameter.FAMILY_LEVEL_PARAM)?.AsElementId();
+            if (familyLevelId != null &&
+                familyLevelId != ElementId.InvalidElementId &&
+                doc.GetElement(familyLevelId) is Level familyLevel)
+            {
+                return familyLevel;
+            }
+
+            ElementId? scheduleLevelId = escalator.get_Parameter(BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM)?.AsElementId();
+            if (scheduleLevelId != null &&
+                scheduleLevelId != ElementId.InvalidElementId &&
+                doc.GetElement(scheduleLevelId) is Level scheduleLevel)
+            {
+                return scheduleLevel;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return null;
+    }
+
+    private static double? TryReadPlacementOffsetFeet(FamilyInstance escalator)
+    {
+        BuiltInParameter[] offsetParams =
+        {
+            BuiltInParameter.INSTANCE_ELEVATION_PARAM,
+            BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
+            BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM,
+        };
+
+        for (int i = 0; i < offsetParams.Length; i++)
+        {
+            try
+            {
+                Parameter? parameter = escalator.get_Parameter(offsetParams[i]);
+                if (parameter != null && parameter.HasValue && parameter.StorageType == StorageType.Double)
+                {
+                    return parameter.AsDouble();
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static double? TryReadPlacementOriginZFeet(FamilyInstance escalator)
+    {
+        try
+        {
+            if (escalator.Location is LocationPoint locationPoint && locationPoint.Point != null)
+            {
+                return locationPoint.Point.Z;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            Transform? transform = escalator.GetTransform();
+            if (transform?.Origin != null)
+            {
+                return transform.Origin.Z;
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        return null;
+    }
+
+    private static Level? FindNearestLevelWithinTolerance(
+        IReadOnlyList<Level> levels,
+        double targetElevationFeet,
+        double toleranceFeet)
+    {
+        Level? best = null;
+        double bestDelta = double.MaxValue;
+        for (int i = 0; i < levels.Count; i++)
+        {
+            Level level = levels[i];
+            double delta = Math.Abs(level.ProjectElevation - targetElevationFeet);
+            if (delta <= toleranceFeet && delta < bestDelta)
+            {
+                bestDelta = delta;
+                best = level;
+            }
+        }
+
+        return best;
+    }
+
+    private static bool TryGetElementZSpanFeet(Element element, out double minZFeet, out double maxZFeet)
+    {
+        minZFeet = 0d;
+        maxZFeet = 0d;
         try
         {
             BoundingBoxXYZ? box = element.get_BoundingBox(null);
             if (box == null)
             {
-                return null;
+                return false;
             }
 
             Transform t = box.Transform ?? Transform.Identity;
+            double minZ = double.MaxValue;
             double maxZ = double.MinValue;
             for (int i = 0; i < 8; i++)
             {
@@ -1267,17 +1447,22 @@ public sealed class UnitExtractor
                     (i & 1) != 0 ? box.Max.X : box.Min.X,
                     (i & 2) != 0 ? box.Max.Y : box.Min.Y,
                     (i & 4) != 0 ? box.Max.Z : box.Min.Z));
-                if (corner.Z > maxZ)
-                {
-                    maxZ = corner.Z;
-                }
+                if (corner.Z < minZ) minZ = corner.Z;
+                if (corner.Z > maxZ) maxZ = corner.Z;
             }
 
-            return maxZ > double.MinValue ? maxZ : (double?)null;
+            if (maxZ < minZ)
+            {
+                return false;
+            }
+
+            minZFeet = minZ;
+            maxZFeet = maxZ;
+            return true;
         }
         catch (Exception)
         {
-            return null;
+            return false;
         }
     }
 

@@ -88,6 +88,53 @@ public static class VerticalSpanFilter
     }
 
     /// <summary>
+    /// Resolves an escalator's physical lower-landing elevation in meters from its reference level,
+    /// vertical placement offset, placement origin, and actual 3D geometry Z-span.
+    /// When the reference level plus offset falls outside the actual geometry Z-span (e.g., a
+    /// face-hosted instance whose reference level is stale), falls back to the placement origin
+    /// when it lies in the lower portion of the geometry.
+    /// </summary>
+    public static double? ResolveEscalatorLowerLandingElevation(
+        double? referenceLevelElevationMeters,
+        double? placementOffsetMeters,
+        double? placementOriginZMeters,
+        double? geometryMinZMeters,
+        double? geometryMaxZMeters,
+        double spanToleranceMeters = DefaultBelowLevelToleranceMeters)
+    {
+        double tol = Math.Max(0d, spanToleranceMeters);
+        bool hasSpan = IsFinite(geometryMinZMeters) && IsFinite(geometryMaxZMeters);
+        double minZ = hasSpan ? Math.Min(geometryMinZMeters!.Value, geometryMaxZMeters!.Value) : 0d;
+        double maxZ = hasSpan ? Math.Max(geometryMinZMeters!.Value, geometryMaxZMeters!.Value) : 0d;
+
+        if (IsFinite(referenceLevelElevationMeters))
+        {
+            double offset = IsFinite(placementOffsetMeters) ? placementOffsetMeters!.Value : 0d;
+            double placedZ = referenceLevelElevationMeters!.Value + offset;
+            if (!hasSpan || (placedZ >= minZ - tol && placedZ <= maxZ + tol))
+            {
+                return placedZ;
+            }
+        }
+
+        if (IsFinite(placementOriginZMeters))
+        {
+            double originZ = placementOriginZMeters!.Value;
+            if (!hasSpan || (originZ >= minZ - tol && originZ <= maxZ - tol))
+            {
+                return originZ;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsFinite(double? value)
+    {
+        return value.HasValue && !double.IsNaN(value.Value) && !double.IsInfinity(value.Value);
+    }
+
+    /// <summary>
     /// True when an escalator serves the exported floor at <paramref name="viewLevelElevationMeters"/>
     /// (its lower landing or upper landing). Returns false on intermediate skipped floors of an
     /// express escalator (e.g., L2 of an L1 → L3 escalator), preventing phantom half-rectangles.

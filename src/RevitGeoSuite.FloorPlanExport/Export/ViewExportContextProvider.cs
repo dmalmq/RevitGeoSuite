@@ -1119,23 +1119,25 @@ public sealed class ViewExportContextProvider
             return false;
         }
 
-        if (transformToHost == null && escalator.LevelId == hostLevel.Id)
-        {
-            return true;
-        }
+        bool hasSourceSpan = TryGetElementZSpanMeters(escalator, null, out double sourceMinMeters, out double sourceMaxMeters);
+        double? sourceLowerLandingFeet = UnitExtractor.TryResolveEscalatorLowerLandingFeet(
+            escalator,
+            hasSourceSpan ? sourceMinMeters / FeetToMeters : (double?)null,
+            hasSourceSpan ? sourceMaxMeters / FeetToMeters : (double?)null);
 
         if (!TryGetElementZSpanMeters(escalator, transformToHost, out double bboxMinMeters, out double bboxMaxMeters))
         {
-            return false;
+            return transformToHost == null &&
+                   sourceLowerLandingFeet.HasValue &&
+                   Math.Abs((sourceLowerLandingFeet.Value - hostLevel.ProjectElevation) * FeetToMeters) <= VerticalSpanFilter.EscalatorLandingToleranceMeters;
         }
 
         double? baseLevelElevationMeters = null;
-        if (escalator.LevelId != ElementId.InvalidElementId &&
-            escalator.Document.GetElement(escalator.LevelId) is Level baseLevel)
+        if (sourceLowerLandingFeet.HasValue)
         {
             XYZ hostBasePoint = transformToHost == null
-                ? new XYZ(0d, 0d, baseLevel.ProjectElevation)
-                : transformToHost.OfPoint(new XYZ(0d, 0d, baseLevel.ProjectElevation));
+                ? new XYZ(0d, 0d, sourceLowerLandingFeet.Value)
+                : transformToHost.OfPoint(new XYZ(0d, 0d, sourceLowerLandingFeet.Value));
             baseLevelElevationMeters = hostBasePoint.Z * FeetToMeters;
         }
 
@@ -1272,8 +1274,8 @@ public sealed class ViewExportContextProvider
         private readonly ElementId? _hostPhaseId;
         private readonly string? _hostPhaseName;
         private readonly PhaseFilter? _phaseFilter;
-        private readonly ElementId? _viewDesignOptionId;
-        private readonly ElementId? _activeDesignOptionId;
+        private readonly ElementId? _selectedDesignOptionId;
+        private readonly ElementId? _selectedDesignOptionSetId;
         private readonly IReadOnlyList<HideParameterFilter> _hideParameterFilters;
         private readonly HashSet<long> _hiddenSelectionElementIds;
 
@@ -1283,8 +1285,8 @@ public sealed class ViewExportContextProvider
             ElementId? hostPhaseId,
             string? hostPhaseName,
             PhaseFilter? phaseFilter,
-            ElementId? viewDesignOptionId,
-            ElementId? activeDesignOptionId,
+            ElementId? selectedDesignOptionId,
+            ElementId? selectedDesignOptionSetId,
             IReadOnlyList<HideParameterFilter> hideParameterFilters,
             HashSet<long> hiddenSelectionElementIds)
         {
@@ -1293,8 +1295,8 @@ public sealed class ViewExportContextProvider
             _hostPhaseId = hostPhaseId;
             _hostPhaseName = hostPhaseName;
             _phaseFilter = phaseFilter;
-            _viewDesignOptionId = viewDesignOptionId;
-            _activeDesignOptionId = activeDesignOptionId;
+            _selectedDesignOptionId = selectedDesignOptionId;
+            _selectedDesignOptionSetId = selectedDesignOptionSetId;
             _hideParameterFilters = hideParameterFilters;
             _hiddenSelectionElementIds = hiddenSelectionElementIds;
         }
@@ -1356,6 +1358,15 @@ public sealed class ViewExportContextProvider
             {
             }
 
+            ElementId? selectedDesignOptionId = viewDesignOptionId ?? activeDesignOptionId;
+            ElementId? selectedDesignOptionSetId = null;
+            if (selectedDesignOptionId != null &&
+                selectedDesignOptionId != ElementId.InvalidElementId &&
+                hostDocument.GetElement(selectedDesignOptionId) is DesignOption selectedOption)
+            {
+                selectedDesignOptionSetId = ReadDesignOptionSetId(selectedOption);
+            }
+
             List<HideParameterFilter> hideParameterFilters = new();
             HashSet<long> hiddenSelectionElementIds = new();
             ReadEnabledHideViewFilters(hostDocument, hostView, hideParameterFilters, hiddenSelectionElementIds);
@@ -1366,8 +1377,8 @@ public sealed class ViewExportContextProvider
                 hostPhaseId,
                 hostPhaseName,
                 phaseFilter,
-                viewDesignOptionId,
-                activeDesignOptionId,
+                selectedDesignOptionId,
+                selectedDesignOptionSetId,
                 hideParameterFilters,
                 hiddenSelectionElementIds);
         }
@@ -1716,6 +1727,19 @@ public sealed class ViewExportContextProvider
             }
         }
 
+        private static ElementId? ReadDesignOptionSetId(DesignOption option)
+        {
+            try
+            {
+                ElementId? setId = option.get_Parameter(BuiltInParameter.OPTION_SET_ID)?.AsElementId();
+                return setId != null && setId != ElementId.InvalidElementId ? setId : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         private bool IsDesignOptionVisible(Element element, bool isLinked)
         {
             try
@@ -1731,14 +1755,17 @@ public sealed class ViewExportContextProvider
                     return option.IsPrimary;
                 }
 
-                if (_viewDesignOptionId != null && _viewDesignOptionId != ElementId.InvalidElementId)
+                if (_selectedDesignOptionId != null && _selectedDesignOptionId != ElementId.InvalidElementId)
                 {
-                    return option.Id == _viewDesignOptionId;
-                }
+                    ElementId? elementOptionSetId = ReadDesignOptionSetId(option);
+                    if (_selectedDesignOptionSetId != null && elementOptionSetId != null)
+                    {
+                        return elementOptionSetId == _selectedDesignOptionSetId
+                            ? option.Id == _selectedDesignOptionId
+                            : option.IsPrimary;
+                    }
 
-                if (_activeDesignOptionId != null && _activeDesignOptionId != ElementId.InvalidElementId)
-                {
-                    return option.Id == _activeDesignOptionId || option.IsPrimary;
+                    return option.Id == _selectedDesignOptionId;
                 }
 
                 return option.IsPrimary;
