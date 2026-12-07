@@ -179,4 +179,40 @@ public sealed class StairMouthAndDetailPlannerTests
         Assert.Single(lower, m => m.Role == MouthRole.Entry);
         Assert.Equal(2, upper.Count(m => m.Role == MouthRole.Exit));
     }
+
+    [Fact]
+    public void PlanFallbackRunEndpointMouths_CurvedRunUsesLocalStartAndEndTangents()
+    {
+        // 90-deg curved run: starts at (3, 0) climbing +Y (0, 1), ends at (0, 3) climbing -X (-1, 0).
+        // Chord would be (-1, 1)/sqrt(2), which would skew mouths by 45 deg; local tangents keep Entry horizontal & Exit vertical.
+        StairRunEndpointRecord curvedRun = new StairRunEndpointRecord(
+            runId: "curved-run-1",
+            startPoint: new VerticalPoint2D(3.0d, 0.0d),
+            endPoint: new VerticalPoint2D(0.0d, 3.0d),
+            directionUnit: new VerticalPoint2D(0.0d, 1.0d),
+            widthMeters: 1.6d,
+            baseElevationMeters: 0.0d,
+            topElevationMeters: 3.0d,
+            endDirectionUnit: new VerticalPoint2D(-1.0d, 0.0d));
+
+        IReadOnlyList<PlannedStairMouthOpening> lower = StairExportFeaturePlanner.PlanFallbackRunEndpointMouths(
+            new[] { curvedRun },
+            levelElevationMeters: 0.0d);
+        PlannedStairMouthOpening entry = Assert.Single(lower);
+        Assert.Equal(MouthRole.Entry, entry.Role);
+        // Entry mouth perpendicular to +Y must lie along y = 0 (horizontal, dx = 1.6, dy = 0).
+        Assert.Equal(0.0d, entry.Segment.Start.Y, 4);
+        Assert.Equal(0.0d, entry.Segment.End.Y, 4);
+        Assert.Equal(1.6d, entry.WidthMeters, 4);
+
+        IReadOnlyList<PlannedStairMouthOpening> upper = StairExportFeaturePlanner.PlanFallbackRunEndpointMouths(
+            new[] { curvedRun },
+            levelElevationMeters: 3.0d);
+        PlannedStairMouthOpening exit = Assert.Single(upper);
+        Assert.Equal(MouthRole.Exit, exit.Role);
+        // Exit mouth perpendicular to -X must lie along x = 0 (vertical, dx = 0, dy = 1.6).
+        Assert.Equal(0.0d, exit.Segment.Start.X, 4);
+        Assert.Equal(0.0d, exit.Segment.End.X, 4);
+        Assert.Equal(1.6d, exit.WidthMeters, 4);
+    }
 }

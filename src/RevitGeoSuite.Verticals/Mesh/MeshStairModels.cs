@@ -120,6 +120,36 @@ public readonly struct MeshTriangle3D
     {
         return IsFinite && Area3D > 1e-6d && Normal.Z > minNormalZ;
     }
+
+    /// <summary>
+    /// Creates a <see cref="MeshTriangle3D"/> from mapped vertices, swapping <c>(b, c)</c> when
+    /// <paramref name="flipWinding"/> is true to preserve outward normal orientation under mirrored transforms.
+    /// </summary>
+    public static MeshTriangle3D FromMappedVertices(
+        VerticalPoint3D a,
+        VerticalPoint3D b,
+        VerticalPoint3D c,
+        bool flipWinding)
+    {
+        return flipWinding ? new MeshTriangle3D(a, c, b) : new MeshTriangle3D(a, b, c);
+    }
+
+    /// <summary>
+    /// Returns true when the 3x3 basis mapping <c>(0, BasisX, BasisY, BasisZ) -&gt; (origin, imageX, imageY, imageZ)</c>
+    /// has a negative orientation determinant (i.e., a mirrored/reflected transform that flips triangle winding).
+    /// </summary>
+    public static bool IsOrientationReflected(
+        VerticalPoint3D origin,
+        VerticalPoint3D imageX,
+        VerticalPoint3D imageY,
+        VerticalPoint3D imageZ)
+    {
+        VerticalPoint3D ux = imageX - origin;
+        VerticalPoint3D uy = imageY - origin;
+        VerticalPoint3D uz = imageZ - origin;
+        double det = VerticalPoint3D.Dot(VerticalPoint3D.Cross(ux, uy), uz);
+        return det < -1e-12d;
+    }
 }
 
 /// <summary>
@@ -154,6 +184,7 @@ public sealed class MeshStairAnalysisOptions
     public const double DefaultTurnSplitAngleDegrees = 35.0d;
     public const double DefaultMinStairRiseMeters = 0.30d;
     public const double DefaultLevelSnapToleranceMeters = 0.35d;
+    public const int DefaultMaxTriangleCount = 25_000;
 
     public double MinWalkableNormalZ { get; set; } = DefaultMinWalkableNormalZ;
 
@@ -173,6 +204,9 @@ public sealed class MeshStairAnalysisOptions
 
     public double LevelSnapToleranceMeters { get; set; } = DefaultLevelSnapToleranceMeters;
 
+    /// <summary>Maximum triangle budget accepted for mesh analysis before emitting a diagnostic bailout.</summary>
+    public int MaxTriangleCount { get; set; } = DefaultMaxTriangleCount;
+
     public static MeshStairAnalysisOptions Default => new MeshStairAnalysisOptions();
 
     public MeshStairAnalysisOptions GetEffective()
@@ -188,6 +222,7 @@ public sealed class MeshStairAnalysisOptions
             TurnSplitAngleDegrees = Math.Max(10d, Math.Min(150d, TurnSplitAngleDegrees)),
             MinStairRiseMeters = Math.Max(0.05d, MinStairRiseMeters),
             LevelSnapToleranceMeters = Math.Max(0.05d, LevelSnapToleranceMeters),
+            MaxTriangleCount = MaxTriangleCount >= 100 ? MaxTriangleCount : DefaultMaxTriangleCount,
         };
     }
 }

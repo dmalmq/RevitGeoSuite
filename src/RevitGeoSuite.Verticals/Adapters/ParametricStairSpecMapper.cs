@@ -118,7 +118,7 @@ public static class ParametricStairSpecMapper
                     runs: baseRuns,
                     landings: baseLandings,
                     stairKind: null,
-                    multistoryKey: null),
+                    multistoryKey: input.MultistoryKey),
             };
         }
 
@@ -194,7 +194,7 @@ public static class ParametricStairSpecMapper
                 runs: shiftedRuns,
                 landings: shiftedLandings,
                 stairKind: null,
-                multistoryKey: input.ElementUniqueId));
+                multistoryKey: input.MultistoryKey ?? input.ElementUniqueId));
         }
 
         return specs;
@@ -272,9 +272,10 @@ public static class ParametricStairSpecMapper
                 ? raw.ActualRunWidthMeters
                 : InferRunWidthMeters(footprint, polyline);
             int risers = Math.Max(0, raw.ActualRisersNumber);
+            int treadIntervals = StairRunSpec.ComputeTreadIntervalCount(risers, raw.BeginsWithRiser, raw.EndsWithRiser);
             double treadDepth = raw.TreadDepthMeters > 0.05d
                 ? raw.TreadDepthMeters
-                : (risers >= 2 ? polyline.LengthMeters / risers : 0.30d);
+                : (risers >= 2 ? polyline.LengthMeters / treadIntervals : 0.30d);
 
             result.Add(new StairRunSpec(
                 runId: raw.RunId,

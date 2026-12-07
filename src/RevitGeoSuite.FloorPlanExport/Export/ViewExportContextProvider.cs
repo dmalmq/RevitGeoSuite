@@ -325,7 +325,8 @@ public sealed class ViewExportContextProvider
                 continue;
             }
 
-            if (UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides))
+            if (UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides) ||
+                UnitExtractor.IsNonParametricStairElement(instance, zoneCatalog, overrides))
             {
                 continue;
             }
@@ -646,7 +647,8 @@ public sealed class ViewExportContextProvider
                      .Cast<FamilyInstance>())
         {
             if (RevitShowcaseElementFilter.IsShowcaseElement(instance) ||
-                UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides))
+                UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides) ||
+                UnitExtractor.IsNonParametricStairElement(instance, zoneCatalog, overrides))
             {
                 continue;
             }

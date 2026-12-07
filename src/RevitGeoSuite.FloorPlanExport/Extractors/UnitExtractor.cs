@@ -708,29 +708,32 @@ public sealed class UnitExtractor
         return _stairVisibilityResolver.TryResolveVisibleStairForSide(stairs, view, forcedSide, warnings, out result);
     }
 
-    internal bool TryResolveMultistoryStairVisibility(
-        Stairs stairs,
-        ViewPlan? view,
-        IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)> activeStoreys,
-        out Dictionary<long, VerticalCirculationVisibilityResult> resultsByBaseLevelId)
-    {
-        return _stairVisibilityResolver.TryResolveMultistoryByVerticals(stairs, view, activeStoreys, out resultsByBaseLevelId);
-    }
-
-    internal Dictionary<long, VerticalCirculationVisibilityResult> ResolveSingleStoreyStairsBatchVisibility(
-        IReadOnlyList<Stairs> singleStoreyStairs,
+    internal Dictionary<StairStoreySlotKey, VerticalCirculationVisibilityResult> ResolveAllParametricStairsBatchVisibility(
+        IReadOnlyList<Stairs> stairsList,
+        IReadOnlyDictionary<long, IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)>> activeMultistoryStoreysByStairId,
         ViewPlan? view)
     {
-        return _stairVisibilityResolver.ResolveSingleStoreyStairsBatchByVerticals(singleStoreyStairs, view);
+        return _stairVisibilityResolver.ResolveAllParametricStairsBatchByVerticals(
+            stairsList,
+            activeMultistoryStoreysByStairId,
+            view);
     }
 
     internal IReadOnlyList<NonParametricStairVisibilityResult> ResolveNonParametricStairsForLevel(
         IReadOnlyList<Element> elements,
         ViewPlan? view,
         IReadOnlyList<KnownLevelElevation> knownLevels,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        long sourceCacheKey = 0L,
+        IDictionary<(long SourceKey, long ElementId), MeshStairAnalysisResult>? analysisCache = null)
     {
-        return _stairVisibilityResolver.ResolveNonParametricStairsForLevel(elements, view, knownLevels, warnings);
+        return _stairVisibilityResolver.ResolveNonParametricStairsForLevel(
+            elements,
+            view,
+            knownLevels,
+            warnings,
+            sourceCacheKey,
+            analysisCache);
     }
 
     internal bool TryCreateNonParametricStairUnit(

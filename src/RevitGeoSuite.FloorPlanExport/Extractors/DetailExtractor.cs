@@ -596,7 +596,7 @@ public sealed class DetailExtractor
                         levelId,
                         "stair-break-line",
                         breakRevitKey,
-                        DetailCategory.BreakLine,
+                        DetailCategory.Line,
                         parentKey,
                         viewName,
                         warnings,

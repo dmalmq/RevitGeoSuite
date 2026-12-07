@@ -55,12 +55,14 @@ public sealed class StairRunEndpointRecord
         VerticalPoint2D directionUnit,
         double widthMeters,
         double baseElevationMeters,
-        double topElevationMeters)
+        double topElevationMeters,
+        VerticalPoint2D? endDirectionUnit = null)
     {
         RunId = runId ?? throw new ArgumentNullException(nameof(runId));
         StartPoint = startPoint;
         EndPoint = endPoint;
-        DirectionUnit = directionUnit.Normalized();
+        StartDirectionUnit = directionUnit.Normalized();
+        EndDirectionUnit = (endDirectionUnit ?? directionUnit).Normalized();
         WidthMeters = widthMeters;
         BaseElevationMeters = baseElevationMeters;
         TopElevationMeters = topElevationMeters;
@@ -72,7 +74,13 @@ public sealed class StairRunEndpointRecord
 
     public VerticalPoint2D EndPoint { get; }
 
-    public VerticalPoint2D DirectionUnit { get; }
+    public VerticalPoint2D DirectionUnit => StartDirectionUnit;
+
+    /// <summary>Local climb tangent unit vector at the bottom entry endpoint.</summary>
+    public VerticalPoint2D StartDirectionUnit { get; }
+
+    /// <summary>Local climb tangent unit vector at the top exit endpoint.</summary>
+    public VerticalPoint2D EndDirectionUnit { get; }
 
     public double WidthMeters { get; }
 
@@ -176,39 +184,44 @@ public static class StairExportFeaturePlanner
         for (int i = 0; i < runs.Count; i++)
         {
             StairRunEndpointRecord run = runs[i];
-            if (run.DirectionUnit.LengthSquared < 0.5d || run.WidthMeters < minimumLengthMeters)
+            if (run.WidthMeters < minimumLengthMeters)
             {
                 continue;
             }
 
-            VerticalPoint2D perp = run.DirectionUnit.PerpendicularLeft().Normalized();
             double halfWidth = run.WidthMeters * 0.5d;
 
             bool isStairBottom = Math.Abs(run.BaseElevationMeters - minBaseZ) <= endpointBandTol;
             bool isStairTop = Math.Abs(run.TopElevationMeters - maxTopZ) <= endpointBandTol;
 
-            if (isStairBottom && Math.Abs(run.BaseElevationMeters - levelElevationMeters) <= levelToleranceMeters)
+            if (isStairBottom &&
+                run.StartDirectionUnit.LengthSquared >= 0.5d &&
+                Math.Abs(run.BaseElevationMeters - levelElevationMeters) <= levelToleranceMeters)
             {
+                VerticalPoint2D startPerp = run.StartDirectionUnit.PerpendicularLeft().Normalized();
                 VerticalSegment2D entrySeg = CanonicalizeSegment(new VerticalSegment2D(
-                    run.StartPoint - (perp * halfWidth),
-                    run.StartPoint + (perp * halfWidth)));
+                    run.StartPoint - (startPerp * halfWidth),
+                    run.StartPoint + (startPerp * halfWidth)));
                 candidates.Add(new MouthSegment(
                     run.RunId,
                     entrySeg,
-                    run.DirectionUnit,
+                    run.StartDirectionUnit,
                     run.BaseElevationMeters,
                     MouthRole.Entry));
             }
 
-            if (isStairTop && Math.Abs(run.TopElevationMeters - levelElevationMeters) <= levelToleranceMeters)
+            if (isStairTop &&
+                run.EndDirectionUnit.LengthSquared >= 0.5d &&
+                Math.Abs(run.TopElevationMeters - levelElevationMeters) <= levelToleranceMeters)
             {
+                VerticalPoint2D endPerp = run.EndDirectionUnit.PerpendicularLeft().Normalized();
                 VerticalSegment2D exitSeg = CanonicalizeSegment(new VerticalSegment2D(
-                    run.EndPoint - (perp * halfWidth),
-                    run.EndPoint + (perp * halfWidth)));
+                    run.EndPoint - (endPerp * halfWidth),
+                    run.EndPoint + (endPerp * halfWidth)));
                 candidates.Add(new MouthSegment(
                     run.RunId,
                     exitSeg,
-                    run.DirectionUnit,
+                    run.EndDirectionUnit,
                     run.TopElevationMeters,
                     MouthRole.Exit));
             }

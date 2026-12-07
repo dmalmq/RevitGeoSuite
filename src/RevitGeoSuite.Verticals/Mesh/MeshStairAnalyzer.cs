@@ -58,6 +58,16 @@ public static class MeshStairAnalyzer
             return new MeshStairAnalysisResult(null, diagnostics, 0, 0, 0, 0);
         }
 
+        if (triangles.Count > effective.MaxTriangleCount)
+        {
+            diagnostics.Add(new VerticalDiagnostic(
+                VerticalDiagnosticSeverity.Warning,
+                "MESH_TRIANGLE_BUDGET_EXCEEDED",
+                $"Non-parametric stair '{groupId}' supplied {triangles.Count} triangles, exceeding budget ({effective.MaxTriangleCount}).",
+                groupId));
+            return new MeshStairAnalysisResult(null, diagnostics, triangles.Count, 0, 0, 0);
+        }
+
         // 1. Filter upward walkable faces (normal.Z > 0.70).
         List<MeshTriangle3D> walkable = new List<MeshTriangle3D>();
         for (int i = 0; i < triangles.Count; i++)
@@ -476,6 +486,12 @@ public static class MeshStairAnalyzer
                         continue;
                     }
 
+                    // Fast AABB envelope reject before exact NTS geometry distance.
+                    if (current.NtsGeometry.EnvelopeInternal.Distance(candidate.NtsGeometry.EnvelopeInternal) > RunSpatialProximityToleranceMeters)
+                    {
+                        continue;
+                    }
+
                     double polyDist = current.NtsGeometry.Distance(candidate.NtsGeometry);
                     if (polyDist > RunSpatialProximityToleranceMeters)
                     {
@@ -767,82 +783,7 @@ public static class MeshStairAnalyzer
             return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, 0);
         }
 
-        // Average weighted horizontal component of upward normals; climb direction is (-nx, -ny).
-        double sumNx = 0d;
-        double sumNy = 0d;
-        List<NetTopologySuite.Geometries.Geometry> triGeoms = new List<NetTopologySuite.Geometries.Geometry>(inclinedTris.Count);
-
-        for (int i = 0; i < inclinedTris.Count; i++)
-        {
-            MeshTriangle3D tri = inclinedTris[i];
-            VerticalPoint3D n = tri.Normal;
-            double weight = tri.Area3D;
-            sumNx += n.X * weight;
-            sumNy += n.Y * weight;
-
-            NetTopologySuite.Geometries.Geometry? poly = TryTriangleToNtsPolygon(tri);
-            if (poly != null && !poly.IsEmpty)
-            {
-                triGeoms.Add(poly);
-            }
-        }
-
-        VerticalPoint2D climbDir = new VerticalPoint2D(-sumNx, -sumNy).Normalized();
-        if (climbDir.LengthSquared < 0.5d)
-        {
-            return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, 0);
-        }
-
-        NetTopologySuite.Geometries.Geometry? unioned = NtsGeometryHelper.SafeUnion(triGeoms);
-        if (unioned is null || unioned.IsEmpty)
-        {
-            return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, 0);
-        }
-
-        List<VerticalPolygon2D> polys = NtsGeometryHelper.ExtractPolygons(unioned, MinPatchAreaSquareMeters);
-        if (polys.Count == 0)
-        {
-            return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, 0);
-        }
-
-        VerticalPolygon2D footprint = polys.OrderByDescending(p => p.AreaSquareMeters).First();
-        NetTopologySuite.Geometries.Geometry? fpGeom = NtsGeometryHelper.ToNtsGeometry(footprint);
-        Point centroidPt = fpGeom!.Centroid;
-        VerticalPoint2D center = new VerticalPoint2D(centroidPt.X, centroidPt.Y);
-
-        (double minAlong, double maxAlong) = ProjectRangeAlongAxis(footprint, center, climbDir);
-        double runLength = maxAlong - minAlong;
-        if (runLength < 0.20d)
-        {
-            return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, 0);
-        }
-
-        VerticalPoint2D perp = climbDir.PerpendicularLeft().Normalized();
-        double width = MeasureExtentAlongAxis(footprint, perp);
-        VerticalPoint2D start = center + (climbDir * minAlong);
-        VerticalPoint2D end = center + (climbDir * maxAlong);
-
-        (string baseLevelId, double resolvedBaseZ) = ResolveLevelBinding(minZ, knownLevels, options.LevelSnapToleranceMeters, "mesh-base");
-        (string topLevelId, double resolvedTopZ) = ResolveLevelBinding(maxZ, knownLevels, options.LevelSnapToleranceMeters, "mesh-top");
-        if (string.Equals(baseLevelId, topLevelId, StringComparison.Ordinal))
-        {
-            topLevelId = $"mesh-top-{resolvedTopZ.ToString("F2", CultureInfo.InvariantCulture)}";
-        }
-
-        int estimatedRisers = Math.Max(2, (int)Math.Round((resolvedTopZ - resolvedBaseZ) / 0.18d, MidpointRounding.AwayFromZero));
-        StairRunSpec runSpec = new StairRunSpec(
-            runId: $"{groupId}-mesh-sloped-1",
-            runPath: new[] { start, end },
-            footprint: footprint,
-            actualRunWidthMeters: width > 0.10d ? width : 1.20d,
-            baseElevationMeters: resolvedBaseZ,
-            topElevationMeters: resolvedTopZ,
-            riserCount: estimatedRisers,
-            treadDepthMeters: runLength / estimatedRisers,
-            isMonolithic: true,
-            isWinder: false,
-            isCurved: false);
-
+        // Extract intermediate/terminal horizontal landings first so multi-flight inclined proxies connect cleanly.
         List<StairLandingSpec> landings = new List<StairLandingSpec>();
         if (horizontalTris.Count > 0)
         {
@@ -860,10 +801,217 @@ public static class MeshStairAnalyzer
             }
         }
 
+        // Cluster inclined triangles by connected XY component AND horizontal normal azimuth agreement
+        // so L-shaped and U-shaped sloped-ramp proxy stairs emit one StairRunSpec per flight instead
+        // of cancelling opposite normals.
+        List<InclinedTriItem> items = new List<InclinedTriItem>(inclinedTris.Count);
+        for (int i = 0; i < inclinedTris.Count; i++)
+        {
+            MeshTriangle3D tri = inclinedTris[i];
+            VerticalPoint3D n = tri.Normal;
+            VerticalPoint2D climbUnit = new VerticalPoint2D(-n.X, -n.Y).Normalized();
+            if (climbUnit.LengthSquared < 0.5d)
+            {
+                continue;
+            }
+
+            NetTopologySuite.Geometries.Geometry? poly = TryTriangleToNtsPolygon(tri);
+            if (poly is null || poly.IsEmpty)
+            {
+                continue;
+            }
+
+            items.Add(new InclinedTriItem(tri, poly, climbUnit));
+        }
+
+        if (items.Count == 0)
+        {
+            return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, landings.Count);
+        }
+
+        const double inclinedProximityMeters = 0.25d;
+        double azimuthCosThreshold = Math.Cos(options.TurnSplitAngleDegrees * (Math.PI / 180d));
+        bool[] visited = new bool[items.Count];
+        List<List<InclinedTriItem>> clusters = new List<List<InclinedTriItem>>();
+
+        for (int start = 0; start < items.Count; start++)
+        {
+            if (visited[start])
+            {
+                continue;
+            }
+
+            List<InclinedTriItem> cluster = new List<InclinedTriItem>();
+            Queue<int> queue = new Queue<int>();
+            visited[start] = true;
+            queue.Enqueue(start);
+
+            while (queue.Count > 0)
+            {
+                int idx = queue.Dequeue();
+                InclinedTriItem curr = items[idx];
+                cluster.Add(curr);
+
+                for (int j = 0; j < items.Count; j++)
+                {
+                    if (visited[j])
+                    {
+                        continue;
+                    }
+
+                    InclinedTriItem cand = items[j];
+                    if (VerticalPoint2D.Dot(curr.ClimbUnit, cand.ClimbUnit) < azimuthCosThreshold)
+                    {
+                        continue;
+                    }
+
+                    if (curr.NtsGeometry.EnvelopeInternal.Distance(cand.NtsGeometry.EnvelopeInternal) > inclinedProximityMeters)
+                    {
+                        continue;
+                    }
+
+                    if (curr.NtsGeometry.Distance(cand.NtsGeometry) <= inclinedProximityMeters)
+                    {
+                        visited[j] = true;
+                        queue.Enqueue(j);
+                    }
+                }
+            }
+
+            clusters.Add(cluster);
+        }
+
+        List<StairRunSpec> runs = new List<StairRunSpec>(clusters.Count);
+        List<List<InclinedTriItem>> orderedClusters = clusters
+            .OrderBy(c => c.Min(x => x.Triangle.MinZ))
+            .ThenBy(c => c.Min(x => x.Triangle.Centroid.X))
+            .ThenBy(c => c.Min(x => x.Triangle.Centroid.Y))
+            .ToList();
+
+        for (int cIdx = 0; cIdx < orderedClusters.Count; cIdx++)
+        {
+            List<InclinedTriItem> cluster = orderedClusters[cIdx];
+            double sumCx = 0d;
+            double sumCy = 0d;
+            double flightMinZ = double.PositiveInfinity;
+            double flightMaxZ = double.NegativeInfinity;
+            List<NetTopologySuite.Geometries.Geometry> geoms = new List<NetTopologySuite.Geometries.Geometry>(cluster.Count);
+
+            for (int i = 0; i < cluster.Count; i++)
+            {
+                InclinedTriItem item = cluster[i];
+                double weight = item.Triangle.Area3D;
+                sumCx += item.ClimbUnit.X * weight;
+                sumCy += item.ClimbUnit.Y * weight;
+                if (item.Triangle.MinZ < flightMinZ) flightMinZ = item.Triangle.MinZ;
+                if (item.Triangle.MaxZ > flightMaxZ) flightMaxZ = item.Triangle.MaxZ;
+                geoms.Add(item.NtsGeometry);
+            }
+
+            VerticalPoint2D climbDir = new VerticalPoint2D(sumCx, sumCy).Normalized();
+            if (climbDir.LengthSquared < 0.5d || flightMaxZ - flightMinZ <= 0.05d)
+            {
+                continue;
+            }
+
+            NetTopologySuite.Geometries.Geometry? unioned = NtsGeometryHelper.SafeUnion(geoms);
+            if (unioned is null || unioned.IsEmpty)
+            {
+                continue;
+            }
+
+            List<VerticalPolygon2D> polys = NtsGeometryHelper.ExtractPolygons(unioned, MinPatchAreaSquareMeters);
+            if (polys.Count == 0)
+            {
+                continue;
+            }
+
+            VerticalPolygon2D footprint = polys.OrderByDescending(p => p.AreaSquareMeters).First();
+            NetTopologySuite.Geometries.Geometry? fpGeom = NtsGeometryHelper.ToNtsGeometry(footprint);
+            Point centroidPt = fpGeom!.Centroid;
+            VerticalPoint2D center = new VerticalPoint2D(centroidPt.X, centroidPt.Y);
+
+            (double minAlong, double maxAlong) = ProjectRangeAlongAxis(footprint, center, climbDir);
+            double runLength = maxAlong - minAlong;
+            if (runLength < 0.20d)
+            {
+                continue;
+            }
+
+            VerticalPoint2D perp = climbDir.PerpendicularLeft().Normalized();
+            double width = MeasureExtentAlongAxis(footprint, perp);
+            VerticalPoint2D start = center + (climbDir * minAlong);
+            VerticalPoint2D end = center + (climbDir * maxAlong);
+
+            // Connect flight endpoints cleanly to adjacent landings or known floor levels.
+            double runBaseZ = flightMinZ;
+            StairLandingSpec? belowLanding = FindNearestLanding(landings, flightMinZ, below: true, 0.30d);
+            if (belowLanding != null)
+            {
+                runBaseZ = belowLanding.ElevationMeters;
+            }
+            else if (cIdx == 0 && knownLevels != null &&
+                     TrySnapElevationToKnownLevel(flightMinZ, knownLevels, options.LevelSnapToleranceMeters, out double snappedBase))
+            {
+                runBaseZ = snappedBase;
+            }
+
+            double runTopZ = flightMaxZ;
+            StairLandingSpec? aboveLanding = FindNearestLanding(landings, flightMaxZ, below: false, 0.30d);
+            if (aboveLanding != null)
+            {
+                runTopZ = aboveLanding.ElevationMeters;
+            }
+            else if (cIdx == orderedClusters.Count - 1 && knownLevels != null &&
+                     TrySnapElevationToKnownLevel(flightMaxZ, knownLevels, options.LevelSnapToleranceMeters, out double snappedTop))
+            {
+                runTopZ = snappedTop;
+            }
+
+            if (runTopZ <= runBaseZ + 0.05d)
+            {
+                continue;
+            }
+
+            int estimatedRisers = Math.Max(2, (int)Math.Round((runTopZ - runBaseZ) / 0.18d, MidpointRounding.AwayFromZero));
+            runs.Add(new StairRunSpec(
+                runId: $"{groupId}-mesh-sloped-{runs.Count + 1}",
+                runPath: new[] { start, end },
+                footprint: footprint,
+                actualRunWidthMeters: width > 0.10d ? width : 1.20d,
+                baseElevationMeters: runBaseZ,
+                topElevationMeters: runTopZ,
+                riserCount: estimatedRisers,
+                treadDepthMeters: runLength / estimatedRisers,
+                isMonolithic: true,
+                isWinder: false,
+                isCurved: false));
+        }
+
+        if (runs.Count == 0)
+        {
+            return new MeshStairAnalysisResult(null, diagnostics, totalTriCount, walkableTriCount, 0, landings.Count);
+        }
+
+        double overallBaseZ = runs.Min(r => r.BaseElevationMeters);
+        double overallTopZ = runs.Max(r => r.TopElevationMeters);
+        if (landings.Count > 0)
+        {
+            overallBaseZ = Math.Min(overallBaseZ, landings.Min(l => l.ElevationMeters));
+            overallTopZ = Math.Max(overallTopZ, landings.Max(l => l.ElevationMeters));
+        }
+
+        (string baseLevelId, double resolvedBaseZ) = ResolveLevelBinding(overallBaseZ, knownLevels, options.LevelSnapToleranceMeters, "mesh-base");
+        (string topLevelId, double resolvedTopZ) = ResolveLevelBinding(overallTopZ, knownLevels, options.LevelSnapToleranceMeters, "mesh-top");
+        if (string.Equals(baseLevelId, topLevelId, StringComparison.Ordinal))
+        {
+            topLevelId = $"mesh-top-{resolvedTopZ.ToString("F2", CultureInfo.InvariantCulture)}";
+        }
+
         diagnostics.Add(new VerticalDiagnostic(
             VerticalDiagnosticSeverity.Info,
             "MESH_SLOPED_FALLBACK_USED",
-            $"Reconstructed sloped non-parametric stair '{groupId}' from {inclinedTris.Count} inclined mesh triangles.",
+            $"Reconstructed sloped non-parametric stair '{groupId}' from {inclinedTris.Count} inclined mesh triangles ({runs.Count} run(s), {landings.Count} landing(s)).",
             groupId));
 
         StairSpec spec = new StairSpec(
@@ -872,12 +1020,28 @@ public static class MeshStairAnalyzer
             baseElevationMeters: resolvedBaseZ,
             topLevelId: topLevelId,
             topElevationMeters: resolvedTopZ,
-            runs: new[] { runSpec },
+            runs: runs,
             landings: landings,
             stairKind: null,
             multistoryKey: multistoryKey);
 
         return new MeshStairAnalysisResult(spec, diagnostics, totalTriCount, walkableTriCount, 0, landings.Count);
+    }
+
+    private readonly struct InclinedTriItem
+    {
+        public InclinedTriItem(MeshTriangle3D triangle, NetTopologySuite.Geometries.Geometry ntsGeometry, VerticalPoint2D climbUnit)
+        {
+            Triangle = triangle;
+            NtsGeometry = ntsGeometry;
+            ClimbUnit = climbUnit;
+        }
+
+        public MeshTriangle3D Triangle { get; }
+
+        public NetTopologySuite.Geometries.Geometry NtsGeometry { get; }
+
+        public VerticalPoint2D ClimbUnit { get; }
     }
 
     private static StairLandingSpec? FindNearestLanding(

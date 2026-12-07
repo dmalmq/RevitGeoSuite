@@ -141,6 +141,10 @@ internal static class RevitStairsAdapter
             ? $"stairs-{stairs.Id.Value.ToString(CultureInfo.InvariantCulture)}"
             : stairs.UniqueId;
 
+        string? multistoryKey = stairs.MultistoryStairsId != ElementId.InvalidElementId
+            ? $"ms-group-{stairs.MultistoryStairsId.Value.ToString(CultureInfo.InvariantCulture)}"
+            : null;
+
         assembly = new RawStairAssemblyInput(
             uniqueId,
             baseLevelKey,
@@ -149,7 +153,8 @@ internal static class RevitStairsAdapter
             topElevationMeters,
             runs,
             landings,
-            multistoryInputs);
+            multistoryInputs,
+            multistoryKey);
         return true;
     }
 
@@ -239,120 +244,24 @@ internal static class RevitStairsAdapter
     }
 
     /// <summary>
-    /// Projects all storeys of a <see cref="MultistoryStairs"/> through <see cref="StairPlanProjector.ProjectStack"/>
-    /// so intermediate floors automatically enforce the stacked-stairwell non-overlap invariant,
-    /// returning per-storey slices keyed by <see cref="MultistoryStairStorey"/> (preserving <c>:ms&lt;BaseLevelId&gt;</c>).
+    /// Projects ALL parametric <see cref="Stairs"/> active on <paramref name="view"/>'s level—both
+    /// single-storey stairs (including unpinned <see cref="MultistoryStairs"/> storeys) and expanded
+    /// pinned <see cref="MultistoryStairs"/> storeys—in ONE unified <see cref="StairPlanProjector.ProjectStack"/>
+    /// batch. Active storey endpoints are bound to <c>canonicalViewLevelKey</c> using the stair's named
+    /// base/top level matching, so non-zero <c>STAIRS_BASE_OFFSET</c> values (&gt; 0.45 m) and unpinned
+    /// multistory storeys participate in stacked-stairwell non-overlap seamlessly.
     /// </summary>
-    public static bool TryProjectMultistoryForLevel(
-        Stairs stairs,
-        ViewPlan view,
-        IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)> activeStoreys,
-        StairDrawingSettings? drawingSettings,
-        StairProjectionProfile profile,
-        Func<XYZ, Point2D> projectPoint,
-        Func<XYZ, XYZ> toHost,
-        out Dictionary<long, StairStoreyProjectionSlice> projectionsByBaseLevelId)
-    {
-        projectionsByBaseLevelId = new Dictionary<long, StairStoreyProjectionSlice>();
-        if (stairs == null || view?.GenLevel == null || activeStoreys == null || activeStoreys.Count == 0)
-        {
-            return false;
-        }
-
-        if (!TryReadAssembly(stairs, projectPoint, toHost, out RawStairAssemblyInput assembly) ||
-            assembly.MultistoryStoreys.Count <= 1)
-        {
-            return false;
-        }
-
-        IReadOnlyList<StairSpec> specs = ParametricStairSpecMapper.MapToStairSpecs(assembly);
-        if (specs.Count == 0)
-        {
-            return false;
-        }
-
-        StairProjectionOptions options = ToProjectionOptions(drawingSettings, profile, emitCombinedUnitPolygon: true);
-        IReadOnlyList<StairFloorProjection> stackedFloors = StairPlanProjector.ProjectStack(specs, options);
-        if (stackedFloors.Count == 0)
-        {
-            return false;
-        }
-
-        double viewLevelMeters = view.GenLevel.ProjectElevation * FeetToMeters;
-        StairFloorProjection? matchingLevel = FindProjectionForElevation(stackedFloors, viewLevelMeters);
-        if (matchingLevel == null || matchingLevel.Units.Count == 0)
-        {
-            return false;
-        }
-
-        // Partition units, mouths, and detail lines back to each active storey by its :ms<BaseLevelId> group id.
-        for (int i = 0; i < activeStoreys.Count; i++)
-        {
-            (MultistoryStairStorey storey, StairFloorSide side) = activeStoreys[i];
-            string expectedGroupId = ParametricStairSpecMapper.FormatMultistoryGroupId(assembly.ElementUniqueId, storey.BaseLevelId);
-
-            List<ProjectedStairUnit> storeyUnits = matchingLevel.Units
-                .Where(u => string.Equals(u.GroupId, expectedGroupId, StringComparison.Ordinal))
-                .ToList();
-            if (storeyUnits.Count == 0)
-            {
-                continue;
-            }
-
-            List<Polygon2D> polygons = ConvertUnitsToPolygons(storeyUnits);
-            if (polygons.Count == 0)
-            {
-                continue;
-            }
-
-            string msSuffix = ParametricStairSpecMapper.MultistorySuffixPrefix +
-                              storey.BaseLevelId.ToString(CultureInfo.InvariantCulture);
-            MouthRole expectedMouthRole = side == StairFloorSide.Lower ? MouthRole.Entry : MouthRole.Exit;
-            List<MouthSegment> storeyMouths = matchingLevel.Mouths
-                .Where(m => m.Role == expectedMouthRole &&
-                            (m.RunId.EndsWith(msSuffix, StringComparison.Ordinal) || activeStoreys.Count == 1))
-                .ToList();
-
-            // Attach riser/break lines clipped to this storey's non-overlapping units (no double emission across storeys).
-            IReadOnlyList<VerticalSegment2D> storeyRisers = StairExportFeaturePlanner.FilterSegmentsIntersectingUnits(matchingLevel.RiserLines, storeyUnits);
-            IReadOnlyList<VerticalSegment2D> storeyBreaks = StairExportFeaturePlanner.FilterSegmentsIntersectingUnits(matchingLevel.BreakLines, storeyUnits);
-
-            StairFloorProjection storeySliceProjection = new StairFloorProjection(
-                matchingLevel.LevelId,
-                matchingLevel.LevelElevationMeters,
-                matchingLevel.Profile,
-                storeyUnits,
-                storeyMouths,
-                storeyRisers,
-                storeyBreaks,
-                matchingLevel.UpDirectionArrows,
-                matchingLevel.Diagnostics);
-
-            projectionsByBaseLevelId[storey.BaseLevelId] = new StairStoreyProjectionSlice(
-                storey,
-                side,
-                storeySliceProjection,
-                polygons);
-        }
-
-        return projectionsByBaseLevelId.Count > 0;
-    }
-
-    /// <summary>
-    /// Projects a batch of single-storey Revit <see cref="Stairs"/> active on <paramref name="view"/>'s
-    /// level together through <see cref="StairPlanProjector.ProjectStack"/> so even separate stacked
-    /// single-storey stair elements in the same stairwell obey the stacked-stairwell non-overlap invariant.
-    /// </summary>
-    public static Dictionary<long, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> ProjectSingleStoreyBatchForLevel(
-        IReadOnlyList<Stairs> singleStoreyStairs,
+    public static Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> ProjectAllStairsBatchForLevel(
+        IReadOnlyList<Stairs> stairsList,
+        IReadOnlyDictionary<long, IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)>> activeMultistoryStoreysByStairId,
         ViewPlan? view,
         StairDrawingSettings? drawingSettings,
         StairProjectionProfile profile,
         Func<XYZ, Point2D> projectPoint,
         Func<XYZ, XYZ> toHost)
     {
-        Dictionary<long, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> results = new();
-        if (singleStoreyStairs == null || singleStoreyStairs.Count == 0 || view?.GenLevel == null || drawingSettings == null)
+        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> results = new();
+        if (stairsList == null || stairsList.Count == 0 || view?.GenLevel == null || drawingSettings == null)
         {
             return results;
         }
@@ -360,17 +269,12 @@ internal static class RevitStairsAdapter
         double viewLevelMeters = view.GenLevel.ProjectElevation * FeetToMeters;
         string canonicalViewLevelKey = FormatElevationLevelKey("view-level", viewLevelMeters);
 
-        List<(Stairs Stair, StairSpec Spec, StairFloorSide Side)> batch = new();
-        for (int i = 0; i < singleStoreyStairs.Count; i++)
-        {
-            Stairs stair = singleStoreyStairs[i];
-            if (stair == null)
-            {
-                continue;
-            }
+        List<(StairStoreySlotKey SlotKey, StairSpec Spec, StairFloorSide Side)> batch = new();
 
-            StairFloorSide? side = StairDrawingPieces.ResolveSide(stair, view, toHost);
-            if (side == null)
+        for (int i = 0; i < stairsList.Count; i++)
+        {
+            Stairs stair = stairsList[i];
+            if (stair == null)
             {
                 continue;
             }
@@ -380,28 +284,78 @@ internal static class RevitStairsAdapter
                 continue;
             }
 
-            // Align the matching side's level key to the view's canonical level key so arriving and
-            // departing flights on this floor share one LevelAccumulator in StairPlanProjector.ProjectStack.
-            string baseKey = side.Value == StairFloorSide.Lower ? canonicalViewLevelKey : assembly.BaseLevelKey;
-            string topKey = side.Value == StairFloorSide.Upper ? canonicalViewLevelKey : assembly.TopLevelKey;
-            if (string.Equals(baseKey, topKey, StringComparison.Ordinal))
+            if (activeMultistoryStoreysByStairId != null &&
+                activeMultistoryStoreysByStairId.TryGetValue(stair.Id.Value, out IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)>? activeStoreys) &&
+                activeStoreys != null &&
+                activeStoreys.Count > 0 &&
+                assembly.MultistoryStoreys.Count > 1)
+            {
+                // Map all expanded storeys so shift/scaling stays exact, then rebind each active
+                // storey's active side to canonicalViewLevelKey (preserving physical Base/Top Z!).
+                IReadOnlyList<StairSpec> allExpandedSpecs = ParametricStairSpecMapper.MapToStairSpecs(assembly);
+                Dictionary<string, StairSpec> specByGroupId = allExpandedSpecs.ToDictionary(s => s.GroupId, StringComparer.Ordinal);
+
+                for (int s = 0; s < activeStoreys.Count; s++)
+                {
+                    (MultistoryStairStorey storey, StairFloorSide side) = activeStoreys[s];
+                    string expectedGroupId = ParametricStairSpecMapper.FormatMultistoryGroupId(assembly.ElementUniqueId, storey.BaseLevelId);
+                    if (!specByGroupId.TryGetValue(expectedGroupId, out StairSpec? expandedSpec))
+                    {
+                        continue;
+                    }
+
+                    string baseKey = side == StairFloorSide.Lower ? canonicalViewLevelKey : expandedSpec.BaseLevelId;
+                    string topKey = side == StairFloorSide.Upper ? canonicalViewLevelKey : expandedSpec.TopLevelId;
+                    if (string.Equals(baseKey, topKey, StringComparison.Ordinal))
+                    {
+                        topKey = topKey + ":far";
+                    }
+
+                    StairSpec boundSpec = new(
+                        groupId: expandedSpec.GroupId,
+                        baseLevelId: baseKey,
+                        baseElevationMeters: expandedSpec.BaseElevationMeters,
+                        topLevelId: topKey,
+                        topElevationMeters: expandedSpec.TopElevationMeters,
+                        runs: expandedSpec.Runs,
+                        landings: expandedSpec.Landings,
+                        stairKind: expandedSpec.StairKind,
+                        multistoryKey: expandedSpec.MultistoryKey);
+                    batch.Add((new StairStoreySlotKey(stair.Id.Value, storey.BaseLevelId), boundSpec, side));
+                }
+
+                continue;
+            }
+
+            // Single-storey Stairs (including unpinned MultistoryStairs members sharing MultistoryKey).
+            StairFloorSide? singleSide = StairDrawingPieces.ResolveSide(stair, view, toHost);
+            if (singleSide == null)
             {
                 continue;
             }
 
-            RawStairAssemblyInput normalized = new(
-                assembly.ElementUniqueId,
-                baseKey,
-                side.Value == StairFloorSide.Lower ? viewLevelMeters : assembly.BaseElevationMeters,
-                topKey,
-                side.Value == StairFloorSide.Upper ? viewLevelMeters : assembly.TopElevationMeters,
-                assembly.Runs,
-                assembly.Landings);
-
-            IReadOnlyList<StairSpec> specs = ParametricStairSpecMapper.MapToStairSpecs(normalized);
-            if (specs.Count > 0)
+            string singleBaseKey = singleSide.Value == StairFloorSide.Lower ? canonicalViewLevelKey : assembly.BaseLevelKey;
+            string singleTopKey = singleSide.Value == StairFloorSide.Upper ? canonicalViewLevelKey : assembly.TopLevelKey;
+            if (string.Equals(singleBaseKey, singleTopKey, StringComparison.Ordinal))
             {
-                batch.Add((stair, specs[0], side.Value));
+                singleTopKey = singleTopKey + ":far";
+            }
+
+            RawStairAssemblyInput singleBound = new(
+                assembly.ElementUniqueId,
+                singleBaseKey,
+                assembly.BaseElevationMeters,
+                singleTopKey,
+                assembly.TopElevationMeters,
+                assembly.Runs,
+                assembly.Landings,
+                multistoryStoreys: null,
+                multistoryKey: assembly.MultistoryKey);
+
+            IReadOnlyList<StairSpec> singleSpecs = ParametricStairSpecMapper.MapToStairSpecs(singleBound);
+            if (singleSpecs.Count > 0)
+            {
+                batch.Add((new StairStoreySlotKey(stair.Id.Value, multistoryBaseLevelId: null), singleSpecs[0], singleSide.Value));
             }
         }
 
@@ -424,7 +378,7 @@ internal static class RevitStairsAdapter
 
         for (int i = 0; i < batch.Count; i++)
         {
-            (Stairs stair, StairSpec spec, StairFloorSide side) = batch[i];
+            (StairStoreySlotKey slotKey, StairSpec spec, StairFloorSide side) = batch[i];
             List<ProjectedStairUnit> stairUnits = levelProjection.Units
                 .Where(u => string.Equals(u.GroupId, spec.GroupId, StringComparison.Ordinal))
                 .ToList();
@@ -456,7 +410,7 @@ internal static class RevitStairsAdapter
                 levelProjection.UpDirectionArrows,
                 levelProjection.Diagnostics);
 
-            results[stair.Id.Value] = (slice, polygons);
+            results[slotKey] = (slice, polygons);
         }
 
         return results;
@@ -782,25 +736,28 @@ internal static class RevitStairsAdapter
     }
 }
 
-internal sealed class StairStoreyProjectionSlice
+internal readonly struct StairStoreySlotKey : IEquatable<StairStoreySlotKey>
 {
-    public StairStoreyProjectionSlice(
-        MultistoryStairStorey storey,
-        StairFloorSide floorSide,
-        StairFloorProjection projection,
-        IReadOnlyList<Polygon2D> polygons)
+    public StairStoreySlotKey(long stairElementId, long? multistoryBaseLevelId)
     {
-        Storey = storey;
-        FloorSide = floorSide;
-        Projection = projection ?? throw new ArgumentNullException(nameof(projection));
-        Polygons = polygons ?? throw new ArgumentNullException(nameof(polygons));
+        StairElementId = stairElementId;
+        MultistoryBaseLevelId = multistoryBaseLevelId;
     }
 
-    public MultistoryStairStorey Storey { get; }
+    public long StairElementId { get; }
 
-    public StairFloorSide FloorSide { get; }
+    public long? MultistoryBaseLevelId { get; }
 
-    public StairFloorProjection Projection { get; }
+    public bool Equals(StairStoreySlotKey other) =>
+        StairElementId == other.StairElementId && MultistoryBaseLevelId == other.MultistoryBaseLevelId;
 
-    public IReadOnlyList<Polygon2D> Polygons { get; }
+    public override bool Equals(object? obj) => obj is StairStoreySlotKey other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            return (StairElementId.GetHashCode() * 397) ^ MultistoryBaseLevelId.GetHashCode();
+        }
+    }
 }

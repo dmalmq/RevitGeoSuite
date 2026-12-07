@@ -300,6 +300,139 @@ public sealed class MeshStairAnalyzerTests
         Assert.False(invalid.Success);
     }
 
+    [Fact]
+    public void MirroredMeshTransform_OrientationParityRestoresUpwardNormalsAndReconstructsFlight()
+    {
+        // Build a standard stair mesh, then mirror across X: (x, y, z) -> (-x, y, z) (HasReflection = true).
+        List<MeshTriangle3D> sourceTris = new List<MeshTriangle3D>();
+        BuildStraightRunMesh(sourceTris, 0d, 0d, 1d, 0d, 2.0d, 0.30d, 0.20d, 14, baseZ: 0d, includeRisersAndSoffit: true);
+
+        VerticalPoint3D Mirror(VerticalPoint3D p) => new VerticalPoint3D(-p.X, p.Y, p.Z);
+
+        bool isReflected = MeshTriangle3D.IsOrientationReflected(
+            Mirror(new VerticalPoint3D(0d, 0d, 0d)),
+            Mirror(new VerticalPoint3D(1d, 0d, 0d)),
+            Mirror(new VerticalPoint3D(0d, 1d, 0d)),
+            Mirror(new VerticalPoint3D(0d, 0d, 1d)));
+        Assert.True(isReflected);
+
+        // Non-reflected identity must return false.
+        Assert.False(MeshTriangle3D.IsOrientationReflected(
+            new VerticalPoint3D(0d, 0d, 0d),
+            new VerticalPoint3D(1d, 0d, 0d),
+            new VerticalPoint3D(0d, 1d, 0d),
+            new VerticalPoint3D(0d, 0d, 1d)));
+
+        // Without flipping winding, mirrored upward treads would have Normal.Z = -1 and fail!
+        List<MeshTriangle3D> unflippedMirrored = sourceTris
+            .Select(t => new MeshTriangle3D(Mirror(t.A), Mirror(t.B), Mirror(t.C)))
+            .ToList();
+        Assert.True(unflippedMirrored[0].Normal.Z < -0.70d);
+
+        // With FromMappedVertices(..., flipWinding: isReflected), upward treads keep Normal.Z = +1!
+        List<MeshTriangle3D> correctedMirrored = sourceTris
+            .Select(t => MeshTriangle3D.FromMappedVertices(Mirror(t.A), Mirror(t.B), Mirror(t.C), flipWinding: isReflected))
+            .ToList();
+        Assert.True(correctedMirrored[0].Normal.Z > 0.70d);
+
+        MeshStairAnalysisResult result = MeshStairAnalyzer.Analyze("mirrored-link-stair", correctedMirrored);
+        Assert.True(result.Success);
+        StairRunSpec run = Assert.Single(result.Spec!.Runs);
+        Assert.Equal(2.0d, run.ActualRunWidthMeters, 2);
+        // Mirrored run now climbs -X from x = 0 to x = -4.2 m.
+        Assert.True(run.RunPath[run.RunPath.Count - 1].X < run.RunPath[0].X);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(result.Spec, StairProjectionOptions.DefaultCutPlane);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[1]);
+        Assert.Single(floors[0].Mouths, m => m.Role == MouthRole.Entry);
+        Assert.Single(floors[1].Mouths, m => m.Role == MouthRole.Exit);
+    }
+
+    [Fact]
+    public void UShapedSlopedRampProxyMesh_ClustersOppositeFlightsAndLandingWithoutNormalCancellation()
+    {
+        List<MeshTriangle3D> tris = new List<MeshTriangle3D>();
+
+        // Flight 1: inclined ramp climbing +X from x=0..3.6, y in [0, 1.5], z=0.0..1.80.
+        AddSlopedQuad(
+            tris,
+            new VerticalPoint3D(0.0d, 0.0d, 0.0d),
+            new VerticalPoint3D(3.6d, 0.0d, 1.8d),
+            new VerticalPoint3D(3.6d, 1.5d, 1.8d),
+            new VerticalPoint3D(0.0d, 1.5d, 0.0d));
+
+        // Wide horizontal intermediate landing at z = 1.80: x in [3.6, 5.1], y in [0, 3.4].
+        AddHorizontalQuad(tris, 3.6d, 0.0d, 5.1d, 3.4d, z: 1.8d);
+
+        // Flight 2: inclined ramp climbing -X from x=3.6..0.0, y in [1.9, 3.4], z=1.80..3.60.
+        AddSlopedQuad(
+            tris,
+            new VerticalPoint3D(3.6d, 3.4d, 1.8d),
+            new VerticalPoint3D(0.0d, 3.4d, 3.6d),
+            new VerticalPoint3D(0.0d, 1.9d, 3.6d),
+            new VerticalPoint3D(3.6d, 1.9d, 1.8d));
+
+        KnownLevelElevation[] levels =
+        {
+            new KnownLevelElevation("L1", 0.0d),
+            new KnownLevelElevation("L2", 3.6d),
+        };
+
+        MeshStairAnalysisResult result = MeshStairAnalyzer.Analyze("u-sloped-proxy", tris, levels);
+
+        Assert.True(result.Success);
+        Assert.NotNull(result.Spec);
+        Assert.Equal(2, result.Spec!.Runs.Count);
+        Assert.Single(result.Spec.Landings);
+        Assert.Equal("L1", result.Spec.BaseLevelId);
+        Assert.Equal("L2", result.Spec.TopLevelId);
+
+        // Run 1 climbs +X, Run 2 climbs -X (opposing normals did NOT cancel!).
+        VerticalPoint2D dir1 = (result.Spec.Runs[0].RunPath[1] - result.Spec.Runs[0].RunPath[0]).Normalized();
+        VerticalPoint2D dir2 = (result.Spec.Runs[1].RunPath[1] - result.Spec.Runs[1].RunPath[0]).Normalized();
+        Assert.True(dir1.X > 0.95d);
+        Assert.True(dir2.X < -0.95d);
+
+        StairTopology topology = StairTopologyBuilder.Build(result.Spec);
+        Assert.Equal(StairKind.U, topology.StairKind);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(result.Spec, StairProjectionOptions.DefaultCutPlane);
+        Assert.Equal(2, floors.Count);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(floors[1]);
+        Assert.Equal(0d, StairTestFixtures.ComputeOverlapArea(floors[0], floors[1]), 4);
+        Assert.Single(floors[0].Mouths, m => m.Role == MouthRole.Entry);
+        Assert.Single(floors[1].Mouths, m => m.Role == MouthRole.Exit);
+    }
+
+    [Fact]
+    public void DenseMeshExceedingMaxTriangleCount_ReturnsBudgetDiagnosticWithoutThrowing()
+    {
+        List<MeshTriangle3D> dense = new List<MeshTriangle3D>(200);
+        BuildStraightRunMesh(dense, 0d, 0d, 1d, 0d, 2.0d, 0.30d, 0.20d, stepCount: 40, baseZ: 0d, includeRisersAndSoffit: true);
+        Assert.True(dense.Count > 100);
+
+        MeshStairAnalysisResult result = MeshStairAnalyzer.Analyze(
+            "dense-mesh",
+            dense,
+            options: new MeshStairAnalysisOptions { MaxTriangleCount = 100 });
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, d => d.Code == "MESH_TRIANGLE_BUDGET_EXCEEDED");
+    }
+
+    private static void AddSlopedQuad(
+        List<MeshTriangle3D> target,
+        VerticalPoint3D a,
+        VerticalPoint3D b,
+        VerticalPoint3D c,
+        VerticalPoint3D d)
+    {
+        target.Add(new MeshTriangle3D(a, b, c));
+        target.Add(new MeshTriangle3D(a, c, d));
+    }
+
     private static void BuildStraightRunMesh(
         List<MeshTriangle3D> target,
         double startX,

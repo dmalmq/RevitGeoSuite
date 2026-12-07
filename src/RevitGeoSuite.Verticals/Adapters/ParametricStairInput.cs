@@ -19,7 +19,7 @@ public sealed class RawStairRunInput
         int actualRisersNumber,
         double treadDepthMeters = 0d,
         bool beginsWithRiser = true,
-        bool endsWithRiser = true,
+        bool endsWithRiser = false,
         bool isMonolithic = false,
         bool isWinder = false,
         bool isCurved = false,
@@ -156,7 +156,8 @@ public sealed class RawStairAssemblyInput
         double topElevationMeters,
         IReadOnlyList<RawStairRunInput> runs,
         IReadOnlyList<RawStairLandingInput>? landings = null,
-        IReadOnlyList<RawMultistoryStoreyInput>? multistoryStoreys = null)
+        IReadOnlyList<RawMultistoryStoreyInput>? multistoryStoreys = null,
+        string? multistoryKey = null)
     {
         ElementUniqueId = string.IsNullOrWhiteSpace(elementUniqueId)
             ? throw new ArgumentException("ElementUniqueId is required.", nameof(elementUniqueId))
@@ -172,6 +173,7 @@ public sealed class RawStairAssemblyInput
         Runs = runs ?? throw new ArgumentNullException(nameof(runs));
         Landings = landings ?? Array.Empty<RawStairLandingInput>();
         MultistoryStoreys = multistoryStoreys ?? Array.Empty<RawMultistoryStoreyInput>();
+        MultistoryKey = string.IsNullOrWhiteSpace(multistoryKey) ? null : multistoryKey!.Trim();
     }
 
     public string ElementUniqueId { get; }
@@ -189,4 +191,10 @@ public sealed class RawStairAssemblyInput
     public IReadOnlyList<RawStairLandingInput> Landings { get; }
 
     public IReadOnlyList<RawMultistoryStoreyInput> MultistoryStoreys { get; }
+
+    /// <summary>
+    /// Optional shared multistory assembly key (e.g., from <c>Stairs.MultistoryStairsId</c>) so both
+    /// pinned multistory storeys and unpinned separate <c>Stairs</c> members share stack identity.
+    /// </summary>
+    public string? MultistoryKey { get; }
 }

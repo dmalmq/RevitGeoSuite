@@ -12,10 +12,7 @@ public static class DetailCategory
     /// <summary>A stair step line matching the reference GDB convention.</summary>
     public const string Steps = "steps";
 
-    /// <summary>An architectural stair cut-plane break line emitted in CutPlane projection mode.</summary>
-    public const string BreakLine = "breakline";
-
-    /// <summary>A model line whose line style could not be read.</summary>
+    /// <summary>A model line whose line style could not be read, or a CutPlane stair break line.</summary>
     public const string Line = "line";
 
     /// <summary>The category of a model line drawn in <paramref name="lineStyleName"/>.</summary>

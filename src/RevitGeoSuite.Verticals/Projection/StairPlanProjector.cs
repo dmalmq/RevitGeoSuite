@@ -295,15 +295,39 @@ public static class StairPlanProjector
             return;
         }
 
-        // Run straddles cutPlaneZ: snap to exact riser/tread boundary when enabled.
+        // Run straddles cutPlaneZ: snap to exact riser/tread boundary when enabled using the shared
+        // riser-station helper across all four (BeginsWithRiser, EndsWithRiser) combinations.
         double fraction = NtsGeometryHelper.Clamp((cutPlaneZ - runLow) / runRise, 0d, 1d);
         int snappedRiserIdx = -1;
+        int snappedLowerRiserCount = -1;
         if (options.SnapCutToRiser && run.RiserCount >= 2)
         {
-            snappedRiserIdx = (int)Math.Round(fraction * run.RiserCount, MidpointRounding.AwayFromZero);
-            if (snappedRiserIdx < 1) snappedRiserIdx = 1;
-            if (snappedRiserIdx > run.RiserCount - 1) snappedRiserIdx = run.RiserCount - 1;
-            fraction = snappedRiserIdx / (double)run.RiserCount;
+            IReadOnlyList<(int RiserIndex, double Fraction, double StationMeters)> interiorRisers =
+                run.ComputeInteriorRiserStations(length);
+            if (interiorRisers.Count > 0)
+            {
+                double bestDiff = double.PositiveInfinity;
+                int bestIndex = -1;
+                double bestFraction = fraction;
+                for (int r = 0; r < interiorRisers.Count; r++)
+                {
+                    double diff = Math.Abs(interiorRisers[r].Fraction - fraction);
+                    if (diff < bestDiff)
+                    {
+                        bestDiff = diff;
+                        bestIndex = interiorRisers[r].RiserIndex;
+                        bestFraction = interiorRisers[r].Fraction;
+                    }
+                }
+
+                if (bestIndex >= 0)
+                {
+                    snappedRiserIdx = bestIndex;
+                    fraction = bestFraction;
+                    // Count risers at or below the snapped cut riser (inclusive of start riser when BeginsWithRiser).
+                    snappedLowerRiserCount = run.BeginsWithRiser ? bestIndex : bestIndex + 1;
+                }
+            }
         }
 
         double sCut = fraction * length;
@@ -318,8 +342,8 @@ public static class StairPlanProjector
             return;
         }
 
-        int partRisers = snappedRiserIdx > 0
-            ? (isLowerFloor ? snappedRiserIdx : Math.Max(0, run.RiserCount - snappedRiserIdx))
+        int partRisers = snappedLowerRiserCount >= 0
+            ? (isLowerFloor ? snappedLowerRiserCount : Math.Max(0, run.RiserCount - snappedLowerRiserCount))
             : (int)Math.Round(run.RiserCount * (isLowerFloor ? fraction : (1d - fraction)), MidpointRounding.AwayFromZero);
 
         double z0 = isLowerFloor ? runLow : effectiveCutZ;
@@ -811,19 +835,16 @@ public static class StairPlanProjector
         int riserCount = run.RiserCount;
         if (riserCount >= 2)
         {
-            // When both BeginsWithRiser and EndsWithRiser are false, the run has an extra leading
-            // and trailing tread so all riserCount risers lie strictly inside (0, length).
-            int intervals = (!run.BeginsWithRiser && !run.EndsWithRiser) ? riserCount + 1 : riserCount;
-            int lastInteriorIndex = (!run.BeginsWithRiser && !run.EndsWithRiser) ? riserCount : riserCount - 1;
-            double step = length / intervals;
-            for (int k = 1; k <= lastInteriorIndex; k++)
+            IReadOnlyList<(int RiserIndex, double Fraction, double StationMeters)> interiorRisers =
+                run.ComputeInteriorRiserStations(length);
+            for (int i = 0; i < interiorRisers.Count; i++)
             {
-                if (k == excludedRiserIndex)
+                (int riserIdx, _, double s) = interiorRisers[i];
+                if (riserIdx == excludedRiserIndex)
                 {
                     continue;
                 }
 
-                double s = k * step;
                 if (s <= fromStation + 0.01d || s >= toStation - 0.01d)
                 {
                     continue;

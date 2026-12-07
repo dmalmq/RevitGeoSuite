@@ -122,6 +122,32 @@ internal sealed class VerticalCirculationVisibilityResult
             StairProjection);
     }
 
+    public VerticalCirculationVisibilityResult WithClippedPolygons(
+        IReadOnlyList<Polygon2D> visiblePolygons,
+        Geometry geometry)
+    {
+        if (visiblePolygons == null || visiblePolygons.Count == 0 || geometry == null || geometry.IsEmpty)
+        {
+            return this;
+        }
+
+        return new VerticalCirculationVisibilityResult(
+            visiblePolygons,
+            SourceKind,
+            geometry.Area,
+            EvidenceCount,
+            CoveredEvidenceCount,
+            EvidenceCoverageRatio,
+            CandidateCount,
+            MaskApplied,
+            Warning,
+            geometry,
+            Evidence,
+            OverCoverageArea,
+            ExportFeature,
+            StairProjection);
+    }
+
     public VerticalCirculationVisibilityResult WithMaskApplied(
         IReadOnlyList<Polygon2D> visiblePolygons,
         Geometry geometry,

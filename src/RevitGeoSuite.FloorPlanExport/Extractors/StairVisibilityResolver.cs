@@ -185,76 +185,33 @@ internal sealed class StairVisibilityResolver
     }
 
     /// <summary>
-    /// Resolves all active storeys of a <see cref="MultistoryStairs"/> on <paramref name="view"/>'s level
-    /// through <see cref="StairPlanProjector.ProjectStack"/>, guaranteeing zero-overlap geometry on
-    /// intermediate floors while preserving per-storey <c>:ms&lt;BaseLevelId&gt;</c> identity.
+    /// Resolves ALL parametric <see cref="Stairs"/> active on <paramref name="view"/>'s level
+    /// (single-storey stairs, unpinned <see cref="MultistoryStairs"/> members, and expanded pinned
+    /// <see cref="MultistoryStairs"/> storeys) in ONE unified <see cref="StairPlanProjector.ProjectStack"/>
+    /// batch so stacked flights obey strict non-overlap regardless of pinning or <c>STAIRS_BASE_OFFSET</c>.
     /// </summary>
-    internal bool TryResolveMultistoryByVerticals(
-        Stairs stairs,
-        ViewPlan? view,
-        IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)> activeStoreys,
-        out Dictionary<long, VerticalCirculationVisibilityResult> resultsByBaseLevelId)
-    {
-        resultsByBaseLevelId = new Dictionary<long, VerticalCirculationVisibilityResult>();
-        if (DrawingSettings == null || view == null || activeStoreys == null || activeStoreys.Count == 0)
-        {
-            return false;
-        }
-
-        if (!RevitStairsAdapter.TryProjectMultistoryForLevel(
-                stairs,
-                view,
-                activeStoreys,
-                DrawingSettings,
-                ProjectionProfile,
-                _projectPoint,
-                _transformPointToHost,
-                out Dictionary<long, StairStoreyProjectionSlice> slices))
-        {
-            return false;
-        }
-
-        foreach (KeyValuePair<long, StairStoreyProjectionSlice> kvp in slices)
-        {
-            if (TryBuildProjectionVisibilityResult(
-                    kvp.Value.Polygons,
-                    VerticalCirculationVisibilitySourceKind.DrawingRule,
-                    kvp.Value.Projection,
-                    out VerticalCirculationVisibilityResult? built) &&
-                built != null)
-            {
-                resultsByBaseLevelId[kvp.Key] = built;
-            }
-        }
-
-        return resultsByBaseLevelId.Count > 0;
-    }
-
-    /// <summary>
-    /// Resolves a batch of single-storey <see cref="Stairs"/> on <paramref name="view"/>'s level via
-    /// <see cref="StairPlanProjector.ProjectStack"/> so stacked separate single-storey stair elements
-    /// in the same stairwell also obey the stacked-stairwell non-overlap invariant.
-    /// </summary>
-    internal Dictionary<long, VerticalCirculationVisibilityResult> ResolveSingleStoreyStairsBatchByVerticals(
-        IReadOnlyList<Stairs> singleStoreyStairs,
+    internal Dictionary<StairStoreySlotKey, VerticalCirculationVisibilityResult> ResolveAllParametricStairsBatchByVerticals(
+        IReadOnlyList<Stairs> stairsList,
+        IReadOnlyDictionary<long, IReadOnlyList<(MultistoryStairStorey Storey, StairFloorSide Side)>> activeMultistoryStoreysByStairId,
         ViewPlan? view)
     {
-        Dictionary<long, VerticalCirculationVisibilityResult> results = new();
-        if (DrawingSettings == null || view == null || singleStoreyStairs == null || singleStoreyStairs.Count == 0)
+        Dictionary<StairStoreySlotKey, VerticalCirculationVisibilityResult> results = new();
+        if (DrawingSettings == null || view == null || stairsList == null || stairsList.Count == 0)
         {
             return results;
         }
 
-        Dictionary<long, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> projected =
-            RevitStairsAdapter.ProjectSingleStoreyBatchForLevel(
-                singleStoreyStairs,
+        Dictionary<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> projected =
+            RevitStairsAdapter.ProjectAllStairsBatchForLevel(
+                stairsList,
+                activeMultistoryStoreysByStairId,
                 view,
                 DrawingSettings,
                 ProjectionProfile,
                 _projectPoint,
                 _transformPointToHost);
 
-        foreach (KeyValuePair<long, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> kvp in projected)
+        foreach (KeyValuePair<StairStoreySlotKey, (StairFloorProjection Projection, IReadOnlyList<Polygon2D> Polygons)> kvp in projected)
         {
             if (TryBuildProjectionVisibilityResult(
                     kvp.Value.Polygons,
@@ -280,13 +237,18 @@ internal sealed class StairVisibilityResolver
         IReadOnlyList<Element> elements,
         ViewPlan? view,
         IReadOnlyList<KnownLevelElevation> knownLevels,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        long sourceCacheKey = 0L,
+        IDictionary<(long SourceKey, long ElementId), MeshStairAnalysisResult>? analysisCache = null)
     {
         List<NonParametricStairVisibilityResult> resolved = new();
         if (elements == null || elements.Count == 0 || view?.GenLevel == null)
         {
             return resolved;
         }
+
+        double viewLevelMeters = view.GenLevel.ProjectElevation * 0.3048d;
+        const double preFilterToleranceMeters = 0.85d;
 
         List<(Element Element, StairSpec Spec)> analyzed = new();
         for (int i = 0; i < elements.Count; i++)
@@ -297,16 +259,45 @@ internal sealed class StairVisibilityResolver
                 continue;
             }
 
-            if (!RevitMeshStairCollector.TryAnalyzeElement(
+            // Fast bbox Z-span pre-filter before expensive tessellation when element cannot reach viewLevel.
+            if (TryGetElementHostZSpanMeters(element, out double bboxMinMeters, out double bboxMaxMeters) &&
+                (viewLevelMeters < bboxMinMeters - preFilterToleranceMeters ||
+                 viewLevelMeters > bboxMaxMeters + preFilterToleranceMeters))
+            {
+                continue;
+            }
+
+            (long SourceKey, long ElementId) cacheKey = (sourceCacheKey, element.Id.Value);
+            MeshStairAnalysisResult? analysis = null;
+            bool hadCached = analysisCache != null && analysisCache.TryGetValue(cacheKey, out analysis);
+            if (!hadCached)
+            {
+                RevitMeshStairCollector.TryAnalyzeElement(
                     element,
                     _projectPoint,
                     _transformPointToHost,
                     knownLevels,
-                    out MeshStairAnalysisResult analysis) ||
-                analysis.Spec == null)
+                    out analysis);
+                if (analysisCache != null && analysis != null)
+                {
+                    analysisCache[cacheKey] = analysis;
+                }
+            }
+
+            if (analysis == null || !analysis.Success || analysis.Spec == null)
             {
-                string reason = analysis.Diagnostics.FirstOrDefault()?.Message ?? "no walkable stair faces found";
-                warnings.Add($"Non-parametric stair {element.Id.Value} mesh fallback skipped ({reason}).");
+                if (!hadCached)
+                {
+                    string reason = analysis?.Diagnostics.FirstOrDefault()?.Message ?? "no walkable stair faces found";
+                    warnings.Add($"Non-parametric stair {element.Id.Value} mesh fallback skipped ({reason}).");
+                }
+
+                continue;
+            }
+
+            if (viewLevelMeters < analysis.Spec.BaseElevationMeters - preFilterToleranceMeters ||
+                viewLevelMeters > analysis.Spec.TopElevationMeters + preFilterToleranceMeters)
+            {
                 continue;
             }
 
@@ -326,7 +317,6 @@ internal sealed class StairVisibilityResolver
             analyzed.Select(entry => entry.Spec).ToList(),
             options);
 
-        double viewLevelMeters = view.GenLevel.ProjectElevation * 0.3048d;
         StairFloorProjection? matchingFloor = FindClosestFloorProjection(stackedFloors, viewLevelMeters, toleranceMeters: 0.45d);
         if (matchingFloor == null || matchingFloor.Units.Count == 0)
         {
@@ -381,6 +371,49 @@ internal sealed class StairVisibilityResolver
         }
 
         return resolved;
+    }
+
+    private bool TryGetElementHostZSpanMeters(Element element, out double minZMeters, out double maxZMeters)
+    {
+        minZMeters = 0d;
+        maxZMeters = 0d;
+        BoundingBoxXYZ? box;
+        try
+        {
+            box = element.get_BoundingBox(null);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (box == null)
+        {
+            return false;
+        }
+
+        Transform boxTransform = box.Transform ?? Transform.Identity;
+        double minZ = double.MaxValue;
+        double maxZ = double.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            XYZ corner = boxTransform.OfPoint(new XYZ(
+                (i & 1) != 0 ? box.Max.X : box.Min.X,
+                (i & 2) != 0 ? box.Max.Y : box.Min.Y,
+                (i & 4) != 0 ? box.Max.Z : box.Min.Z));
+            XYZ host = _transformPointToHost(corner);
+            if (host.Z < minZ) minZ = host.Z;
+            if (host.Z > maxZ) maxZ = host.Z;
+        }
+
+        if (maxZ < minZ)
+        {
+            return false;
+        }
+
+        minZMeters = minZ * 0.3048d;
+        maxZMeters = maxZ * 0.3048d;
+        return true;
     }
 
     private bool TryResolveSingleElementByMeshFallback(

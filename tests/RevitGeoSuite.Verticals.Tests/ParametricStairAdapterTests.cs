@@ -54,7 +54,8 @@ public sealed class ParametricStairAdapterTests
         Assert.Null(spec.MultistoryKey);
         StairRunSpec mappedRun = Assert.Single(spec.Runs);
         Assert.Equal(2.0d, mappedRun.ActualRunWidthMeters, 3);
-        Assert.Equal(6.0d / 18d, mappedRun.TreadDepthMeters, 4);
+        // BeginsWithRiser = true, EndsWithRiser = true => 18 - 1 = 17 tread intervals.
+        Assert.Equal(6.0d / 17d, mappedRun.TreadDepthMeters, 4);
         Assert.Equal(2, mappedRun.RunPath.Count);
         Assert.True(mappedRun.BeginsWithRiser);
         Assert.True(mappedRun.EndsWithRiser);
@@ -260,5 +261,144 @@ public sealed class ParametricStairAdapterTests
         IReadOnlyList<VerticalSegment2D> arrRisers = StairExportFeaturePlanner.FilterSegmentsIntersectingUnits(l2.RiserLines, arrivingUnits);
         Assert.NotEmpty(depRisers);
         Assert.NotEmpty(arrRisers);
+    }
+
+    [Theory]
+    [InlineData(true, true, 11, 10)]
+    [InlineData(true, false, 12, 11)]
+    [InlineData(false, true, 12, 11)]
+    [InlineData(false, false, 13, 12)]
+    public void AllFourBeginsAndEndsWithRiserCombinations_UseSharedTreadIntervalsAndCutPlaneStations(
+        bool beginsWithRiser,
+        bool endsWithRiser,
+        int expectedTreadIntervals,
+        int expectedInteriorRiserCount)
+    {
+        const int risers = 12;
+        const double length = 6.0d;
+        RawStairRunInput rawRun = new RawStairRunInput(
+            runId: "run-flags",
+            pathPoints: new[] { new VerticalPoint2D(0d, 1.0d), new VerticalPoint2D(length, 1.0d) },
+            footprintExteriorRing: new[]
+            {
+                new VerticalPoint2D(0d, 0d),
+                new VerticalPoint2D(length, 0d),
+                new VerticalPoint2D(length, 2.0d),
+                new VerticalPoint2D(0d, 2.0d),
+                new VerticalPoint2D(0d, 0d),
+            },
+            actualRunWidthMeters: 2.0d,
+            baseElevationMeters: 0d,
+            topElevationMeters: 3.6d,
+            actualRisersNumber: risers,
+            treadDepthMeters: 0d,
+            beginsWithRiser: beginsWithRiser,
+            endsWithRiser: endsWithRiser);
+
+        StairSpec spec = Assert.Single(ParametricStairSpecMapper.MapToStairSpecs(new RawStairAssemblyInput(
+            "stair-flags", "L1", 0d, "L2", 3.6d, new[] { rawRun })));
+
+        Assert.Equal(expectedTreadIntervals, StairRunSpec.ComputeTreadIntervalCount(risers, beginsWithRiser, endsWithRiser));
+        Assert.Equal(length / expectedTreadIntervals, spec.Runs[0].TreadDepthMeters, 4);
+
+        IReadOnlyList<(int RiserIndex, double Fraction, double StationMeters)> interior =
+            spec.Runs[0].ComputeInteriorRiserStations(length);
+        Assert.Equal(expectedInteriorRiserCount, interior.Count);
+
+        StairProjectionOptions cutOptions = ParametricStairSpecMapper.BuildProjectionOptions(
+            profile: StairProjectionProfile.CutPlane,
+            cutHeightMeters: 1.25d,
+            snapCutToRiser: true);
+
+        IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(spec, cutOptions);
+        StairFloorProjection lower = floors[0];
+        StairFloorProjection upper = floors[1];
+
+        Assert.Equal(0d, StairTestFixtures.ComputeOverlapArea(lower, upper), 4);
+        VerticalSegment2D cutBreak = Assert.Single(lower.BreakLines);
+
+        // Break line X must coincide exactly with one of the shared interior riser stations.
+        Assert.Contains(interior, r => Math.Abs(r.StationMeters - cutBreak.Midpoint.X) <= 1e-3d);
+
+        // Total visible interior risers across lower + upper equals all interior risers minus the cut riser.
+        Assert.Equal(expectedInteriorRiserCount - 1, lower.RiserLines.Count + upper.RiserLines.Count);
+
+        // No emitted riser line may duplicate the cut break station.
+        Assert.DoesNotContain(
+            lower.RiserLines.Concat(upper.RiserLines),
+            line => Math.Abs(line.Midpoint.X - cutBreak.Midpoint.X) <= 1e-2d);
+    }
+
+    [Fact]
+    public void UnpinnedAndPinnedMultistoryStoreys_WithBaseOffsetAndSharedMultistoryKey_ResolveZeroOverlapOnCanonicalLevel()
+    {
+        // Unpinned lower storey (with +0.60 m base offset!) and pinned upper storey share MultistoryKey = "ms-group-77"
+        // and bind their active intermediate level to canonicalViewLevelKey ("view-level:3.600").
+        const string canonicalLevel = "view-level:3.600";
+        const string sharedMsKey = "ms-group-77";
+
+        RawStairRunInput lowerRun = new RawStairRunInput(
+            "run-unpinned",
+            new[] { new VerticalPoint2D(0d, 1.0d), new VerticalPoint2D(6.0d, 1.0d) },
+            new[]
+            {
+                new VerticalPoint2D(0d, 0d),
+                new VerticalPoint2D(6.0d, 0d),
+                new VerticalPoint2D(6.0d, 2.0d),
+                new VerticalPoint2D(0d, 2.0d),
+                new VerticalPoint2D(0d, 0d),
+            },
+            actualRunWidthMeters: 2.0d,
+            baseElevationMeters: 0.60d,
+            topElevationMeters: 4.20d,
+            actualRisersNumber: 18);
+
+        RawStairRunInput upperRun = new RawStairRunInput(
+            "run-pinned",
+            new[] { new VerticalPoint2D(0d, 1.0d), new VerticalPoint2D(6.0d, 1.0d) },
+            new[]
+            {
+                new VerticalPoint2D(0d, 0d),
+                new VerticalPoint2D(6.0d, 0d),
+                new VerticalPoint2D(6.0d, 2.0d),
+                new VerticalPoint2D(0d, 2.0d),
+                new VerticalPoint2D(0d, 0d),
+            },
+            actualRunWidthMeters: 2.0d,
+            baseElevationMeters: 4.20d,
+            topElevationMeters: 7.80d,
+            actualRisersNumber: 18);
+
+        StairSpec unpinnedLower = Assert.Single(ParametricStairSpecMapper.MapToStairSpecs(new RawStairAssemblyInput(
+            elementUniqueId: "unpinned-uid",
+            baseLevelKey: "L:101",
+            baseElevationMeters: 0.60d,
+            topLevelKey: canonicalLevel,
+            topElevationMeters: 4.20d,
+            runs: new[] { lowerRun },
+            landings: null,
+            multistoryStoreys: null,
+            multistoryKey: sharedMsKey)));
+
+        StairSpec pinnedUpper = Assert.Single(ParametricStairSpecMapper.MapToStairSpecs(new RawStairAssemblyInput(
+            elementUniqueId: ParametricStairSpecMapper.FormatMultistoryGroupId("pinned-uid", 202),
+            baseLevelKey: canonicalLevel,
+            baseElevationMeters: 4.20d,
+            topLevelKey: "L:303",
+            topElevationMeters: 7.80d,
+            runs: new[] { upperRun },
+            landings: null,
+            multistoryStoreys: null,
+            multistoryKey: sharedMsKey)));
+
+        IReadOnlyList<StairFloorProjection> stacked = StairPlanProjector.ProjectStack(
+            new[] { unpinnedLower, pinnedUpper },
+            ParametricStairSpecMapper.BuildProjectionOptions(StairProjectionProfile.ReferenceGdb, emitCombinedUnitPolygon: true));
+
+        StairFloorProjection l2 = Assert.Single(stacked, f => f.LevelId == canonicalLevel);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(l2);
+        Assert.Equal(12.0d, StairTestFixtures.TotalUnitArea(l2), 3);
+        Assert.Single(l2.Mouths, m => m.Role == MouthRole.Entry);
+        Assert.Single(l2.Mouths, m => m.Role == MouthRole.Exit);
     }
 }
