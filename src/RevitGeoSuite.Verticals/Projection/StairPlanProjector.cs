@@ -193,6 +193,7 @@ public static class StairPlanProjector
         }
 
         // 2. Project landings.
+        double landingTol = Math.Min(tol, stairRise * 0.25d);
         for (int i = 0; i < validLandings.Count; i++)
         {
             (StairLandingSpec landing, NetTopologySuite.Geometries.Geometry lg) = validLandings[i];
@@ -201,15 +202,15 @@ public static class StairPlanProjector
             {
                 // Zero-overlap partition at cutPlaneZ: strictly <= cutPlaneZ on lower floor, > cutPlaneZ on upper floor.
                 includeLanding = isLowerFloor
-                    ? landing.ElevationMeters <= cutPlaneZ + tol
-                    : landing.ElevationMeters > cutPlaneZ + tol;
+                    ? landing.ElevationMeters <= cutPlaneZ + landingTol
+                    : landing.ElevationMeters > cutPlaneZ + landingTol;
             }
             else
             {
                 // ReferenceGdb: intermediate landings at midZ appear on BOTH lower and upper floor projections.
                 includeLanding = isLowerFloor
-                    ? landing.ElevationMeters <= midZ + tol
-                    : landing.ElevationMeters >= midZ - tol;
+                    ? landing.ElevationMeters <= midZ + landingTol
+                    : landing.ElevationMeters >= midZ - landingTol;
             }
 
             if (!includeLanding)
@@ -234,14 +235,11 @@ public static class StairPlanProjector
         }
 
         // 3. Filter floor-relevant mouths (Entry on lower floor, Exit on upper floor).
+        MouthRole expectedRole = isLowerFloor ? MouthRole.Entry : MouthRole.Exit;
         for (int i = 0; i < topology.Mouths.Count; i++)
         {
             MouthSegment mouth = topology.Mouths[i];
-            bool matchesFloor = isLowerFloor
-                ? mouth.Role == MouthRole.Entry || Math.Abs(mouth.ElevationMeters - spec.BaseElevationMeters) <= tol
-                : mouth.Role == MouthRole.Exit || Math.Abs(mouth.ElevationMeters - spec.TopElevationMeters) <= tol;
-
-            if (matchesFloor && mouth.Role != MouthRole.Intermediate)
+            if (mouth.Role == expectedRole)
             {
                 contrib.Mouths.Add(mouth);
             }

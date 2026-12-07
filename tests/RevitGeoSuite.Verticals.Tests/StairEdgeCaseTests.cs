@@ -356,6 +356,26 @@ public sealed class StairEdgeCaseTests
         Assert.NotEmpty(cutFloors[1].Units);
         Assert.Equal(0.0d, StairTestFixtures.ComputeOverlapArea(cutFloors[0], cutFloors[1]), 5);
         Assert.Equal(0.72d, StairTestFixtures.ComputeUnionArea(cutFloors[0], cutFloors[1]), 3);
+
+        // Verify a 0.10 m single-step rise (< 0.15 m default tolerance) never admits opposite-role mouths.
+        StairSpec tinyStep = StairTestFixtures.CreateStraightStair(
+            groupId: "tiny-step",
+            baseLevelId: "L1",
+            baseZ: 0d,
+            topLevelId: "L2",
+            topZ: 0.10d,
+            length: 0.60d,
+            width: 1.20d,
+            risers: 1);
+
+        foreach (StairProjectionOptions opts in new[] { StairProjectionOptions.DefaultReferenceGdb, StairProjectionOptions.DefaultCutPlane })
+        {
+            IReadOnlyList<StairFloorProjection> tinyFloors = StairPlanProjector.Project(tinyStep, opts);
+            Assert.Single(tinyFloors[0].Mouths);
+            Assert.Equal(MouthRole.Entry, tinyFloors[0].Mouths[0].Role);
+            Assert.Single(tinyFloors[1].Mouths);
+            Assert.Equal(MouthRole.Exit, tinyFloors[1].Mouths[0].Role);
+        }
     }
 
     [Fact]
