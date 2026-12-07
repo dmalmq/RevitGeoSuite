@@ -261,17 +261,17 @@ public static class StairPlanProjector
         StairProjectionOptions options,
         FlightFloorContribution contrib)
     {
-        double tol = options.ElevationMatchToleranceMeters;
         double runLow = run.BaseElevationMeters;
         double runHigh = run.TopElevationMeters;
         double runRise = runHigh - runLow;
+        double tol = Math.Min(options.ElevationMatchToleranceMeters, runRise * 0.25d);
         double length = path.LengthMeters;
         VerticalFloorSide floorSide = isLowerFloor ? VerticalFloorSide.Lower : VerticalFloorSide.Upper;
 
         bool whollyBelow = runHigh <= cutPlaneZ + tol;
         bool whollyAbove = runLow >= cutPlaneZ - tol;
 
-        if (whollyBelow)
+        if (whollyBelow && !whollyAbove)
         {
             if (!isLowerFloor)
             {
@@ -284,7 +284,7 @@ public static class StairPlanProjector
             return;
         }
 
-        if (whollyAbove)
+        if (whollyAbove && !whollyBelow)
         {
             if (isLowerFloor)
             {
@@ -366,13 +366,14 @@ public static class StairPlanProjector
         double runLow = run.BaseElevationMeters;
         double runHigh = run.TopElevationMeters;
         double runRise = runHigh - runLow;
+        double runTol = Math.Min(tol, runRise * 0.25d);
         double length = path.LengthMeters;
         double halfOverlap = options.ReferenceOverlapMeters * 0.5d;
         double spacing = options.ReferenceStepSpacingMeters;
         VerticalFloorSide floorSide = isLowerFloor ? VerticalFloorSide.Lower : VerticalFloorSide.Upper;
 
-        bool whollyBelowMid = runHigh <= midZ + tol;
-        bool whollyAboveMid = runLow >= midZ - tol;
+        bool whollyBelowMid = runHigh <= midZ + runTol;
+        bool whollyAboveMid = runLow >= midZ - runTol;
 
         if (whollyBelowMid && !whollyAboveMid)
         {

@@ -347,6 +347,29 @@ public sealed class StairEdgeCaseTests
         IReadOnlyList<StairFloorProjection> floors = StairPlanProjector.Project(shortStep);
         Assert.Single(floors[0].Mouths, m => m.Role == MouthRole.Entry);
         Assert.Single(floors[1].Mouths, m => m.Role == MouthRole.Exit);
+
+        // Also verify CutPlane slices the short 0.20 m-rise run into valid non-overlapping halves on BOTH floors.
+        IReadOnlyList<StairFloorProjection> cutFloors = StairPlanProjector.Project(shortStep, StairProjectionOptions.DefaultCutPlane);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(cutFloors[0]);
+        StairTestFixtures.AssertAllPolygonsValidAndNonOverlapping(cutFloors[1]);
+        Assert.NotEmpty(cutFloors[0].Units);
+        Assert.NotEmpty(cutFloors[1].Units);
+        Assert.Equal(0.0d, StairTestFixtures.ComputeOverlapArea(cutFloors[0], cutFloors[1]), 5);
+        Assert.Equal(0.72d, StairTestFixtures.ComputeUnionArea(cutFloors[0], cutFloors[1]), 3);
+    }
+
+    [Fact]
+    public void FlaredBoundaryMouth_ExpandsProbeToFullWallToWallWidth()
+    {
+        // Bottom width is 1.4 m (x=0), top width is 4.2 m (x=6), exceeding the initial 2.5 m probe width.
+        StairSpec flared = StairTestFixtures.CreateFlaredSketchedRunStair("flared-mouths");
+        StairTopology topo = StairTopologyBuilder.Build(flared);
+
+        MouthSegment entry = Assert.Single(topo.Mouths, m => m.Role == MouthRole.Entry);
+        MouthSegment exit = Assert.Single(topo.Mouths, m => m.Role == MouthRole.Exit);
+
+        Assert.Equal(1.40d, entry.WidthMeters, 3);
+        Assert.Equal(4.20d, exit.WidthMeters, 3);
     }
 
     [Fact]

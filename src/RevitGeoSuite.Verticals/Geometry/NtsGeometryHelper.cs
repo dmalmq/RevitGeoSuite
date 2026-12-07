@@ -307,9 +307,9 @@ internal static class NtsGeometryHelper
             pEnd = center + (normal * half);
             Point sPt = Factory.CreatePoint(new Coordinate(pStart.X, pStart.Y));
             Point ePt = Factory.CreatePoint(new Coordinate(pEnd.X, pEnd.Y));
-            bool startInside = footprint.Contains(sPt);
-            bool endInside = footprint.Contains(ePt);
-            if ((!startInside && !endInside) || probeWidth >= maxWidth - 1e-6d)
+            bool startCovered = footprint.Covers(sPt);
+            bool endCovered = footprint.Covers(ePt);
+            if ((!startCovered && !endCovered) || probeWidth >= maxWidth - 1e-6d)
             {
                 break;
             }
