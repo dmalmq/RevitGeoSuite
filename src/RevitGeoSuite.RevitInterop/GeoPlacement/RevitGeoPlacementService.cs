@@ -113,7 +113,7 @@ public sealed class RevitGeoPlacementService : IRevitGeoPlacementService
 
     private static double ResolveTrueNorthAngleDegrees(Document document, PlacementIntent intent)
     {
-        double currentAngleDegrees = document.ActiveProjectLocation.GetProjectPosition(XYZ.Zero).Angle * (180.0d / Math.PI);
+        double currentAngleDegrees = ProjectLocationTransformHelper.GetTrueNorthAngleDegrees(document.ActiveProjectLocation);
         return intent.ApplyMode == PlacementApplyMode.ProjectLocationAndAngle
             ? intent.TrueNorthAngle ?? currentAngleDegrees
             : currentAngleDegrees;

@@ -8,12 +8,14 @@ using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.CesiumHandoff;
+using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Commands;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.UI;
+using RevitGeoSuite.Georeference;
 using RevitGeoSuite.RevitInterop;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Localization;
@@ -286,6 +288,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 HeightDatum = request.HeightDatum,
                 AnchorEasting = tiles.AnchorEasting,
                 AnchorNorthing = tiles.AnchorNorthing,
+                VerticalDatumEpsg = tiles.VerticalDatumEpsg,
+                NorthReference = tiles.NorthReference,
+                CombinedScaleFactor = tiles.CombinedScaleFactor,
+                MeridianConvergenceRad = tiles.MeridianConvergenceRad,
+                ControlPointEastingM = tiles.ControlPointEastingM,
+                ControlPointNorthingM = tiles.ControlPointNorthingM,
                 ModelId = tiles.ModelId,
                 ModelRole = tiles.ModelRole,
                 LevelMap = gis.LevelMap,
@@ -377,6 +385,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         public string GeoidModel = string.Empty;
         public double AnchorEasting;
         public double AnchorNorthing;
+        public int? VerticalDatumEpsg;
+        public string? NorthReference;
+        public double? CombinedScaleFactor;
+        public double? MeridianConvergenceRad;
+        public double? ControlPointEastingM;
+        public double? ControlPointNorthingM;
         public string? ModelId;
         public string? ModelRole;
         public Tiles3DExportState State = new();
@@ -420,6 +434,24 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         string? modelId = new ModelIdentityService().GetOrCreate(document, warnings);
 
         Tiles3DExportReferenceContext context = prep.Package.ReferenceContext;
+        double controlEastingM = currentState.ProjectBasePoint.HasSharedPosition
+            ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedEastWestFeet!.Value)
+            : context.AnchorProjectedCoordinate.Easting;
+        double controlNorthingM = currentState.ProjectBasePoint.HasSharedPosition
+            ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedNorthSouthFeet!.Value)
+            : context.AnchorProjectedCoordinate.Northing;
+        double geoidOffsetM = prep.Package.GeoidHeightOffsetMeters;
+        double orthometricHeightM = context.AnchorElevationMeters - geoidOffsetM;
+        JapanGridScaleResult? gridScale = JapanGridScaleCalculator.IsJapanPlaneZone(context.ProjectCrs.EpsgCode)
+            ? JapanGridScaleCalculator.Evaluate(
+                context.ProjectCrs.EpsgCode,
+                context.AnchorLatitude,
+                context.AnchorLongitude,
+                controlEastingM,
+                orthometricHeightM,
+                geoidOffsetM)
+            : null;
+
         return new Tiles3DStepResult
         {
             TilesetPath = exportResult.TilesetPath,
@@ -431,6 +463,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             GeoidModel = prep.Package.GeoidModel,
             AnchorEasting = context.AnchorProjectedCoordinate.Easting,
             AnchorNorthing = context.AnchorProjectedCoordinate.Northing,
+            VerticalDatumEpsg = info?.VerticalDatumEpsg,
+            NorthReference = info?.NorthReference?.ToContractString(),
+            CombinedScaleFactor = gridScale?.CombinedScaleFactor,
+            MeridianConvergenceRad = gridScale?.MeridianConvergenceRadians,
+            ControlPointEastingM = controlEastingM,
+            ControlPointNorthingM = controlNorthingM,
             ModelId = modelId,
             ModelRole = prep.Package.ModelRole ?? GisStandardStateReader.ReadModelRole(document),
             State = exportResult.UpdatedState,

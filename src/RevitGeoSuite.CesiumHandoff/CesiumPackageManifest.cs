@@ -129,6 +129,70 @@ public sealed class CesiumPackageCrs
     public string CoordinateMode { get; set; } = string.Empty;
 
     public int GisEpsg { get; set; }
+
+    /// <summary>
+    /// Optional explicit vertical datum EPSG code (<c>6695</c> = JGD2011 / GSIGEO2011 vs
+    /// <c>11317</c> = JGD2024 / JPGEO2024). Omitted on legacy manifests.
+    /// </summary>
+    public int? VerticalDatumEpsg { get; set; }
+
+    /// <summary>
+    /// Optional north reference indicating whether Revit's "True North" aligns with projected
+    /// Zone Grid North (<c>"gridNorth"</c>, <c>DeltaGamma = 0</c>) or geodetic True North
+    /// (<c>"trueNorth"</c>, <c>DeltaGamma = gamma</c>). Omitted on legacy manifests.
+    /// </summary>
+    public string? NorthReference { get; set; }
+}
+
+/// <summary>The vertical datum EPSG constants written to <see cref="CesiumPackageCrs.VerticalDatumEpsg"/>.</summary>
+public static class CesiumVerticalDatums
+{
+    /// <summary>JGD2011 (vertical) height — leveling-based Tokyo Peil / GSIGEO2011.</summary>
+    public const int Jgd2011Epsg = 6695;
+
+    /// <summary>JGD2024 (vertical) height — geoid-based Tokyo Peil / JPGEO2024 (effective April 1, 2025).</summary>
+    public const int Jgd2024Epsg = 11317;
+
+    /// <summary>Normalizes a vertical datum EPSG code, returning null when unset or non-positive.</summary>
+    public static int? Normalize(int? epsg) => epsg.HasValue && epsg.Value > 0 ? epsg.Value : null;
+}
+
+/// <summary>The north reference values written to <see cref="CesiumPackageCrs.NorthReference"/>.</summary>
+public static class CesiumNorthReferences
+{
+    /// <summary>Revit shared north aligns with Zone Grid North (<c>DeltaGamma = 0</c>).</summary>
+    public const string GridNorth = "gridNorth";
+
+    /// <summary>Revit shared north aligns with geodetic/astronomic True North (<c>DeltaGamma = gamma</c>).</summary>
+    public const string TrueNorth = "trueNorth";
+
+    /// <summary>
+    /// Normalizes a north reference string (<c>"gridNorth"</c>, <c>"GridNorth"</c>, <c>"grid_north"</c>,
+    /// <c>"trueNorth"</c>, <c>"TrueNorth"</c>, <c>"true_north"</c>) to its canonical camelCase manifest
+    /// token, or null when blank or unknown.
+    /// </summary>
+    public static string? Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string trimmed = value!.Trim();
+        if (string.Equals(trimmed, GridNorth, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "grid_north", StringComparison.OrdinalIgnoreCase))
+        {
+            return GridNorth;
+        }
+
+        if (string.Equals(trimmed, TrueNorth, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "true_north", StringComparison.OrdinalIgnoreCase))
+        {
+            return TrueNorth;
+        }
+
+        return null;
+    }
 }
 
 /// <summary>
@@ -162,6 +226,18 @@ public sealed class CesiumPackageAnchor
 
     /// <summary>The anchor's northing in <see cref="CesiumPackageCrs.ProjectEpsg"/>, metres.</summary>
     public double? Northing { get; set; }
+
+    /// <summary>Optional control-anchored Combined Scale Factor (<c>k_grid * k_elev</c>) for ground-to-grid scaling.</summary>
+    public double? CombinedScaleFactor { get; set; }
+
+    /// <summary>Optional meridian convergence <c>gamma</c> at the anchor, in radians.</summary>
+    public double? MeridianConvergenceRad { get; set; }
+
+    /// <summary>Optional surveyed control benchmark Easting (metres) anchoring CSF ground-to-grid scaling.</summary>
+    public double? ControlPointEastingM { get; set; }
+
+    /// <summary>Optional surveyed control benchmark Northing (metres) anchoring CSF ground-to-grid scaling.</summary>
+    public double? ControlPointNorthingM { get; set; }
 }
 
 /// <summary>The height datum names written to <see cref="CesiumPackageAnchor.HeightDatum"/>.</summary>

@@ -66,6 +66,24 @@ public sealed class CesiumPackageBuildInputs
 
     public double? AnchorNorthing { get; set; }
 
+    /// <summary>Optional explicit vertical datum EPSG (<c>6695</c> GSIGEO2011 vs <c>11317</c> JPGEO2024).</summary>
+    public int? VerticalDatumEpsg { get; set; }
+
+    /// <summary>Optional north reference (<c>"gridNorth"</c> or <c>"trueNorth"</c>).</summary>
+    public string? NorthReference { get; set; }
+
+    /// <summary>Optional control-anchored Combined Scale Factor (<c>k_grid * k_elev</c>).</summary>
+    public double? CombinedScaleFactor { get; set; }
+
+    /// <summary>Optional meridian convergence <c>gamma</c> in radians.</summary>
+    public double? MeridianConvergenceRad { get; set; }
+
+    /// <summary>Optional surveyed control benchmark Easting in metres.</summary>
+    public double? ControlPointEastingM { get; set; }
+
+    /// <summary>Optional surveyed control benchmark Northing in metres.</summary>
+    public double? ControlPointNorthingM { get; set; }
+
     public string? ModelId { get; set; }
 
     /// <summary>Optional additive <c>source.modelRole</c> (<c>"authoring"</c> or <c>"showcase"</c>); omitted when null/unset.</summary>
@@ -295,6 +313,8 @@ public sealed class CesiumPackageLayoutBuilder
                 ProjectEpsg = inputs.ProjectEpsg.Value,
                 CoordinateMode = inputs.CoordinateMode,
                 GisEpsg = inputs.GisEpsg.Value,
+                VerticalDatumEpsg = CesiumVerticalDatums.Normalize(inputs.VerticalDatumEpsg),
+                NorthReference = CesiumNorthReferences.Normalize(inputs.NorthReference),
             }
             : null;
     }
@@ -313,6 +333,10 @@ public sealed class CesiumPackageLayoutBuilder
                 HeightDatum = CesiumHeightDatums.Normalize(inputs.HeightDatum),
                 Easting = inputs.AnchorEasting,
                 Northing = inputs.AnchorNorthing,
+                CombinedScaleFactor = inputs.CombinedScaleFactor,
+                MeridianConvergenceRad = inputs.MeridianConvergenceRad,
+                ControlPointEastingM = inputs.ControlPointEastingM,
+                ControlPointNorthingM = inputs.ControlPointNorthingM,
             }
             : null;
     }

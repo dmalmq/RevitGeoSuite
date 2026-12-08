@@ -31,10 +31,10 @@ public sealed class SharedCoordinateValidator
             return BuildResult(coordinateInfo, findings);
         }
 
-        ProjectPosition positionAtOrigin = location.GetProjectPosition(XYZ.Zero);
+        XYZ originShared = location.GetTotalTransform().Inverse.Origin;
         bool locationAtOrigin =
-            IsNearZero(positionAtOrigin.EastWest) &&
-            IsNearZero(positionAtOrigin.NorthSouth);
+            IsNearZero(originShared.X) &&
+            IsNearZero(originShared.Y);
         if (locationAtOrigin)
         {
             findings.Add(new SharedCoordinateValidationFinding(

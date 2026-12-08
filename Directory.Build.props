@@ -1,21 +1,59 @@
 <Project>
   <!--
     Revit year selects the target framework. Build with -p:RevitYear=<year>; 2024 is the default.
-    To support another year, add one PropertyGroup below (Revit 2025 and 2026 run on
-    net8.0-windows), a provisioning step in .github/workflows/ci.yml, and the year's add-ins
-    folder rule in install/RevitAddinPaths.ps1 and install/RevitGeoSuite.iss.
+    Supported targets:
+      - 2024   -> net48          (Revit 2024)
+      - 2025   -> net8.0-windows (Revit 2025.0-2025.4 Legacy)
+      - 2025.5 -> net10.0-windows (Revit 2025.5 .NET 10 runtime)
+      - 2026   -> net8.0-windows (Revit 2026.0-2026.4 Legacy)
+      - 2026.5 -> net10.0-windows (Revit 2026.5 .NET 10 runtime)
+      - 2027   -> net10.0-windows (Revit 2027)
+    To add another year, add one PropertyGroup below, a provisioning step in .github/workflows/ci.yml,
+    and the year's add-ins folder rule in install/RevitAddinPaths.ps1 and install/RevitGeoSuite.iss.
   -->
   <PropertyGroup>
     <RevitYear Condition="'$(RevitYear)' == ''">2024</RevitYear>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(RevitYear)' == '2024'">
+    <RevitMajorYear>2024</RevitMajorYear>
+    <RevitDefineConstant>REVIT2024</RevitDefineConstant>
     <RevitTargetFramework>net48</RevitTargetFramework>
     <!-- Runtime for build-time tools that load the add-in's own assemblies (the contracts generator). -->
     <BuildToolTargetFramework>net8.0</BuildToolTargetFramework>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(RevitYear)' == '2025'">
+    <RevitMajorYear>2025</RevitMajorYear>
+    <RevitDefineConstant>REVIT2025</RevitDefineConstant>
+    <RevitTargetFramework>net8.0-windows</RevitTargetFramework>
+    <BuildToolTargetFramework>net8.0</BuildToolTargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitYear)' == '2025.5'">
+    <RevitMajorYear>2025</RevitMajorYear>
+    <RevitDefineConstant>REVIT2025;REVIT2025_5</RevitDefineConstant>
+    <RevitTargetFramework>net10.0-windows</RevitTargetFramework>
+    <BuildToolTargetFramework>net10.0</BuildToolTargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitYear)' == '2026'">
+    <RevitMajorYear>2026</RevitMajorYear>
+    <RevitDefineConstant>REVIT2026</RevitDefineConstant>
+    <RevitTargetFramework>net8.0-windows</RevitTargetFramework>
+    <BuildToolTargetFramework>net8.0</BuildToolTargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitYear)' == '2026.5'">
+    <RevitMajorYear>2026</RevitMajorYear>
+    <RevitDefineConstant>REVIT2026;REVIT2026_5</RevitDefineConstant>
+    <RevitTargetFramework>net10.0-windows</RevitTargetFramework>
+    <BuildToolTargetFramework>net10.0</BuildToolTargetFramework>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(RevitYear)' == '2027'">
+    <RevitMajorYear>2027</RevitMajorYear>
+    <RevitDefineConstant>REVIT2027</RevitDefineConstant>
     <RevitTargetFramework>net10.0-windows</RevitTargetFramework>
     <BuildToolTargetFramework>net10.0</BuildToolTargetFramework>
   </PropertyGroup>
@@ -34,13 +72,13 @@
 
   <PropertyGroup>
     <TargetFramework>$(RevitTargetFramework)</TargetFramework>
-    <DefineConstants>$(DefineConstants);REVIT$(RevitYear)</DefineConstants>
+    <DefineConstants>$(DefineConstants);$(RevitDefineConstant)</DefineConstants>
     <LangVersion>12.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">C:\Program Files\Autodesk\Revit $(RevitYear)</RevitInstallDir>
+    <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">C:\Program Files\Autodesk\Revit $(RevitMajorYear)</RevitInstallDir>
     <RepositoryRoot>$(MSBuildThisFileDirectory)</RepositoryRoot>
     <OutputPath>$(RepositoryRoot)bin\Deploy\$(RevitYear)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
@@ -48,6 +86,6 @@
   </PropertyGroup>
 
   <Target Name="CheckRevitYear" BeforeTargets="_CheckForUnsupportedTargetFramework;CollectPackageReferences" Condition="'$(RevitTargetFramework)' == ''">
-    <Error Text="RevitYear '$(RevitYear)' is not supported. Supported years: 2024, 2027. Add a block for it in Directory.Build.props." />
+    <Error Text="RevitYear '$(RevitYear)' is not supported. Supported years: 2024, 2025, 2025.5, 2026, 2026.5, 2027. Add a block for it in Directory.Build.props." />
   </Target>
 </Project>

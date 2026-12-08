@@ -49,4 +49,19 @@ public sealed class GeoProjectInfo
     /// <summary>The hub's ModelId when <see cref="FederationMode"/> is <c>spoke</c>.</summary>
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
     public string? FederationHubModelId { get; set; }
+
+    /// <summary>
+    /// Explicit vertical datum EPSG code (<c>6695</c> = JGD2011 / GSIGEO2011 vs
+    /// <c>11317</c> = JGD2024 / JPGEO2024). Absent on legacy models.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public int? VerticalDatumEpsg { get; set; }
+
+    /// <summary>
+    /// Whether Revit's shared-coordinate "True North" aligns with Zone Grid North
+    /// (<see cref="Coordinates.NorthReference.GridNorth"/>) or geodetic True North
+    /// (<see cref="Coordinates.NorthReference.TrueNorth"/>). Absent on legacy models.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public NorthReference? NorthReference { get; set; }
 }

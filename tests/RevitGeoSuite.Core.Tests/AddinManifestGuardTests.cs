@@ -244,9 +244,17 @@ public sealed class AddinManifestGuardTests
     }
 
     [Theory]
-    [InlineData("2024", "net48")]
-    [InlineData("2027", "net10.0-windows")]
-    public void Each_revit_year_builds_for_the_framework_that_revit_year_loads(string revitYear, string targetFramework)
+    [InlineData("2024", "net48", "2024", "REVIT2024")]
+    [InlineData("2025", "net8.0-windows", "2025", "REVIT2025")]
+    [InlineData("2025.5", "net10.0-windows", "2025", "REVIT2025;REVIT2025_5")]
+    [InlineData("2026", "net8.0-windows", "2026", "REVIT2026")]
+    [InlineData("2026.5", "net10.0-windows", "2026", "REVIT2026;REVIT2026_5")]
+    [InlineData("2027", "net10.0-windows", "2027", "REVIT2027")]
+    public void Each_revit_year_builds_for_the_framework_that_revit_year_loads(
+        string revitYear,
+        string targetFramework,
+        string expectedMajorYear,
+        string expectedDefineConstant)
     {
         XDocument props = XDocument.Load(TestPaths.GetRepoPath("Directory.Build.props"));
         XElement? group = props.Root?.Elements("PropertyGroup")
@@ -254,6 +262,9 @@ public sealed class AddinManifestGuardTests
 
         Assert.NotNull(group);
         Assert.Equal(targetFramework, group!.Element("RevitTargetFramework")?.Value);
+        Assert.Equal(expectedMajorYear, group.Element("RevitMajorYear")?.Value);
+        Assert.Equal(expectedDefineConstant, group.Element("RevitDefineConstant")?.Value);
+        Assert.DoesNotContain(".", group.Element("RevitDefineConstant")?.Value ?? string.Empty);
     }
 
     private static string[] RunPowerShell(string command)

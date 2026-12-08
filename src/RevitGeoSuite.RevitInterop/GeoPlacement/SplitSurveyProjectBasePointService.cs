@@ -114,37 +114,38 @@ public sealed class SplitSurveyProjectBasePointService : ISplitSurveyProjectBase
 
         projectLocation.SetProjectPosition(actualProjectBasePoint, projectBasePointSharedPosition);
 
-        ProjectPosition currentSharedPosition = projectLocation.GetProjectPosition(actualProjectBasePoint);
-        ProjectPosition plusX = projectLocation.GetProjectPosition(actualProjectBasePoint + XYZ.BasisX);
-        ProjectPosition plusY = projectLocation.GetProjectPosition(actualProjectBasePoint + XYZ.BasisY);
-        ProjectPosition plusZ = projectLocation.GetProjectPosition(actualProjectBasePoint + XYZ.BasisZ);
+        Transform internalToShared = ProjectLocationTransformHelper.GetInternalToSharedTransform(projectLocation);
+        XYZ currentSharedPosition = internalToShared.OfPoint(actualProjectBasePoint);
+        XYZ basisX = internalToShared.BasisX;
+        XYZ basisY = internalToShared.BasisY;
+        XYZ basisZ = internalToShared.BasisZ;
 
         double targetSurveyEastFeet = intent.SharedSurveyProjectedCoordinate!.Value.Easting * MetersToFeet;
         double targetSurveyNorthFeet = intent.SharedSurveyProjectedCoordinate.Value.Northing * MetersToFeet;
         double targetSurveyElevationFeet = intent.SharedSurveyOrigin.ElevationMeters * MetersToFeet;
-        double deltaEastFeet = targetSurveyEastFeet - currentSharedPosition.EastWest;
-        double deltaNorthFeet = targetSurveyNorthFeet - currentSharedPosition.NorthSouth;
+        double deltaEastFeet = targetSurveyEastFeet - currentSharedPosition.X;
+        double deltaNorthFeet = targetSurveyNorthFeet - currentSharedPosition.Y;
 
         if (!ProjectBasePointMoveMath.TrySolvePlanOffset(
                 deltaEastFeet,
                 deltaNorthFeet,
-                plusX.EastWest - currentSharedPosition.EastWest,
-                plusX.NorthSouth - currentSharedPosition.NorthSouth,
-                plusY.EastWest - currentSharedPosition.EastWest,
-                plusY.NorthSouth - currentSharedPosition.NorthSouth,
+                basisX.X,
+                basisX.Y,
+                basisY.X,
+                basisY.Y,
                 out double deltaXFeet,
                 out double deltaYFeet))
         {
             throw new InvalidOperationException("The current project location basis could not be inverted to position the Survey Point.");
         }
 
-        double verticalBasis = plusZ.Elevation - currentSharedPosition.Elevation;
+        double verticalBasis = basisZ.Z;
         if (Math.Abs(verticalBasis) < 1e-6d)
         {
             throw new InvalidOperationException("The current project location basis could not be inverted vertically to position the Survey Point.");
         }
 
-        double deltaZFeet = (targetSurveyElevationFeet - currentSharedPosition.Elevation) / verticalBasis;
+        double deltaZFeet = (targetSurveyElevationFeet - currentSharedPosition.Z) / verticalBasis;
         XYZ desiredSurveyPoint = actualProjectBasePoint + new XYZ(deltaXFeet, deltaYFeet, deltaZFeet);
         MoveSurveyPointLocally(document, surveyPoint, desiredSurveyPoint);
     }
@@ -252,7 +253,7 @@ public sealed class SplitSurveyProjectBasePointService : ISplitSurveyProjectBase
 
     private static double ResolveTrueNorthAngleDegrees(Document document, SplitSurveyProjectBasePointIntent intent)
     {
-        double currentAngleDegrees = document.ActiveProjectLocation.GetProjectPosition(XYZ.Zero).Angle * (180.0d / Math.PI);
+        double currentAngleDegrees = ProjectLocationTransformHelper.GetTrueNorthAngleDegrees(document.ActiveProjectLocation);
         return intent.ApplyMode == PlacementApplyMode.ProjectLocationAndAngle
             ? intent.TrueNorthAngle ?? currentAngleDegrees
             : currentAngleDegrees;

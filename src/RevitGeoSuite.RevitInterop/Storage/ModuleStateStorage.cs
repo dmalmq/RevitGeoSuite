@@ -30,6 +30,7 @@ public sealed class ModuleStateStorage : IModuleStateStore
         }
 
         RevitDocumentHandle handle = RequireRevitDocumentHandle(document);
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         Schema schema = GetOrCreateSchema();
         Dictionary<string, StorageEnvelope<string>> entries = LoadPayloadForWrite(handle.Document, schema);
         entries[moduleId] = new StorageEnvelope<string>
@@ -111,6 +112,7 @@ public sealed class ModuleStateStorage : IModuleStateStore
         }
 
         RevitDocumentHandle handle = RequireRevitDocumentHandle(document);
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         if (handle.Document.IsFamilyDocument || handle.Document.ProjectInformation is null)
         {
             return;

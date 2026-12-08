@@ -23,6 +23,7 @@ public sealed class PlacementAuditStorage
 
         RevitDocumentHandle handle = document as RevitDocumentHandle
             ?? throw new InvalidOperationException("Audit storage requires a RevitDocumentHandle.");
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         Schema schema = GetOrCreateSchema();
         string payload = JsonConvert.SerializeObject(record);
 

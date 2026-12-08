@@ -24,6 +24,7 @@ public sealed class GeoProjectInfoStorage : IGeoProjectInfoStore
         }
 
         RevitDocumentHandle handle = RequireRevitDocumentHandle(document);
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         if (info.NeedsIdentityCarriedForward())
         {
             // Re-georeferencing builds a fresh GeoProjectInfo; the model's identity must survive it.
@@ -112,6 +113,7 @@ public sealed class GeoProjectInfoStorage : IGeoProjectInfoStore
     public void Clear(IDocumentHandle document)
     {
         RevitDocumentHandle handle = RequireRevitDocumentHandle(document);
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         if (handle.Document.IsFamilyDocument || handle.Document.ProjectInformation is null)
         {
             return;
