@@ -60,12 +60,24 @@ public static class GeoProjectInfoExtensions
                 info.FederationHubModelId = previous.FederationHubModelId;
             }
         }
+
+        if (!info.VerticalDatumEpsg.HasValue)
+        {
+            info.VerticalDatumEpsg = previous.VerticalDatumEpsg;
+        }
+
+        if (!info.NorthReference.HasValue)
+        {
+            info.NorthReference = previous.NorthReference;
+        }
     }
 
     public static bool NeedsIdentityCarriedForward(this GeoProjectInfo info) =>
         string.IsNullOrWhiteSpace(info.ModelId)
         || string.IsNullOrWhiteSpace(info.GisStationFolder)
-        || string.IsNullOrWhiteSpace(info.FederationMode);
+        || string.IsNullOrWhiteSpace(info.FederationMode)
+        || !info.VerticalDatumEpsg.HasValue
+        || !info.NorthReference.HasValue;
 
     public static void ApplyCanonicalLocation(
         this GeoProjectInfo info,

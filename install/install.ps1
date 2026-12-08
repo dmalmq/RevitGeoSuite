@@ -85,6 +85,7 @@ if (-not $isAdmin) {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $repoRoot = Split-Path -Parent $scriptDir
 
+$majorYear = Get-RevitMajorYear -RevitYear $RevitYear
 $addinsRoot = Get-RevitAddinsRoot -RevitYear $RevitYear
 $staleAddinsRoot = Get-StaleRevitAddinsRoot -RevitYear $RevitYear
 $installDir = Join-Path $addinsRoot "KanizuRevit"
@@ -94,7 +95,7 @@ $addinFile = Join-Path $addinsRoot "KanizuRevit.addin"
 $legacyInstallDir = Join-Path $addinsRoot "RevitGeoSuite"
 $legacyAddinFile = Join-Path $addinsRoot "RevitGeoSuite.addin"
 $legacyUserAddinFile = if ($env:APPDATA) {
-    Join-Path $env:APPDATA "Autodesk\Revit\Addins\$RevitYear\RevitGeoSuite.addin"
+    Join-Path $env:APPDATA "Autodesk\Revit\Addins\$majorYear\RevitGeoSuite.addin"
 } else {
     $null
 }

@@ -46,20 +46,21 @@ internal sealed class SharedCoordinateProjector
 
     private static AffineTransform2D CreateTransform(ProjectLocation projectLocation)
     {
-        ProjectPosition origin = projectLocation.GetProjectPosition(XYZ.Zero);
-        ProjectPosition xAxis = projectLocation.GetProjectPosition(XYZ.BasisX);
-        ProjectPosition yAxis = projectLocation.GetProjectPosition(XYZ.BasisY);
+        Transform internalToShared = projectLocation.GetTotalTransform().Inverse;
+        XYZ origin = internalToShared.Origin;
+        XYZ basisX = internalToShared.BasisX;
+        XYZ basisY = internalToShared.BasisY;
 
         double feetToMeters = CrsTransformer.FeetToMetersFactor;
         Point2D originMeters = new(
-            origin.EastWest * feetToMeters,
-            origin.NorthSouth * feetToMeters);
+            origin.X * feetToMeters,
+            origin.Y * feetToMeters);
         Point2D xBasisMeters = new(
-            (xAxis.EastWest - origin.EastWest) * feetToMeters,
-            (xAxis.NorthSouth - origin.NorthSouth) * feetToMeters);
+            basisX.X * feetToMeters,
+            basisX.Y * feetToMeters);
         Point2D yBasisMeters = new(
-            (yAxis.EastWest - origin.EastWest) * feetToMeters,
-            (yAxis.NorthSouth - origin.NorthSouth) * feetToMeters);
+            basisY.X * feetToMeters,
+            basisY.Y * feetToMeters);
 
         return new AffineTransform2D(originMeters, xBasisMeters, yBasisMeters);
     }

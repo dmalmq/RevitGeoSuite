@@ -8,12 +8,14 @@ using Autodesk.Revit.DB;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.CesiumHandoff;
+using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Commands;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.UI;
+using RevitGeoSuite.Georeference;
 using RevitGeoSuite.RevitInterop;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Localization;
@@ -286,6 +288,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 HeightDatum = request.HeightDatum,
                 AnchorEasting = tiles.AnchorEasting,
                 AnchorNorthing = tiles.AnchorNorthing,
+                VerticalDatumEpsg = tiles.VerticalDatumEpsg,
+                NorthReference = tiles.NorthReference,
+                CombinedScaleFactor = tiles.CombinedScaleFactor,
+                MeridianConvergenceRad = tiles.MeridianConvergenceRad,
+                ControlPointEastingM = tiles.ControlPointEastingM,
+                ControlPointNorthingM = tiles.ControlPointNorthingM,
                 ModelId = tiles.ModelId,
                 ModelRole = tiles.ModelRole,
                 LevelMap = gis.LevelMap,
@@ -377,6 +385,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         public string GeoidModel = string.Empty;
         public double AnchorEasting;
         public double AnchorNorthing;
+        public int? VerticalDatumEpsg;
+        public string? NorthReference;
+        public double? CombinedScaleFactor;
+        public double? MeridianConvergenceRad;
+        public double? ControlPointEastingM;
+        public double? ControlPointNorthingM;
         public string? ModelId;
         public string? ModelRole;
         public Tiles3DExportState State = new();
@@ -420,6 +434,40 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         string? modelId = new ModelIdentityService().GetOrCreate(document, warnings);
 
         Tiles3DExportReferenceContext context = prep.Package.ReferenceContext;
+        bool useProjectBasePointControl = currentState.ProjectBasePoint.HasSharedPosition
+            && currentState.ProjectBasePoint.HasEstimatedLocation;
+        double controlEastingM = useProjectBasePointControl
+            ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedEastWestFeet!.Value)
+            : context.AnchorProjectedCoordinate.Easting;
+        double controlNorthingM = useProjectBasePointControl
+            ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedNorthSouthFeet!.Value)
+            : context.AnchorProjectedCoordinate.Northing;
+        double controlLatitude = useProjectBasePointControl
+            ? currentState.ProjectBasePoint.EstimatedLatitudeDegrees!.Value
+            : context.AnchorLatitude;
+        double controlLongitude = useProjectBasePointControl
+            ? currentState.ProjectBasePoint.EstimatedLongitudeDegrees!.Value
+            : context.AnchorLongitude;
+        double geoidOffsetM = prep.Package.GeoidHeightOffsetMeters;
+        double orthometricHeightM = (useProjectBasePointControl
+            ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedElevationFeet!.Value)
+            : (context.AnchorElevationMeters - geoidOffsetM));
+        bool controlIsFinite = !double.IsNaN(controlEastingM) && !double.IsInfinity(controlEastingM)
+            && !double.IsNaN(controlNorthingM) && !double.IsInfinity(controlNorthingM)
+            && !double.IsNaN(controlLatitude) && !double.IsInfinity(controlLatitude)
+            && !double.IsNaN(controlLongitude) && !double.IsInfinity(controlLongitude)
+            && !double.IsNaN(orthometricHeightM) && !double.IsInfinity(orthometricHeightM)
+            && !double.IsNaN(geoidOffsetM) && !double.IsInfinity(geoidOffsetM);
+        JapanGridScaleResult? gridScale = controlIsFinite && JapanGridScaleCalculator.IsJapanPlaneZone(context.ProjectCrs.EpsgCode)
+            ? JapanGridScaleCalculator.Evaluate(
+                context.ProjectCrs.EpsgCode,
+                controlLatitude,
+                controlLongitude,
+                controlEastingM,
+                orthometricHeightM,
+                geoidOffsetM)
+            : null;
+
         return new Tiles3DStepResult
         {
             TilesetPath = exportResult.TilesetPath,
@@ -431,6 +479,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             GeoidModel = prep.Package.GeoidModel,
             AnchorEasting = context.AnchorProjectedCoordinate.Easting,
             AnchorNorthing = context.AnchorProjectedCoordinate.Northing,
+            VerticalDatumEpsg = info?.VerticalDatumEpsg,
+            NorthReference = info?.NorthReference?.ToContractString(),
+            CombinedScaleFactor = gridScale?.CombinedScaleFactor,
+            MeridianConvergenceRad = gridScale?.MeridianConvergenceRadians,
+            ControlPointEastingM = gridScale is not null ? controlEastingM : (double?)null,
+            ControlPointNorthingM = gridScale is not null ? controlNorthingM : (double?)null,
             ModelId = modelId,
             ModelRole = prep.Package.ModelRole ?? GisStandardStateReader.ReadModelRole(document),
             State = exportResult.UpdatedState,

@@ -155,4 +155,123 @@ public sealed class CesiumPackageManifestTests
         Assert.Equal(expected, CesiumModelRoles.Normalize(input));
         Assert.Equal(expectedShowcase, CesiumModelRoles.IsShowcase(input));
     }
+
+    [Fact]
+    public void GeodeticFields_RoundTripWhenSetAndOmitWhenNull()
+    {
+        CesiumPackageManifest legacy = CreateSample();
+        string legacyJson = CesiumPackageManifestSerializer.Serialize(legacy);
+        Assert.DoesNotContain("\"verticalDatumEpsg\"", legacyJson);
+        Assert.DoesNotContain("\"northReference\"", legacyJson);
+        Assert.DoesNotContain("\"combinedScaleFactor\"", legacyJson);
+        Assert.DoesNotContain("\"meridianConvergenceRad\"", legacyJson);
+        Assert.DoesNotContain("\"controlPointEastingM\"", legacyJson);
+        Assert.DoesNotContain("\"controlPointNorthingM\"", legacyJson);
+
+        CesiumPackageManifest parsedLegacy = CesiumPackageManifestSerializer.Deserialize(legacyJson);
+        Assert.Null(parsedLegacy.Crs!.VerticalDatumEpsg);
+        Assert.Null(parsedLegacy.Crs.NorthReference);
+        Assert.Null(parsedLegacy.Anchor!.CombinedScaleFactor);
+        Assert.Null(parsedLegacy.Anchor.MeridianConvergenceRad);
+        Assert.Null(parsedLegacy.Anchor.ControlPointEastingM);
+        Assert.Null(parsedLegacy.Anchor.ControlPointNorthingM);
+
+        CesiumPackageManifest geodetic = CreateSample();
+        geodetic.Crs!.VerticalDatumEpsg = CesiumVerticalDatums.Jgd2024Epsg;
+        geodetic.Crs.NorthReference = CesiumNorthReferences.GridNorth;
+        geodetic.Anchor!.CombinedScaleFactor = 0.99989413d;
+        geodetic.Anchor.MeridianConvergenceRad = -0.00067425d;
+        geodetic.Anchor.ControlPointEastingM = -5995.185d;
+        geodetic.Anchor.ControlPointNorthingM = -35367.230d;
+
+        string json = CesiumPackageManifestSerializer.Serialize(geodetic);
+        Assert.Contains("\"verticalDatumEpsg\": 11317", json);
+        Assert.Contains("\"northReference\": \"gridNorth\"", json);
+        Assert.Contains("\"combinedScaleFactor\": 0.99989413", json);
+        Assert.Contains("\"meridianConvergenceRad\": -0.00067425", json);
+        Assert.Contains("\"controlPointEastingM\": -5995.185", json);
+        Assert.Contains("\"controlPointNorthingM\": -35367.23", json);
+
+        CesiumPackageManifest parsed = CesiumPackageManifestSerializer.Deserialize(json);
+        Assert.Equal(11317, parsed.Crs!.VerticalDatumEpsg);
+        Assert.Equal("gridNorth", parsed.Crs.NorthReference);
+        Assert.Equal(0.99989413d, parsed.Anchor!.CombinedScaleFactor!.Value, 9);
+        Assert.Equal(-0.00067425d, parsed.Anchor.MeridianConvergenceRad!.Value, 9);
+        Assert.Equal(-5995.185d, parsed.Anchor.ControlPointEastingM!.Value, 6);
+        Assert.Equal(-35367.230d, parsed.Anchor.ControlPointNorthingM!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData("gridNorth", "gridNorth")]
+    [InlineData("GridNorth", "gridNorth")]
+    [InlineData("grid_north", "gridNorth")]
+    [InlineData("trueNorth", "trueNorth")]
+    [InlineData("TrueNorth", "trueNorth")]
+    [InlineData("true_north", "trueNorth")]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("magnetic", null)]
+    public void CesiumNorthReferences_NormalizeAcceptsAliases(string? input, string? expected)
+    {
+        Assert.Equal(expected, CesiumNorthReferences.Normalize(input));
+    }
+
+    [Fact]
+    public void LayoutBuilder_WriteManifest_PropagatesGeodeticInputsToManifestAndJson()
+    {
+        string tempRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "rgs-geodesy-manifest-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var builder = new CesiumPackageLayoutBuilder();
+            CesiumPackageLayout layout = builder.CreateLayout(tempRoot);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(layout.TilesDirectory, "tileset.json"), "{}");
+
+            var inputs = new CesiumPackageBuildInputs
+            {
+                BuildingId = "tokyo-station",
+                BuildingName = "Tokyo Station",
+                SourceModel = "Tokyo.rvt",
+                DocumentKey = "doc-key",
+                GeneratorVersion = "1.7.0",
+                ProjectEpsg = 6677,
+                CoordinateMode = "SharedCoordinates",
+                GisEpsg = 6677,
+                VerticalDatumEpsg = CesiumVerticalDatums.Jgd2011Epsg,
+                NorthReference = "TrueNorth",
+                AnchorLat = 35.6812d,
+                AnchorLon = 139.7671d,
+                AnchorElevationMeters = 40.2d,
+                GeoidOffsetMeters = 36.7d,
+                GeoidModel = "GSIGEO2011",
+                HeightDatum = "TP",
+                AnchorEasting = -5995.185d,
+                AnchorNorthing = -35367.230d,
+                CombinedScaleFactor = 0.99989413d,
+                MeridianConvergenceRad = -0.00067425d,
+                ControlPointEastingM = -5995.185d,
+                ControlPointNorthingM = -35367.230d,
+            };
+
+            CesiumPackageManifest manifest = builder.WriteManifest(layout, inputs);
+            CesiumPackageManifest reloaded = CesiumPackageManifestSerializer.Deserialize(
+                System.IO.File.ReadAllText(layout.ManifestPath));
+
+            Assert.NotNull(manifest.Crs);
+            Assert.Equal(6695, reloaded.Crs!.VerticalDatumEpsg);
+            Assert.Equal("trueNorth", reloaded.Crs.NorthReference);
+
+            Assert.NotNull(manifest.Anchor);
+            Assert.Equal(0.99989413d, reloaded.Anchor!.CombinedScaleFactor!.Value, 9);
+            Assert.Equal(-0.00067425d, reloaded.Anchor.MeridianConvergenceRad!.Value, 9);
+            Assert.Equal(-5995.185d, reloaded.Anchor.ControlPointEastingM!.Value, 6);
+            Assert.Equal(-35367.230d, reloaded.Anchor.ControlPointNorthingM!.Value, 6);
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(tempRoot))
+            {
+                System.IO.Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

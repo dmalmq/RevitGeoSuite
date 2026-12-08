@@ -18,19 +18,29 @@
   #define RevitYear "2024"
 #endif
 
+; Point releases that switched runtimes (2025.5 / 2026.5 on .NET 10) install into the host major
+; year's Revit directory and Addins\<RevitMajorYear> folder while keeping RevitYear distinct for
+; payload verification (RevitYear.txt) and installer naming.
+#if Pos(".", RevitYear) > 0
+  #define RevitMajorYear Copy(RevitYear, 1, Pos(".", RevitYear) - 1)
+#else
+  #define RevitMajorYear RevitYear
+#endif
+
 #define AppName "Kanizu Revit"
 #define AppPublisher "Kanizu"
-; Keep the legacy AppId so upgrading from RevitGeoSuite replaces the Windows Installed Apps entry cleanly.
-#define AppId "RevitGeoSuite.Revit" + RevitYear
+; Keep the legacy AppId per major year so upgrading 2025 -> 2025.5 or from RevitGeoSuite replaces
+; the Windows Installed Apps entry cleanly.
+#define AppId "RevitGeoSuite.Revit" + RevitMajorYear
 ; Same rule as install\RevitAddinPaths.ps1: Revit 2026 and earlier read machine-wide add-ins from
 ; ProgramData; Revit 2027 and later read them from Program Files only. StaleAddinsRoot is the folder
 ; this year does not read, cleared in case an earlier install put a copy there.
-#if Int(RevitYear) >= 2027
-  #define AddinsRoot "{commonpf64}\Autodesk\Revit\Addins\" + RevitYear
-  #define StaleAddinsRoot "{commonappdata}\Autodesk\Revit\Addins\" + RevitYear
+#if Int(RevitMajorYear) >= 2027
+  #define AddinsRoot "{commonpf64}\Autodesk\Revit\Addins\" + RevitMajorYear
+  #define StaleAddinsRoot "{commonappdata}\Autodesk\Revit\Addins\" + RevitMajorYear
 #else
-  #define AddinsRoot "{commonappdata}\Autodesk\Revit\Addins\" + RevitYear
-  #define StaleAddinsRoot "{commonpf64}\Autodesk\Revit\Addins\" + RevitYear
+  #define AddinsRoot "{commonappdata}\Autodesk\Revit\Addins\" + RevitMajorYear
+  #define StaleAddinsRoot "{commonpf64}\Autodesk\Revit\Addins\" + RevitMajorYear
 #endif
 #define InstallSubDir "KanizuRevit"
 
@@ -74,7 +84,7 @@ Type: filesandordirs; Name: "{app}"
 ; Cleanly remove any legacy RevitGeoSuite install so both add-ins can never load side-by-side.
 Type: files; Name: "{#AddinsRoot}\RevitGeoSuite.addin"
 Type: filesandordirs; Name: "{#AddinsRoot}\RevitGeoSuite"
-Type: files; Name: "{userappdata}\Autodesk\Revit\Addins\{#RevitYear}\RevitGeoSuite.addin"
+Type: files; Name: "{userappdata}\Autodesk\Revit\Addins\{#RevitMajorYear}\RevitGeoSuite.addin"
 Type: files; Name: "{#StaleAddinsRoot}\KanizuRevit.addin"
 Type: filesandordirs; Name: "{#StaleAddinsRoot}\KanizuRevit"
 Type: files; Name: "{#StaleAddinsRoot}\RevitGeoSuite.addin"
@@ -88,10 +98,10 @@ Source: "{#DistDir}\KanizuRevit.addin"; DestDir: "{#AddinsRoot}"; Flags: ignorev
 function InitializeSetup(): Boolean;
 begin
   Result := True;
-  if not FileExists(ExpandConstant('{pf}\Autodesk\Revit {#RevitYear}\Revit.exe')) then
+  if not FileExists(ExpandConstant('{pf}\Autodesk\Revit {#RevitMajorYear}\Revit.exe')) then
   begin
     if MsgBox(
-      'Autodesk Revit {#RevitYear} was not detected on this machine.'#13#10#13#10 +
+      'Autodesk Revit {#RevitMajorYear} was not detected on this machine.'#13#10#13#10 +
       'Install anyway?',
       mbConfirmation,
       MB_YESNO) = IDNO then

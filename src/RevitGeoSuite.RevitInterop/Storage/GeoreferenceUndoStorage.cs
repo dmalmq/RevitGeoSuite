@@ -17,6 +17,7 @@ public sealed class GeoreferenceUndoStorage
     {
         if (handle is null) throw new ArgumentNullException(nameof(handle));
         if (snapshot is null) throw new ArgumentNullException(nameof(snapshot));
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         if (handle.Document.IsFamilyDocument || handle.Document.ProjectInformation is null)
         {
             throw new InvalidOperationException("Georeference undo snapshots are not supported in family documents.");
@@ -66,6 +67,7 @@ public sealed class GeoreferenceUndoStorage
     public void Clear(RevitDocumentHandle handle)
     {
         if (handle is null) throw new ArgumentNullException(nameof(handle));
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
         if (handle.Document.IsFamilyDocument || handle.Document.ProjectInformation is null)
         {
             return;

@@ -10,6 +10,8 @@ public sealed class BasePointSnapshot
 
     public double ZFeet { get; set; }
 
+    public bool IsClipped { get; set; }
+
     public double? SharedEastWestFeet { get; set; }
 
     public double? SharedNorthSouthFeet { get; set; }

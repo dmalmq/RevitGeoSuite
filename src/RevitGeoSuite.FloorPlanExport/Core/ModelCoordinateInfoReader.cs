@@ -20,7 +20,7 @@ public sealed class ModelCoordinateInfoReader
         }
 
         ProjectLocation? location = document.ActiveProjectLocation;
-        ProjectPosition? position = location?.GetProjectPosition(XYZ.Zero);
+        Transform? internalToShared = location?.GetTotalTransform().Inverse;
         SiteLocation? siteLocation = document.SiteLocation;
         string siteCoordinateSystemId = siteLocation?.GeoCoordinateSystemId?.Trim() ?? string.Empty;
         string siteCoordinateSystemDefinition = siteLocation?.GeoCoordinateSystemDefinition?.Trim() ?? string.Empty;
@@ -30,7 +30,7 @@ public sealed class ModelCoordinateInfoReader
         {
             DisplayLengthUnitLabel = ReadDisplayLengthUnitLabel(document),
             ActiveProjectLocationName = location?.Name?.Trim() ?? string.Empty,
-            SharedCoordinateSummary = BuildSharedCoordinateSummary(position),
+            SharedCoordinateSummary = BuildSharedCoordinateSummary(internalToShared),
             SiteCoordinateSystemId = siteCoordinateSystemId,
             SiteCoordinateSystemDefinition = siteCoordinateSystemDefinition,
             ResolvedSourceEpsg = resolvedSourceEpsg,
@@ -55,17 +55,19 @@ public sealed class ModelCoordinateInfoReader
         }
     }
 
-    private static string BuildSharedCoordinateSummary(ProjectPosition? position)
+    private static string BuildSharedCoordinateSummary(Transform? internalToShared)
     {
-        if (position == null)
+        if (internalToShared == null)
         {
             return "Unavailable";
         }
 
-        double eastWestMeters = position.EastWest * CrsTransformer.FeetToMetersFactor;
-        double northSouthMeters = position.NorthSouth * CrsTransformer.FeetToMetersFactor;
-        double elevationMeters = position.Elevation * CrsTransformer.FeetToMetersFactor;
-        double angleDegrees = position.Angle * (180d / Math.PI);
+        XYZ sharedOrigin = internalToShared.Origin;
+        XYZ basisX = internalToShared.BasisX;
+        double eastWestMeters = sharedOrigin.X * CrsTransformer.FeetToMetersFactor;
+        double northSouthMeters = sharedOrigin.Y * CrsTransformer.FeetToMetersFactor;
+        double elevationMeters = sharedOrigin.Z * CrsTransformer.FeetToMetersFactor;
+        double angleDegrees = Math.Atan2(basisX.Y, basisX.X) * (180d / Math.PI);
         return string.Format(
             CultureInfo.InvariantCulture,
             "EW {0:0.###} m, NS {1:0.###} m, Elev {2:0.###} m, Angle {3:0.###}ﾂｰ",

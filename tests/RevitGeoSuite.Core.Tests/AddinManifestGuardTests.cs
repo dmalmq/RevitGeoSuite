@@ -54,24 +54,26 @@ public sealed class AddinManifestGuardTests
     }
 
     [Theory]
-    [InlineData(2024, true)]
-    [InlineData(2026, true)]
-    [InlineData(2027, false)]
-    public void Install_scripts_put_the_addin_where_that_revit_year_loads_it(int revitYear, bool usesProgramData)
+    [InlineData("2024", "2024", true)]
+    [InlineData("2025", "2025", true)]
+    [InlineData("2025.5", "2025", true)]
+    [InlineData("2026", "2026", true)]
+    [InlineData("2026.5", "2026", true)]
+    [InlineData("2027", "2027", false)]
+    public void Install_scripts_put_the_addin_where_that_revit_year_loads_it(string revitYear, string expectedAddinsYear, bool usesProgramData)
     {
         string helper = TestPaths.GetRepoPath(Path.Combine("install", "RevitAddinPaths.ps1"));
         string template = TestPaths.GetRepoPath(Path.Combine("install", "KanizuRevit.addin.template"));
         string programFiles = Environment.GetEnvironmentVariable("ProgramFiles") is { Length: > 0 } pf ? pf : @"C:\Program Files";
         string programData = Environment.GetEnvironmentVariable("ProgramData") is { Length: > 0 } pd ? pd : @"C:\ProgramData";
-        string yearText = revitYear.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        string addinsRoot = Path.Combine(usesProgramData ? programData : programFiles, "Autodesk", "Revit", "Addins", yearText);
-        string staleRoot = Path.Combine(usesProgramData ? programFiles : programData, "Autodesk", "Revit", "Addins", yearText);
+        string addinsRoot = Path.Combine(usesProgramData ? programData : programFiles, "Autodesk", "Revit", "Addins", expectedAddinsYear);
+        string staleRoot = Path.Combine(usesProgramData ? programFiles : programData, "Autodesk", "Revit", "Addins", expectedAddinsYear);
 
         string[] output = RunPowerShell(
             $". '{helper}'; " +
-            $"Get-RevitAddinsRoot -RevitYear {revitYear}; " +
-            $"Get-StaleRevitAddinsRoot -RevitYear {revitYear}; " +
-            $"([xml](Get-AddinManifestContents -TemplatePath '{template}' -RevitYear {revitYear})).RevitAddIns.AddIn.Assembly");
+            $"Get-RevitAddinsRoot -RevitYear '{revitYear}'; " +
+            $"Get-StaleRevitAddinsRoot -RevitYear '{revitYear}'; " +
+            $"([xml](Get-AddinManifestContents -TemplatePath '{template}' -RevitYear '{revitYear}')).RevitAddIns.AddIn.Assembly");
 
         Assert.Equal(new[] { addinsRoot, staleRoot, @"KanizuRevit\RevitGeoSuite.Shell.dll" }, output);
     }
@@ -146,10 +148,11 @@ public sealed class AddinManifestGuardTests
         string iss = File.ReadAllText(TestPaths.GetRepoPath(Path.Combine("install", "RevitGeoSuite.iss")));
 
         Assert.Equal("2027", Regex.Match(helper, @"\$FirstProgramFilesAddinsYear = (\d+)").Groups[1].Value);
+        Assert.Contains(@"#define RevitMajorYear Copy(RevitYear, 1, Pos(""."", RevitYear) - 1)", iss, StringComparison.Ordinal);
         Match rule = Regex.Match(
             iss,
-            @"#if Int\(RevitYear\) >= (?<year>\d+)\s+#define AddinsRoot ""(?<newer>[^""]+)"" \+ RevitYear\s+#define StaleAddinsRoot ""(?<newerStale>[^""]+)"" \+ RevitYear\s+" +
-            @"#else\s+#define AddinsRoot ""(?<older>[^""]+)"" \+ RevitYear\s+#define StaleAddinsRoot ""(?<olderStale>[^""]+)"" \+ RevitYear\s+#endif");
+            @"#if Int\(RevitMajorYear\) >= (?<year>\d+)\s+#define AddinsRoot ""(?<newer>[^""]+)"" \+ RevitMajorYear\s+#define StaleAddinsRoot ""(?<newerStale>[^""]+)"" \+ RevitMajorYear\s+" +
+            @"#else\s+#define AddinsRoot ""(?<older>[^""]+)"" \+ RevitMajorYear\s+#define StaleAddinsRoot ""(?<olderStale>[^""]+)"" \+ RevitMajorYear\s+#endif");
 
         Assert.True(rule.Success, "RevitGeoSuite.iss must choose AddinsRoot and StaleAddinsRoot by Revit year.");
         Assert.Equal("2027", rule.Groups["year"].Value);
@@ -179,12 +182,20 @@ public sealed class AddinManifestGuardTests
     public void Payload_validation_accepts_matching_year_and_refuses_mismatched_year()
     {
 #if NETFRAMEWORK
-        const int matchingYear = 2024;
-        const int wrongYear = 2027;
+        const string matchingYear = "2024";
+        const string wrongYear = "2027";
         const string expectedTfm = ".NETFramework,Version=v4.8";
+#elif NET10_0_OR_GREATER
+        const string matchingYear = "2027";
+        const string wrongYear = "2025";
+        const string expectedTfm = ".NETCoreApp,Version=v10.0";
+#elif NET8_0
+        const string matchingYear = "2025";
+        const string wrongYear = "2025.5";
+        const string expectedTfm = ".NETCoreApp,Version=v8.0";
 #else
-        const int matchingYear = 2027;
-        const int wrongYear = 2024;
+        const string matchingYear = "2027";
+        const string wrongYear = "2024";
         const string expectedTfm = ".NETCoreApp,Version=v10.0";
 #endif
 
@@ -199,23 +210,23 @@ public sealed class AddinManifestGuardTests
             string[] detected = RunPowerShell(
                 $". '{helper}'; " +
                 $"Get-AssemblyTargetFramework -AssemblyPath '{fakeShellDll}'; " +
-                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear {matchingYear}; " +
-                $"Write-RevitYearStamp -Directory '{tempDir}' -RevitYear {matchingYear} | Out-Null; " +
-                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear {matchingYear} -RequireYearStamp; " +
+                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear '{matchingYear}'; " +
+                $"Write-RevitYearStamp -Directory '{tempDir}' -RevitYear '{matchingYear}' | Out-Null; " +
+                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear '{matchingYear}' -RequireYearStamp; " +
                 "'OK'");
             Assert.Equal(new[] { expectedTfm, "OK" }, detected);
 
             // RevitYear.txt must be plain ASCII/UTF-8 without BOM so Inno Setup ISPP FileRead matches cleanly.
             byte[] stampBytes = File.ReadAllBytes(Path.Combine(tempDir, "RevitYear.txt"));
             Assert.Equal(
-                System.Text.Encoding.ASCII.GetBytes(matchingYear.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                System.Text.Encoding.ASCII.GetBytes(matchingYear),
                 stampBytes);
 
             // Mismatched RevitYear.txt stamp is refused.
             (int wrongStampExit, _, string wrongStampErr) = RunPowerShellResult(
                 $". '{helper}'; " +
-                $"Write-RevitYearStamp -Directory '{tempDir}' -RevitYear {wrongYear} | Out-Null; " +
-                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear {matchingYear}");
+                $"Write-RevitYearStamp -Directory '{tempDir}' -RevitYear '{wrongYear}' | Out-Null; " +
+                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear '{matchingYear}'");
             Assert.NotEqual(0, wrongStampExit);
             Assert.Contains("RevitYear.txt", Regex.Replace(wrongStampErr, @"\s+", " "), StringComparison.OrdinalIgnoreCase);
 
@@ -223,14 +234,14 @@ public sealed class AddinManifestGuardTests
             File.Delete(Path.Combine(tempDir, "RevitYear.txt"));
             (int missingStampExit, _, string missingStampErr) = RunPowerShellResult(
                 $". '{helper}'; " +
-                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear {matchingYear} -RequireYearStamp");
+                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear '{matchingYear}' -RequireYearStamp");
             Assert.NotEqual(0, missingStampExit);
             Assert.Contains("missing RevitYear.txt", Regex.Replace(missingStampErr, @"\s+", " "), StringComparison.OrdinalIgnoreCase);
 
             // Mismatched TargetFrameworkAttribute on the DLL itself is refused even without RevitYear.txt.
             (int wrongTfmExit, _, string wrongTfmErr) = RunPowerShellResult(
                 $". '{helper}'; " +
-                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear {wrongYear}");
+                $"Assert-RevitPayloadMatchesYear -SourceDirectory '{tempDir}' -RevitYear '{wrongYear}'");
             Assert.NotEqual(0, wrongTfmExit);
             Assert.Contains("target framework mismatch", Regex.Replace(wrongTfmErr, @"\s+", " "), StringComparison.OrdinalIgnoreCase);
         }
@@ -244,9 +255,17 @@ public sealed class AddinManifestGuardTests
     }
 
     [Theory]
-    [InlineData("2024", "net48")]
-    [InlineData("2027", "net10.0-windows")]
-    public void Each_revit_year_builds_for_the_framework_that_revit_year_loads(string revitYear, string targetFramework)
+    [InlineData("2024", "net48", "2024", "REVIT2024")]
+    [InlineData("2025", "net8.0-windows", "2025", "REVIT2025")]
+    [InlineData("2025.5", "net10.0-windows", "2025", "REVIT2025;REVIT2025_5")]
+    [InlineData("2026", "net8.0-windows", "2026", "REVIT2026")]
+    [InlineData("2026.5", "net10.0-windows", "2026", "REVIT2026;REVIT2026_5")]
+    [InlineData("2027", "net10.0-windows", "2027", "REVIT2027")]
+    public void Each_revit_year_builds_for_the_framework_that_revit_year_loads(
+        string revitYear,
+        string targetFramework,
+        string expectedMajorYear,
+        string expectedDefineConstant)
     {
         XDocument props = XDocument.Load(TestPaths.GetRepoPath("Directory.Build.props"));
         XElement? group = props.Root?.Elements("PropertyGroup")
@@ -254,6 +273,9 @@ public sealed class AddinManifestGuardTests
 
         Assert.NotNull(group);
         Assert.Equal(targetFramework, group!.Element("RevitTargetFramework")?.Value);
+        Assert.Equal(expectedMajorYear, group.Element("RevitMajorYear")?.Value);
+        Assert.Equal(expectedDefineConstant, group.Element("RevitDefineConstant")?.Value);
+        Assert.DoesNotContain(".", group.Element("RevitDefineConstant")?.Value ?? string.Empty);
     }
 
     private static string[] RunPowerShell(string command)

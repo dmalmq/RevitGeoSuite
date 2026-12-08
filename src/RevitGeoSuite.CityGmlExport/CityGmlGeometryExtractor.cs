@@ -351,16 +351,16 @@ public sealed class CityGmlGeometryExtractor
         public static GeometryExtractionFrame Create(ProjectLocation projectLocation, CityGmlExportReferenceContext referenceContext)
         {
             XYZ anchorPoint = new XYZ(referenceContext.AnchorXFeet, referenceContext.AnchorYFeet, referenceContext.AnchorZFeet);
-            ProjectPosition anchor = projectLocation.GetProjectPosition(anchorPoint);
-            ProjectPosition plusX = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X + 1d, anchorPoint.Y, anchorPoint.Z));
-            ProjectPosition plusY = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X, anchorPoint.Y + 1d, anchorPoint.Z));
-            ProjectPosition plusZ = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X, anchorPoint.Y, anchorPoint.Z + 1d));
+            Transform internalToShared = projectLocation.GetTotalTransform().Inverse;
+            XYZ basisX = internalToShared.BasisX;
+            XYZ basisY = internalToShared.BasisY;
+            XYZ basisZ = internalToShared.BasisZ;
 
             return new GeometryExtractionFrame(
                 anchorPoint,
-                new SharedVector(plusX.EastWest - anchor.EastWest, plusX.NorthSouth - anchor.NorthSouth, plusX.Elevation - anchor.Elevation),
-                new SharedVector(plusY.EastWest - anchor.EastWest, plusY.NorthSouth - anchor.NorthSouth, plusY.Elevation - anchor.Elevation),
-                new SharedVector(plusZ.EastWest - anchor.EastWest, plusZ.NorthSouth - anchor.NorthSouth, plusZ.Elevation - anchor.Elevation),
+                new SharedVector(basisX.X, basisX.Y, basisX.Z),
+                new SharedVector(basisY.X, basisY.Y, basisY.Z),
+                new SharedVector(basisZ.X, basisZ.Y, basisZ.Z),
                 referenceContext);
         }
 

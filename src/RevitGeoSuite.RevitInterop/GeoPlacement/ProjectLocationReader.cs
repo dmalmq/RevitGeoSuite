@@ -56,7 +56,9 @@ public sealed class ProjectLocationReader : IProjectLocationReader
             BasePoint surveyPoint = BasePoint.GetSurveyPoint(document);
             BasePoint projectBasePoint = BasePoint.GetProjectBasePoint(document);
             ProjectLocation projectLocation = document.ActiveProjectLocation;
-            ProjectPosition projectPosition = projectLocation.GetProjectPosition(XYZ.Zero);
+            Transform internalToShared = ProjectLocationTransformHelper.GetInternalToSharedTransform(projectLocation);
+            XYZ sharedOriginFeet = internalToShared.OfPoint(XYZ.Zero);
+            double trueNorthAngleRadians = ProjectLocationTransformHelper.GetTrueNorthAngleRadians(internalToShared);
             SiteLocation? siteLocation = document.SiteLocation;
 
             RevitDocumentHandle documentHandle = new RevitDocumentHandle(document);
@@ -66,10 +68,10 @@ public sealed class ProjectLocationReader : IProjectLocationReader
 
             ProjectPositionSnapshot positionSnapshot = new ProjectPositionSnapshot
             {
-                EastWestFeet = projectPosition.EastWest,
-                NorthSouthFeet = projectPosition.NorthSouth,
-                ElevationFeet = projectPosition.Elevation,
-                AngleRadians = projectPosition.Angle
+                EastWestFeet = sharedOriginFeet.X,
+                NorthSouthFeet = sharedOriginFeet.Y,
+                ElevationFeet = sharedOriginFeet.Z,
+                AngleRadians = trueNorthAngleRadians
             };
 
             ExistingSetupDetectionResult detection = existingSetupDetector.Detect(positionSnapshot, hasStoredGeoInfo);
@@ -100,9 +102,10 @@ public sealed class ProjectLocationReader : IProjectLocationReader
                 SiteLatitudeDegrees = rawSiteCoordinate?.Latitude,
                 SiteLongitudeDegrees = rawSiteCoordinate?.Longitude,
                 SiteTimeZoneHours = siteLocation?.TimeZone,
+                SiteGeoCoordinateSystemId = siteLocation?.GeoCoordinateSystemId ?? string.Empty,
                 ProjectPosition = positionSnapshot,
-                SurveyPoint = CreateBasePointSnapshot("Survey Point", surveyPoint, projectLocation, sharedCoordinateCrs),
-                ProjectBasePoint = CreateBasePointSnapshot("Project Base Point", projectBasePoint, projectLocation, sharedCoordinateCrs)
+                SurveyPoint = CreateBasePointSnapshot("Survey Point", surveyPoint, internalToShared, sharedCoordinateCrs),
+                ProjectBasePoint = CreateBasePointSnapshot("Project Base Point", projectBasePoint, internalToShared, sharedCoordinateCrs)
             };
         }
         catch (Exception ex)
@@ -119,7 +122,7 @@ public sealed class ProjectLocationReader : IProjectLocationReader
     private static BasePointSnapshot CreateBasePointSnapshot(
         string name,
         BasePoint basePoint,
-        ProjectLocation projectLocation,
+        Transform internalToShared,
         CrsReference? sharedCoordinateCrs)
     {
         XYZ position = basePoint.Position;
@@ -128,18 +131,19 @@ public sealed class ProjectLocationReader : IProjectLocationReader
             Name = name,
             XFeet = position.X,
             YFeet = position.Y,
-            ZFeet = position.Z
+            ZFeet = position.Z,
+            IsClipped = basePoint.Clipped
         };
 
-        ProjectPosition pointPosition = projectLocation.GetProjectPosition(position);
-        snapshot.SharedEastWestFeet = pointPosition.EastWest;
-        snapshot.SharedNorthSouthFeet = pointPosition.NorthSouth;
-        snapshot.SharedElevationFeet = pointPosition.Elevation;
+        XYZ sharedPosition = internalToShared.OfPoint(position);
+        snapshot.SharedEastWestFeet = sharedPosition.X;
+        snapshot.SharedNorthSouthFeet = sharedPosition.Y;
+        snapshot.SharedElevationFeet = sharedPosition.Z;
 
         GeographicCoordinate? located = Locator.Locate(
             sharedCoordinateCrs,
-            pointPosition.EastWest * FeetToMeters,
-            pointPosition.NorthSouth * FeetToMeters);
+            sharedPosition.X * FeetToMeters,
+            sharedPosition.Y * FeetToMeters);
         if (!located.HasValue)
         {
             return snapshot;

@@ -38,6 +38,8 @@ public sealed class CurrentProjectStateSummary
 
     public double? SiteTimeZoneHours { get; set; }
 
+    public string SiteGeoCoordinateSystemId { get; set; } = string.Empty;
+
     public ProjectPositionSnapshot ProjectPosition { get; set; } = new ProjectPositionSnapshot();
 
     public BasePointSnapshot SurveyPoint { get; set; } = new BasePointSnapshot { Name = "Survey Point" };
