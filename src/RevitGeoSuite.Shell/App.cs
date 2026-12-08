@@ -273,6 +273,14 @@ public sealed class App : IExternalApplication
                 NewKanizuProjectStrings.RibbonTooltip,
                 typeof(ZeroDocumentCommandAvailability)));
 
+            panel.AddItem(CreateButton(
+                "SyncFromKanizuBootstrap",
+                "Sync from\nKanizu",
+                typeof(SyncFromKanizuBootstrapCommand),
+                RibbonIconKind.WebBootstrapSync,
+                "Create or re-sync a full station project from a Kanizu kanizu-bootstrap.json bundle (coordinates, levels, Site Map DXF, per-floor 2D GDB DXFs, 3D context buildings, and native 3D elements)",
+                typeof(ZeroDocumentCommandAvailability)));
+
             panel.AddSeparator();
 
             panel.AddItem(CreateButton(

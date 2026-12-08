@@ -190,10 +190,31 @@ public sealed class PlateauContextDxfImporter
     /// </summary>
     public ElementId LinkDxf(Document document, string dxfPath, View? preferredView, ImportPlacement placement)
     {
-        return ImportOrLinkDxf(document, dxfPath, preferredView, link: true, placement);
+        return ImportOrLinkDxf(document, dxfPath, preferredView, link: true, placement, thisViewOnly: false);
     }
 
-    private static ElementId ImportOrLinkDxf(Document document, string dxfPath, View? preferredView, bool link, ImportPlacement placement = ImportPlacement.Origin)
+    /// <summary>
+    /// Links a DXF with explicit placement and view-specificity control. Set <paramref name="thisViewOnly"/>
+    /// to <c>true</c> for per-floor 2D reference overlays so each floor's CAD link toggles cleanly
+    /// on its own plan view without polluting 3D views.
+    /// </summary>
+    public ElementId LinkDxf(
+        Document document,
+        string dxfPath,
+        View? preferredView,
+        ImportPlacement placement,
+        bool thisViewOnly)
+    {
+        return ImportOrLinkDxf(document, dxfPath, preferredView, link: true, placement, thisViewOnly);
+    }
+
+    private static ElementId ImportOrLinkDxf(
+        Document document,
+        string dxfPath,
+        View? preferredView,
+        bool link,
+        ImportPlacement placement = ImportPlacement.Origin,
+        bool thisViewOnly = false)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (string.IsNullOrWhiteSpace(dxfPath)) throw new ArgumentException("A DXF path is required.", nameof(dxfPath));
@@ -217,7 +238,7 @@ public sealed class PlateauContextDxfImporter
         {
             Unit = ImportUnit.Meter,
             Placement = placement,
-            ThisViewOnly = false,
+            ThisViewOnly = thisViewOnly,
             ColorMode = ImportColorMode.Preserved,
             OrientToView = false,
         };
