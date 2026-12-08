@@ -153,4 +153,73 @@ public sealed class GeoreferencePreflightRulesTests
         Assert.Contains(report.Findings, f => f.Code == "missing-vertical-datum" && f.Severity == ValidationSeverity.Warning);
         Assert.Contains(report.Findings, f => f.Code == "missing-north-reference" && f.Severity == ValidationSeverity.Warning);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Non_positive_vertical_datum_epsg_is_treated_as_missing(int verticalDatumEpsg)
+    {
+        GeoreferencePreflightReport report = GeoreferencePreflightRules.Evaluate(new GeoreferencePreflightSnapshot
+        {
+            GeoCoordinateSystemId = "EPSG:6677",
+            VerticalDatumEpsg = verticalDatumEpsg,
+            NorthReference = NorthReference.GridNorth
+        });
+
+        Assert.Contains(report.Findings, f => f.Code == "missing-vertical-datum" && f.Severity == ValidationSeverity.Warning);
+        Assert.DoesNotContain(report.Findings, f => f.Code == "unknown-vertical-datum");
+    }
+
+    [Fact]
+    public void Unrecognized_positive_vertical_datum_epsg_emits_unknown_vertical_datum_warning()
+    {
+        GeoreferencePreflightReport report = GeoreferencePreflightRules.Evaluate(new GeoreferencePreflightSnapshot
+        {
+            GeoCoordinateSystemId = "EPSG:6677",
+            VerticalDatumEpsg = 5773,
+            NorthReference = NorthReference.GridNorth
+        });
+
+        Assert.Contains(report.Findings, f => f.Code == "unknown-vertical-datum" && f.Severity == ValidationSeverity.Warning);
+    }
+
+    [Fact]
+    public void Clipped_survey_point_z_only_offset_and_invalid_monument_inputs_are_flagged()
+    {
+        GeoreferencePreflightReport zShiftReport = GeoreferencePreflightRules.Evaluate(new GeoreferencePreflightSnapshot
+        {
+            GeoCoordinateSystemId = "EPSG:6677",
+            SurveyPointClipped = true,
+            SurveyPointInternalXFeet = 0.0d,
+            SurveyPointInternalYFeet = 0.0d,
+            SurveyPointInternalZFeet = 5.0d,
+            VerticalDatumEpsg = JapanVerticalDatums.Jgd2024Epsg,
+            NorthReference = NorthReference.GridNorth
+        });
+        Assert.Contains(zShiftReport.Findings, f => f.Code == "clipped-survey-point-shifted" && f.Severity == ValidationSeverity.Warning);
+
+        GeoreferencePreflightReport partialMonumentReport = GeoreferencePreflightRules.Evaluate(new GeoreferencePreflightSnapshot
+        {
+            GeoCoordinateSystemId = "EPSG:6677",
+            ExpectedMonumentEastMeters = -5995.185d,
+            ExpectedMonumentNorthMeters = null,
+            MonumentToleranceMeters = -0.5d,
+            VerticalDatumEpsg = JapanVerticalDatums.Jgd2024Epsg,
+            NorthReference = NorthReference.GridNorth
+        });
+        Assert.Contains(partialMonumentReport.Findings, f => f.Code == "incomplete-monument-coordinates" && f.Severity == ValidationSeverity.Warning);
+        Assert.Contains(partialMonumentReport.Findings, f => f.Code == "invalid-monument-tolerance" && f.Severity == ValidationSeverity.Warning);
+
+        GeoreferencePreflightReport nanToleranceReport = GeoreferencePreflightRules.Evaluate(new GeoreferencePreflightSnapshot
+        {
+            GeoCoordinateSystemId = "EPSG:6677",
+            ExpectedMonumentEastMeters = double.NaN,
+            ExpectedMonumentNorthMeters = -35367.230d,
+            MonumentToleranceMeters = double.NaN,
+            VerticalDatumEpsg = JapanVerticalDatums.Jgd2024Epsg,
+            NorthReference = NorthReference.GridNorth
+        });
+        Assert.Contains(nanToleranceReport.Findings, f => f.Code == "incomplete-monument-coordinates" && f.Severity == ValidationSeverity.Warning);
+        Assert.Contains(nanToleranceReport.Findings, f => f.Code == "invalid-monument-tolerance" && f.Severity == ValidationSeverity.Warning);
+    }
 }

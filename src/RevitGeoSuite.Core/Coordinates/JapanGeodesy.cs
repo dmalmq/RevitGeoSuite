@@ -131,20 +131,20 @@ public readonly struct JgdPlanePoint : IEquatable<JgdPlanePoint>
 /// </summary>
 public sealed class JapanGridScaleResult
 {
-    public int ZoneEpsg { get; init; }
+    public int ZoneEpsg { get; set; }
 
-    public double CentralMeridianDegrees { get; init; }
+    public double CentralMeridianDegrees { get; set; }
 
-    public double GaussianRadiusMeters { get; init; }
+    public double GaussianRadiusMeters { get; set; }
 
-    public double GridScaleFactor { get; init; }
+    public double GridScaleFactor { get; set; }
 
-    public double ElevationScaleFactor { get; init; }
+    public double ElevationScaleFactor { get; set; }
 
-    public double CombinedScaleFactor { get; init; }
+    public double CombinedScaleFactor { get; set; }
 
     /// <summary>Meridian convergence <c>gamma = (lon - lon0) * sin(lat)</c> in radians.</summary>
-    public double MeridianConvergenceRadians { get; init; }
+    public double MeridianConvergenceRadians { get; set; }
 
     /// <summary>Meridian convergence in arcminutes.</summary>
     public double MeridianConvergenceArcMinutes => MeridianConvergenceRadians * (180.0d / Math.PI) * 60.0d;
@@ -297,6 +297,11 @@ public static class JapanGeodesyMath
         double centralMeridianDegrees)
     {
         RequireFinite(latitudeDegrees, nameof(latitudeDegrees));
+        if (latitudeDegrees < -90.0d || latitudeDegrees > 90.0d)
+        {
+            throw new ArgumentOutOfRangeException(nameof(latitudeDegrees), latitudeDegrees, "Latitude must be between -90 and +90 degrees.");
+        }
+
         RequireFinite(longitudeDegrees, nameof(longitudeDegrees));
         RequireFinite(centralMeridianDegrees, nameof(centralMeridianDegrees));
 

@@ -41,15 +41,19 @@ public static class RevitVersionGuard
         string? subVersionNumber,
         string? versionBuild = null)
     {
-        // Prefer the most detailed parseable dotted version: SubVersionNumber (e.g. "2024.1.1"),
-        // then VersionBuild (e.g. "24.1.1.33" or "24.1.10.25"), then VersionNumber (e.g. "2024.1.1" or "2024").
-        Version? parsed = TryParseNormalizedRevitVersion(subVersionNumber)
-            ?? TryParseNormalizedRevitVersion(versionBuild)
-            ?? TryParseNormalizedRevitVersion(versionNumber);
-
         int? majorFromVersionNumber = TryParseMajorYear(versionNumber);
 
-        if (parsed is null)
+        // Select the candidate with the most parsed version components whose Major matches
+        // VersionNumber (when known). This ensures a coarse 2-part SubVersionNumber ("2024.1")
+        // does not shadow a detailed VersionBuild ("24.1.10.25"), while a mismatched major in
+        // VersionBuild (e.g. a date-like "2023.08.30" on VersionNumber="2024") cannot bypass
+        // the Revit 2024 guard.
+        ParsedCandidate? best = null;
+        ConsiderCandidate(ref best, subVersionNumber, priority: 3, requiredMajor: majorFromVersionNumber);
+        ConsiderCandidate(ref best, versionBuild, priority: 2, requiredMajor: majorFromVersionNumber);
+        ConsiderCandidate(ref best, versionNumber, priority: 1, requiredMajor: majorFromVersionNumber);
+
+        if (!best.HasValue)
         {
             if (majorFromVersionNumber == 24)
             {
@@ -66,13 +70,25 @@ public static class RevitVersionGuard
             return RevitVersionGuardResult.Allowed(null);
         }
 
+        Version parsed = best.Value.Version;
+
         // Only Revit 2024 (< 24.1.1) is affected by the ExtensibleStorage schema-conflict crash bug.
         // Revit 2025+ (major >= 25) and Revit 2023 and earlier (major < 24) are unaffected.
-        if (parsed.Major == 24 && CompareMajorMinorBuild(parsed, MinimumSafeRevit2024Version) < 0)
+        if (parsed.Major == 24)
         {
-            return RevitVersionGuardResult.Blocked(
-                normalizedVersion: parsed,
-                reason: $"ExtensibleStorage writes are disabled on Revit {parsed.Major}.{parsed.Minor}.{parsed.Build} (< 24.1.1) to prevent the known Revit 2024 schema-conflict CER crash. Update Revit to 2024.1.1 or later.");
+            if (best.Value.ComponentCount <= 1)
+            {
+                return RevitVersionGuardResult.Blocked(
+                    normalizedVersion: parsed,
+                    reason: "Revit 2024 build number could not be verified as 24.1.1 or later; ExtensibleStorage writes are disabled to avoid the Revit 2024 (< 24.1.1) schema-conflict CER crash.");
+            }
+
+            if (CompareMajorMinorBuild(parsed, MinimumSafeRevit2024Version) < 0)
+            {
+                return RevitVersionGuardResult.Blocked(
+                    normalizedVersion: parsed,
+                    reason: $"ExtensibleStorage writes are disabled on Revit {parsed.Major}.{parsed.Minor}.{parsed.Build} (< 24.1.1) to prevent the known Revit 2024 schema-conflict CER crash. Update Revit to 2024.1.1 or later.");
+            }
         }
 
         return RevitVersionGuardResult.Allowed(parsed);
@@ -112,9 +128,41 @@ public static class RevitVersionGuard
     /// <summary>
     /// Parses a Revit version string into a normalized two-digit major <see cref="Version"/>
     /// (e.g. <c>"2024.1.1"</c> or <c>"24.1.1.33"</c> -> <c>24.1.1[.33]</c>; <c>"2025"</c> -> <c>25.0.0</c>).
-    /// Returns null for date-stamped build strings such as <c>"20230822_1515(x64)"</c> or blank values.
+    /// Returns null for date-stamped build strings such as <c>"20230822_1515(x64)"</c>, oversized
+    /// numeric tokens, or blank values.
     /// </summary>
     public static Version? TryParseNormalizedRevitVersion(string? raw)
+    {
+        return TryParseCandidate(raw, priority: 0)?.Version;
+    }
+
+    private static void ConsiderCandidate(
+        ref ParsedCandidate? best,
+        string? raw,
+        int priority,
+        int? requiredMajor)
+    {
+        ParsedCandidate? candidate = TryParseCandidate(raw, priority);
+        if (!candidate.HasValue)
+        {
+            return;
+        }
+
+        if (requiredMajor.HasValue && candidate.Value.Version.Major != requiredMajor.Value)
+        {
+            return;
+        }
+
+        if (!best.HasValue
+            || candidate.Value.ComponentCount > best.Value.ComponentCount
+            || (candidate.Value.ComponentCount == best.Value.ComponentCount
+                && candidate.Value.Priority > best.Value.Priority))
+        {
+            best = candidate;
+        }
+    }
+
+    private static ParsedCandidate? TryParseCandidate(string? raw, int priority)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -125,31 +173,50 @@ public static class RevitVersionGuard
         Match dotted = DottedVersionRegex.Match(trimmed);
         if (dotted.Success)
         {
-            if (!TryNormalizeMajor(dotted.Groups[1].Value, out int major))
+            if (!TryNormalizeMajor(dotted.Groups[1].Value, out int major)
+                || !TryParseNonNegativeInt(dotted.Groups[2].Value, out int minor))
             {
                 return null;
             }
 
-            int minor = int.Parse(dotted.Groups[2].Value, CultureInfo.InvariantCulture);
-            int build = dotted.Groups[3].Success
-                ? int.Parse(dotted.Groups[3].Value, CultureInfo.InvariantCulture)
-                : 0;
-            if (dotted.Groups[4].Success)
+            int build = 0;
+            int componentCount = 2;
+            if (dotted.Groups[3].Success)
             {
-                int revision = int.Parse(dotted.Groups[4].Value, CultureInfo.InvariantCulture);
-                return new Version(major, minor, build, revision);
+                if (!TryParseNonNegativeInt(dotted.Groups[3].Value, out build))
+                {
+                    return null;
+                }
+
+                componentCount = 3;
             }
 
-            return new Version(major, minor, build);
+            if (dotted.Groups[4].Success)
+            {
+                if (!TryParseNonNegativeInt(dotted.Groups[4].Value, out int revision))
+                {
+                    return null;
+                }
+
+                return new ParsedCandidate(new Version(major, minor, build, revision), 4, priority);
+            }
+
+            return new ParsedCandidate(new Version(major, minor, build), componentCount, priority);
         }
 
         Match bare = BareMajorRegex.Match(trimmed);
         if (bare.Success && TryNormalizeMajor(bare.Groups[1].Value, out int bareMajor))
         {
-            return new Version(bareMajor, 0, 0);
+            return new ParsedCandidate(new Version(bareMajor, 0, 0), 1, priority);
         }
 
         return null;
+    }
+
+    private static bool TryParseNonNegativeInt(string token, out int value)
+    {
+        return int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
+            && value >= 0;
     }
 
     private static int? TryParseMajorYear(string? raw)
@@ -215,6 +282,22 @@ public static class RevitVersionGuard
         int leftBuild = Math.Max(0, left.Build);
         int rightBuild = Math.Max(0, right.Build);
         return leftBuild.CompareTo(rightBuild);
+    }
+
+    private readonly struct ParsedCandidate
+    {
+        public ParsedCandidate(Version version, int componentCount, int priority)
+        {
+            Version = version;
+            ComponentCount = componentCount;
+            Priority = priority;
+        }
+
+        public Version Version { get; }
+
+        public int ComponentCount { get; }
+
+        public int Priority { get; }
     }
 }
 

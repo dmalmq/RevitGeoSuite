@@ -23,8 +23,8 @@ public static class ProjectLocationTransformHelper
     }
 
     /// <summary>
-    /// Extracts the right-handed counterclockwise angle (radians) from Project North (+Y internal)
-    /// to True/Grid North (+N shared) directly from <c>GetTotalTransform().Inverse.BasisX</c>.
+    /// Extracts the shared-coordinate rotation angle (radians, matching Revit's
+    /// <c>ProjectPosition.Angle</c> convention) directly from <c>GetTotalTransform().Inverse.BasisX</c>.
     /// </summary>
     public static double GetTrueNorthAngleRadians(ProjectLocation projectLocation)
     {
@@ -32,8 +32,8 @@ public static class ProjectLocationTransformHelper
     }
 
     /// <summary>
-    /// Extracts the right-handed counterclockwise angle (radians) from Project North (+Y internal)
-    /// to True/Grid North (+N shared) directly from <paramref name="internalToShared"/>.
+    /// Extracts the shared-coordinate rotation angle (radians, matching Revit's
+    /// <c>ProjectPosition.Angle</c> convention) directly from <paramref name="internalToShared"/>.
     /// </summary>
     public static double GetTrueNorthAngleRadians(Transform internalToShared)
     {
@@ -47,12 +47,14 @@ public static class ProjectLocationTransformHelper
     }
 
     /// <summary>
-    /// Pure double-precision angle extraction from the shared-frame projection of the internal +X unit vector
-    /// (<c>BasisX = (cos(theta), -sin(theta))</c>).
+    /// Pure double-precision angle extraction from the shared-frame projection of the internal +X unit vector.
+    /// <c>ActiveProjectLocation.GetTotalTransform().Inverse</c> rotates internal vectors CCW by
+    /// <c>+ProjectPosition.Angle</c>, giving <c>BasisX = (+cos(angle), +sin(angle), 0)</c>, so
+    /// <c>ProjectPosition.Angle = Math.Atan2(BasisX.Y, BasisX.X)</c>.
     /// </summary>
     public static double ExtractTrueNorthAngleRadians(double internalToSharedBasisXEast, double internalToSharedBasisXNorth)
     {
-        return Math.Atan2(-internalToSharedBasisXNorth, internalToSharedBasisXEast);
+        return Math.Atan2(internalToSharedBasisXNorth, internalToSharedBasisXEast);
     }
 
     public static double GetTrueNorthAngleDegrees(ProjectLocation projectLocation)

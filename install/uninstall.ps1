@@ -34,8 +34,9 @@ foreach ($addinsRoot in @((Get-RevitAddinsRoot -RevitYear $RevitYear), (Get-Stal
     )
 }
 
+$majorYear = Get-RevitMajorYear -RevitYear $RevitYear
 if ($env:APPDATA) {
-    $userAddinsRoot = Join-Path $env:APPDATA "Autodesk\Revit\Addins\$RevitYear"
+    $userAddinsRoot = Join-Path $env:APPDATA "Autodesk\Revit\Addins\$majorYear"
     $targets += @{ Path = (Join-Path $userAddinsRoot "KanizuRevit.addin"); IsDir = $false; Label = "User .addin manifest" }
     $targets += @{ Path = (Join-Path $userAddinsRoot "RevitGeoSuite.addin"); IsDir = $false; Label = "Legacy user .addin manifest" }
 }

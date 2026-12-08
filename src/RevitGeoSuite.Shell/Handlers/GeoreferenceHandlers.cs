@@ -455,8 +455,8 @@ public sealed class GeoreferenceApplyHandler : IRpcHandler
             return 0d;
         }
 
-        ProjectPosition? position = document.ActiveProjectLocation.GetProjectPosition(basePoint.Position);
-        return position is null ? 0d : position.Elevation * FeetToMeters;
+        Transform internalToShared = ProjectLocationTransformHelper.GetInternalToSharedTransform(document.ActiveProjectLocation);
+        return internalToShared.OfPoint(basePoint.Position).Z * FeetToMeters;
     }
 
     private static GeoreferenceUndoSnapshot BuildUndoSnapshot(RevitDocumentHandle handle, string summary)
@@ -464,7 +464,9 @@ public sealed class GeoreferenceApplyHandler : IRpcHandler
         Document document = handle.Document;
         ProjectLocation projectLocation = document.ActiveProjectLocation
             ?? throw new InvalidOperationException("The active Revit document does not expose a readable project location.");
-        ProjectPosition projectPosition = projectLocation.GetProjectPosition(XYZ.Zero);
+        Transform internalToShared = ProjectLocationTransformHelper.GetInternalToSharedTransform(projectLocation);
+        XYZ sharedOriginFeet = internalToShared.OfPoint(XYZ.Zero);
+        double trueNorthAngleRadians = ProjectLocationTransformHelper.GetTrueNorthAngleRadians(internalToShared);
         SiteLocation? siteLocation = document.SiteLocation;
         BasePoint surveyPoint = BasePoint.GetSurveyPoint(document);
         XYZ surveyPosition = surveyPoint.Position;
@@ -476,10 +478,10 @@ public sealed class GeoreferenceApplyHandler : IRpcHandler
         return new GeoreferenceUndoSnapshot
         {
             CapturedAtUtc = DateTime.UtcNow,
-            EastWestFeet = projectPosition.EastWest,
-            NorthSouthFeet = projectPosition.NorthSouth,
-            ElevationFeet = projectPosition.Elevation,
-            AngleRadians = projectPosition.Angle,
+            EastWestFeet = sharedOriginFeet.X,
+            NorthSouthFeet = sharedOriginFeet.Y,
+            ElevationFeet = sharedOriginFeet.Z,
+            AngleRadians = trueNorthAngleRadians,
             SiteLatitudeRadians = siteLocation?.Latitude ?? 0d,
             SiteLongitudeRadians = siteLocation?.Longitude ?? 0d,
             SurveyPointXFeet = surveyPosition.X,

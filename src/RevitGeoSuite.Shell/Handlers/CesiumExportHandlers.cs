@@ -434,19 +434,35 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         string? modelId = new ModelIdentityService().GetOrCreate(document, warnings);
 
         Tiles3DExportReferenceContext context = prep.Package.ReferenceContext;
-        double controlEastingM = currentState.ProjectBasePoint.HasSharedPosition
+        bool useProjectBasePointControl = currentState.ProjectBasePoint.HasSharedPosition
+            && currentState.ProjectBasePoint.HasEstimatedLocation;
+        double controlEastingM = useProjectBasePointControl
             ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedEastWestFeet!.Value)
             : context.AnchorProjectedCoordinate.Easting;
-        double controlNorthingM = currentState.ProjectBasePoint.HasSharedPosition
+        double controlNorthingM = useProjectBasePointControl
             ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedNorthSouthFeet!.Value)
             : context.AnchorProjectedCoordinate.Northing;
+        double controlLatitude = useProjectBasePointControl
+            ? currentState.ProjectBasePoint.EstimatedLatitudeDegrees!.Value
+            : context.AnchorLatitude;
+        double controlLongitude = useProjectBasePointControl
+            ? currentState.ProjectBasePoint.EstimatedLongitudeDegrees!.Value
+            : context.AnchorLongitude;
         double geoidOffsetM = prep.Package.GeoidHeightOffsetMeters;
-        double orthometricHeightM = context.AnchorElevationMeters - geoidOffsetM;
-        JapanGridScaleResult? gridScale = JapanGridScaleCalculator.IsJapanPlaneZone(context.ProjectCrs.EpsgCode)
+        double orthometricHeightM = (useProjectBasePointControl
+            ? JapanGridScaleCalculator.FeetToMeters(currentState.ProjectBasePoint.SharedElevationFeet!.Value)
+            : (context.AnchorElevationMeters - geoidOffsetM));
+        bool controlIsFinite = !double.IsNaN(controlEastingM) && !double.IsInfinity(controlEastingM)
+            && !double.IsNaN(controlNorthingM) && !double.IsInfinity(controlNorthingM)
+            && !double.IsNaN(controlLatitude) && !double.IsInfinity(controlLatitude)
+            && !double.IsNaN(controlLongitude) && !double.IsInfinity(controlLongitude)
+            && !double.IsNaN(orthometricHeightM) && !double.IsInfinity(orthometricHeightM)
+            && !double.IsNaN(geoidOffsetM) && !double.IsInfinity(geoidOffsetM);
+        JapanGridScaleResult? gridScale = controlIsFinite && JapanGridScaleCalculator.IsJapanPlaneZone(context.ProjectCrs.EpsgCode)
             ? JapanGridScaleCalculator.Evaluate(
                 context.ProjectCrs.EpsgCode,
-                context.AnchorLatitude,
-                context.AnchorLongitude,
+                controlLatitude,
+                controlLongitude,
                 controlEastingM,
                 orthometricHeightM,
                 geoidOffsetM)
@@ -467,8 +483,8 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             NorthReference = info?.NorthReference?.ToContractString(),
             CombinedScaleFactor = gridScale?.CombinedScaleFactor,
             MeridianConvergenceRad = gridScale?.MeridianConvergenceRadians,
-            ControlPointEastingM = controlEastingM,
-            ControlPointNorthingM = controlNorthingM,
+            ControlPointEastingM = gridScale is not null ? controlEastingM : (double?)null,
+            ControlPointNorthingM = gridScale is not null ? controlNorthingM : (double?)null,
             ModelId = modelId,
             ModelRole = prep.Package.ModelRole ?? GisStandardStateReader.ReadModelRole(document),
             State = exportResult.UpdatedState,

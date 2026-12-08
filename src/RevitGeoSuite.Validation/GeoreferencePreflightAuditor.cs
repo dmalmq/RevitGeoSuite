@@ -66,8 +66,15 @@ public sealed class GeoreferencePreflightAuditor
             throw new ArgumentNullException(nameof(document));
         }
 
-        BasePoint surveyPoint = BasePoint.GetSurveyPoint(document);
-        BasePoint projectBasePoint = BasePoint.GetProjectBasePoint(document);
+        if (document.IsFamilyDocument)
+        {
+            throw new InvalidOperationException("Georeference pre-flight audit is not supported for family documents.");
+        }
+
+        BasePoint surveyPoint = BasePoint.GetSurveyPoint(document)
+            ?? throw new InvalidOperationException("The active Revit document does not expose a Survey Point.");
+        BasePoint projectBasePoint = BasePoint.GetProjectBasePoint(document)
+            ?? throw new InvalidOperationException("The active Revit document does not expose a Project Base Point.");
         SiteLocation? siteLocation = document.SiteLocation;
         ProjectLocation? activeLocation = document.ActiveProjectLocation;
 

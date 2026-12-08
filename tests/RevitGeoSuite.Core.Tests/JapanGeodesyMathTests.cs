@@ -158,4 +158,13 @@ public sealed class JapanGeodesyMathTests
         Assert.Equal(11317, fresh.VerticalDatumEpsg);
         Assert.Equal(NorthReference.GridNorth, fresh.NorthReference);
     }
+
+    [Theory]
+    [InlineData(-90.1d)]
+    [InlineData(90.1d)]
+    public void ComputeMeridianConvergenceRadiansForMeridian_rejects_out_of_range_latitude(double latitudeDegrees)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => JapanGeodesyMath.ComputeMeridianConvergenceRadiansForMeridian(latitudeDegrees, 139.7671d, 139.83333333333334d));
+    }
 }

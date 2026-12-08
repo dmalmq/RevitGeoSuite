@@ -82,5 +82,23 @@ public sealed class RevitVersionGuardTests
         // When SubVersionNumber is absent but VersionBuild has a numeric build >= 24.1.1, writes are allowed.
         Assert.True(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", null, "24.1.1.33"));
         Assert.False(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", null, "24.1.0.40"));
+
+        // Coarse 2-part SubVersionNumber ("2024.1") or bare ("2024") must not shadow detailed VersionBuild ("24.1.10.25").
+        Assert.True(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", "2024.1", "24.1.10.25"));
+        Assert.True(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", "2024", "24.1.1.33"));
+        Assert.False(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", "2024.1", "24.1.0.40"));
+
+        // A mismatched major in VersionBuild (e.g. date-like "2023.08.30" or "25.0.0.1") must never bypass the Revit 2024 guard.
+        Assert.False(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", "", "2023.08.30"));
+        Assert.False(RevitVersionGuard.IsExtensibleStorageWriteSupported("2024", null, "25.0.0.1"));
+    }
+
+    [Theory]
+    [InlineData("24.999999999999999")]
+    [InlineData("24.1.999999999999999")]
+    [InlineData("24.1.1.999999999999999")]
+    public void TryParseNormalizedRevitVersion_handles_overflow_without_throwing(string oversizedVersion)
+    {
+        Assert.Null(RevitVersionGuard.TryParseNormalizedRevitVersion(oversizedVersion));
     }
 }

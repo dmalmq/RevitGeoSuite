@@ -309,6 +309,10 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
     {
 #if REVIT2027
         const string fallbackYear = "2027";
+#elif REVIT2026
+        const string fallbackYear = "2026";
+#elif REVIT2025
+        const string fallbackYear = "2025";
 #else
         const string fallbackYear = "2024";
 #endif

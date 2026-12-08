@@ -10,13 +10,13 @@ namespace RevitGeoSuite.Core.Validation;
 /// </summary>
 public sealed class LinkedModelSiteAuditEntry
 {
-    public string LinkName { get; init; } = string.Empty;
+    public string LinkName { get; set; } = string.Empty;
 
-    public bool IsLoaded { get; init; }
+    public bool IsLoaded { get; set; }
 
-    public bool SiteLocationCompatible { get; init; }
+    public bool SiteLocationCompatible { get; set; }
 
-    public string LinkGeoCoordinateSystemId { get; init; } = string.Empty;
+    public string LinkGeoCoordinateSystemId { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -25,62 +25,62 @@ public sealed class LinkedModelSiteAuditEntry
 /// </summary>
 public sealed class GeoreferencePreflightSnapshot
 {
-    public string DocumentTitle { get; init; } = string.Empty;
+    public string DocumentTitle { get; set; } = string.Empty;
 
-    public string GeoCoordinateSystemId { get; init; } = string.Empty;
+    public string GeoCoordinateSystemId { get; set; } = string.Empty;
 
-    public string GeoCoordinateSystemDefinition { get; init; } = string.Empty;
+    public string GeoCoordinateSystemDefinition { get; set; } = string.Empty;
 
     public bool HasEmbeddedCrs => !string.IsNullOrWhiteSpace(GeoCoordinateSystemId);
 
-    public bool SurveyPointClipped { get; init; }
+    public bool SurveyPointClipped { get; set; }
 
-    public double SurveyPointInternalXFeet { get; init; }
+    public double SurveyPointInternalXFeet { get; set; }
 
-    public double SurveyPointInternalYFeet { get; init; }
+    public double SurveyPointInternalYFeet { get; set; }
 
-    public double SurveyPointInternalZFeet { get; init; }
+    public double SurveyPointInternalZFeet { get; set; }
 
-    public double SurveyPointSharedEastFeet { get; init; }
+    public double SurveyPointSharedEastFeet { get; set; }
 
-    public double SurveyPointSharedNorthFeet { get; init; }
+    public double SurveyPointSharedNorthFeet { get; set; }
 
-    public double SurveyPointSharedElevationFeet { get; init; }
+    public double SurveyPointSharedElevationFeet { get; set; }
 
-    public double ProjectBasePointInternalXFeet { get; init; }
+    public double ProjectBasePointInternalXFeet { get; set; }
 
-    public double ProjectBasePointInternalYFeet { get; init; }
+    public double ProjectBasePointInternalYFeet { get; set; }
 
-    public double ProjectBasePointInternalZFeet { get; init; }
+    public double ProjectBasePointInternalZFeet { get; set; }
 
-    public double ProjectBasePointSharedEastFeet { get; init; }
+    public double ProjectBasePointSharedEastFeet { get; set; }
 
-    public double ProjectBasePointSharedNorthFeet { get; init; }
+    public double ProjectBasePointSharedNorthFeet { get; set; }
 
-    public double ProjectBasePointSharedElevationFeet { get; init; }
+    public double ProjectBasePointSharedElevationFeet { get; set; }
 
     /// <summary>Optional surveyed station monument Easting in metres for Survey Point drift checks.</summary>
-    public double? ExpectedMonumentEastMeters { get; init; }
+    public double? ExpectedMonumentEastMeters { get; set; }
 
     /// <summary>Optional surveyed station monument Northing in metres for Survey Point drift checks.</summary>
-    public double? ExpectedMonumentNorthMeters { get; init; }
+    public double? ExpectedMonumentNorthMeters { get; set; }
 
     /// <summary>Tolerance in metres before a monument discrepancy raises a warning (default 10 mm).</summary>
-    public double MonumentToleranceMeters { get; init; } = 0.01d;
+    public double MonumentToleranceMeters { get; set; } = 0.01d;
 
     /// <summary>True North angle in radians extracted from <c>ActiveProjectLocation.GetTotalTransform().Inverse</c>.</summary>
-    public double TrueNorthAngleRadians { get; init; }
+    public double TrueNorthAngleRadians { get; set; }
 
     /// <summary>Explicit model vertical datum EPSG (<c>6695</c> GSIGEO2011 vs <c>11317</c> JPGEO2024).</summary>
-    public int? VerticalDatumEpsg { get; init; }
+    public int? VerticalDatumEpsg { get; set; }
 
     /// <summary>Optional downstream target vertical datum EPSG to check for datum mismatch.</summary>
-    public int? TargetVerticalDatumEpsg { get; init; }
+    public int? TargetVerticalDatumEpsg { get; set; }
 
     /// <summary>Explicit north reference (<see cref="Coordinates.NorthReference.GridNorth"/> vs <see cref="Coordinates.NorthReference.TrueNorth"/>).</summary>
-    public NorthReference? NorthReference { get; init; }
+    public NorthReference? NorthReference { get; set; }
 
-    public IReadOnlyList<LinkedModelSiteAuditEntry> LinkedModels { get; init; } = Array.Empty<LinkedModelSiteAuditEntry>();
+    public IReadOnlyList<LinkedModelSiteAuditEntry> LinkedModels { get; set; } = Array.Empty<LinkedModelSiteAuditEntry>();
 }
 
 /// <summary>
@@ -89,7 +89,7 @@ public sealed class GeoreferencePreflightSnapshot
 /// </summary>
 public sealed class GeoreferencePreflightReport
 {
-    public GeoreferencePreflightSnapshot Snapshot { get; init; } = new();
+    public GeoreferencePreflightSnapshot Snapshot { get; set; } = new();
 
     public bool SurveyPointClipped => Snapshot.SurveyPointClipped;
 
@@ -97,11 +97,11 @@ public sealed class GeoreferencePreflightReport
 
     public NorthReference? NorthReference => Snapshot.NorthReference;
 
-    public double ProjectBasePointDistanceFromInternalOriginMeters { get; init; }
+    public double ProjectBasePointDistanceFromInternalOriginMeters { get; set; }
 
-    public double? SurveyPointMonumentShiftMeters { get; init; }
+    public double? SurveyPointMonumentShiftMeters { get; set; }
 
-    public IReadOnlyList<ValidationResult> Findings { get; init; } = Array.Empty<ValidationResult>();
+    public IReadOnlyList<ValidationResult> Findings { get; set; } = Array.Empty<ValidationResult>();
 
     public bool HasErrors => Findings.Any(finding => finding.Severity == ValidationSeverity.Error);
 
@@ -122,6 +122,7 @@ public static class GeoreferencePreflightRules
     /// <summary>20 miles in international feet (~32.19 km) — full Revit geometry tolerance diameter.</summary>
     public const double InternalOriginErrorRadiusFeet = 105600.0d;
 
+    private const double DefaultMonumentToleranceMeters = 0.01d;
     private const double SurveyPointInternalShiftThresholdFeet = 1e-3d;
 
     public static GeoreferencePreflightReport Evaluate(GeoreferencePreflightSnapshot snapshot)
@@ -165,38 +166,77 @@ public static class GeoreferencePreflightRules
         }
 
         // 3. Clipped vs. unclipped Survey Point check & monument shift verification.
-        double? monumentShiftMeters = null;
-        if (snapshot.ExpectedMonumentEastMeters.HasValue && snapshot.ExpectedMonumentNorthMeters.HasValue)
+        double effectiveMonumentToleranceMeters = snapshot.MonumentToleranceMeters;
+        if (double.IsNaN(effectiveMonumentToleranceMeters)
+            || double.IsInfinity(effectiveMonumentToleranceMeters)
+            || effectiveMonumentToleranceMeters < 0.0d)
         {
-            double surveyEastM = JapanGeodesyMath.FeetToMeters(snapshot.SurveyPointSharedEastFeet);
-            double surveyNorthM = JapanGeodesyMath.FeetToMeters(snapshot.SurveyPointSharedNorthFeet);
-            double dE = surveyEastM - snapshot.ExpectedMonumentEastMeters.Value;
-            double dN = surveyNorthM - snapshot.ExpectedMonumentNorthMeters.Value;
-            monumentShiftMeters = Math.Sqrt((dE * dE) + (dN * dN));
+            findings.Add(new ValidationResult(
+                "invalid-monument-tolerance",
+                ValidationSeverity.Warning,
+                $"Monument tolerance ({snapshot.MonumentToleranceMeters}) must be finite and non-negative; falling back to {DefaultMonumentToleranceMeters:F3} m."));
+            effectiveMonumentToleranceMeters = DefaultMonumentToleranceMeters;
+        }
 
-            if (monumentShiftMeters.Value > snapshot.MonumentToleranceMeters)
+        bool hasMonumentEast = snapshot.ExpectedMonumentEastMeters.HasValue;
+        bool hasMonumentNorth = snapshot.ExpectedMonumentNorthMeters.HasValue;
+        bool monumentCheckExecuted = false;
+        double? monumentShiftMeters = null;
+
+        if (hasMonumentEast != hasMonumentNorth)
+        {
+            findings.Add(new ValidationResult(
+                "incomplete-monument-coordinates",
+                ValidationSeverity.Warning,
+                "Expected station monument coordinates are incomplete; supply both Easting and Northing in metres to verify Survey Point shift."));
+        }
+        else if (hasMonumentEast && hasMonumentNorth)
+        {
+            double expectedEast = snapshot.ExpectedMonumentEastMeters!.Value;
+            double expectedNorth = snapshot.ExpectedMonumentNorthMeters!.Value;
+            if (!IsFinite(expectedEast) || !IsFinite(expectedNorth))
             {
-                if (snapshot.SurveyPointClipped)
+                findings.Add(new ValidationResult(
+                    "incomplete-monument-coordinates",
+                    ValidationSeverity.Warning,
+                    "Expected station monument coordinates contain non-finite values; supply finite Easting and Northing in metres."));
+            }
+            else
+            {
+                monumentCheckExecuted = true;
+                double surveyEastM = JapanGeodesyMath.FeetToMeters(snapshot.SurveyPointSharedEastFeet);
+                double surveyNorthM = JapanGeodesyMath.FeetToMeters(snapshot.SurveyPointSharedNorthFeet);
+                double dE = surveyEastM - expectedEast;
+                double dN = surveyNorthM - expectedNorth;
+                monumentShiftMeters = Math.Sqrt((dE * dE) + (dN * dN));
+
+                if (monumentShiftMeters.Value > effectiveMonumentToleranceMeters)
                 {
-                    findings.Add(new ValidationResult(
-                        "clipped-survey-point-monument-shift",
-                        ValidationSeverity.Warning,
-                        $"Survey Point is clipped and shifted {monumentShiftMeters.Value:F3} m from the surveyed station monument (tolerance {snapshot.MonumentToleranceMeters:F3} m). Moving a clipped Survey Point shifts the entire Shared Coordinate System."));
-                }
-                else
-                {
-                    findings.Add(new ValidationResult(
-                        "unclipped-survey-point-monument-shift",
-                        ValidationSeverity.Info,
-                        $"Survey Point is unclipped and its marker sits {monumentShiftMeters.Value:F3} m from the surveyed station monument. Shared coordinates remain intact, but verify Spot Coordinates against the monument."));
+                    if (snapshot.SurveyPointClipped)
+                    {
+                        findings.Add(new ValidationResult(
+                            "clipped-survey-point-monument-shift",
+                            ValidationSeverity.Warning,
+                            $"Survey Point is clipped and shifted {monumentShiftMeters.Value:F3} m from the surveyed station monument (tolerance {effectiveMonumentToleranceMeters:F3} m). Moving a clipped Survey Point shifts the entire Shared Coordinate System."));
+                    }
+                    else
+                    {
+                        findings.Add(new ValidationResult(
+                            "unclipped-survey-point-monument-shift",
+                            ValidationSeverity.Info,
+                            $"Survey Point is unclipped and its marker sits {monumentShiftMeters.Value:F3} m from the surveyed station monument. Shared coordinates remain intact, but verify Spot Coordinates against the monument."));
+                    }
                 }
             }
         }
-        else if (snapshot.SurveyPointClipped)
+
+        if (!monumentCheckExecuted && snapshot.SurveyPointClipped)
         {
+            // Include Z so a clipped Survey Point shifted vertically (datum elevation shift) is also flagged.
             double surveyInternalOffsetFeet = Math.Sqrt(
                 (snapshot.SurveyPointInternalXFeet * snapshot.SurveyPointInternalXFeet)
-                + (snapshot.SurveyPointInternalYFeet * snapshot.SurveyPointInternalYFeet));
+                + (snapshot.SurveyPointInternalYFeet * snapshot.SurveyPointInternalYFeet)
+                + (snapshot.SurveyPointInternalZFeet * snapshot.SurveyPointInternalZFeet));
             if (surveyInternalOffsetFeet > SurveyPointInternalShiftThresholdFeet)
             {
                 double surveyInternalOffsetMeters = JapanGeodesyMath.FeetToMeters(surveyInternalOffsetFeet);
@@ -233,20 +273,32 @@ public static class GeoreferencePreflightRules
         }
 
         // 5. Explicit vertical datum tracking (EPSG:6695 GSIGEO2011 vs EPSG:11317 JPGEO2024).
-        if (!snapshot.VerticalDatumEpsg.HasValue)
+        if (!snapshot.VerticalDatumEpsg.HasValue || snapshot.VerticalDatumEpsg.Value <= 0)
         {
             findings.Add(new ValidationResult(
                 "missing-vertical-datum",
                 ValidationSeverity.Warning,
                 "Vertical datum EPSG is not recorded. Record EPSG:6695 (GSIGEO2011 / JGD2011 vertical) or EPSG:11317 (JPGEO2024 / JGD2024 vertical) to avoid +23/-40 cm vertical datum mismatches after April 1, 2025."));
         }
-        else if (snapshot.TargetVerticalDatumEpsg.HasValue
-            && snapshot.VerticalDatumEpsg.Value != snapshot.TargetVerticalDatumEpsg.Value)
+        else
         {
-            findings.Add(new ValidationResult(
-                "vertical-datum-mismatch",
-                ValidationSeverity.Warning,
-                $"Model vertical datum {JapanVerticalDatums.Describe(snapshot.VerticalDatumEpsg)} differs from target vertical datum {JapanVerticalDatums.Describe(snapshot.TargetVerticalDatumEpsg)}. Reconcile GSIGEO2011 vs JPGEO2024 geoid offsets before publishing."));
+            if (!JapanVerticalDatums.IsKnownJapaneseVerticalDatum(snapshot.VerticalDatumEpsg))
+            {
+                findings.Add(new ValidationResult(
+                    "unknown-vertical-datum",
+                    ValidationSeverity.Warning,
+                    $"Model vertical datum {JapanVerticalDatums.Describe(snapshot.VerticalDatumEpsg)} is not a recognized Japanese vertical datum (expected EPSG:6695 GSIGEO2011 or EPSG:11317 JPGEO2024)."));
+            }
+
+            if (snapshot.TargetVerticalDatumEpsg.HasValue
+                && snapshot.TargetVerticalDatumEpsg.Value > 0
+                && snapshot.VerticalDatumEpsg.Value != snapshot.TargetVerticalDatumEpsg.Value)
+            {
+                findings.Add(new ValidationResult(
+                    "vertical-datum-mismatch",
+                    ValidationSeverity.Warning,
+                    $"Model vertical datum {JapanVerticalDatums.Describe(snapshot.VerticalDatumEpsg)} differs from target vertical datum {JapanVerticalDatums.Describe(snapshot.TargetVerticalDatumEpsg)}. Reconcile GSIGEO2011 vs JPGEO2024 geoid offsets before publishing."));
+            }
         }
 
         // 6. Explicit north_reference tracking (GridNorth vs TrueNorth).
@@ -278,4 +330,6 @@ public static class GeoreferencePreflightRules
             Findings = ordered
         };
     }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

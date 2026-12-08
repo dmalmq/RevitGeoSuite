@@ -71,17 +71,22 @@ public sealed class JapanGridScaleCalculatorTests
         Assert.Equal(10.0d, point.ElevationTpMeters, 9);
     }
 
-    [Fact]
-    public void Inverse_transform_basis_x_angle_extraction_matches_ifc_map_conversion_sign_convention()
+    [Theory]
+    [InlineData(0.0d)]
+    [InlineData(25.0d)]
+    [InlineData(-25.0d)]
+    [InlineData(90.0d)]
+    [InlineData(-90.0d)]
+    public void Inverse_transform_basis_x_angle_extraction_matches_project_position_angle_round_trip(double angleDegrees)
     {
-        // When True North lies 25 deg clockwise from Project North (theta = -25 deg),
-        // Project +X points 25 deg north of True East: BasisX = (+cos(25), +sin(25)).
-        double thetaRad = -25.0d * (Math.PI / 180.0d);
-        double basisXEast = Math.Cos(thetaRad);
-        double basisXNorth = -Math.Sin(thetaRad);
+        // ActiveProjectLocation.GetTotalTransform().Inverse rotates internal vectors CCW by +ProjectPosition.Angle,
+        // so BasisX = (+cos(angle), +sin(angle), 0) and Atan2(BasisX.Y, BasisX.X) recovers +angle with no sign flip.
+        double angleRad = angleDegrees * (Math.PI / 180.0d);
+        double basisXEast = Math.Cos(angleRad);
+        double basisXNorth = Math.Sin(angleRad);
 
         double extracted = ProjectLocationTransformHelper.ExtractTrueNorthAngleRadians(basisXEast, basisXNorth);
-        Assert.Equal(thetaRad, extracted, 12);
+        Assert.Equal(angleRad, extracted, 12);
     }
 
     [Theory]

@@ -67,7 +67,7 @@ public sealed class ModelCoordinateInfoReader
         double eastWestMeters = sharedOrigin.X * CrsTransformer.FeetToMetersFactor;
         double northSouthMeters = sharedOrigin.Y * CrsTransformer.FeetToMetersFactor;
         double elevationMeters = sharedOrigin.Z * CrsTransformer.FeetToMetersFactor;
-        double angleDegrees = Math.Atan2(-basisX.Y, basisX.X) * (180d / Math.PI);
+        double angleDegrees = Math.Atan2(basisX.Y, basisX.X) * (180d / Math.PI);
         return string.Format(
             CultureInfo.InvariantCulture,
             "EW {0:0.###} m, NS {1:0.###} m, Elev {2:0.###} m, Angle {3:0.###}ﾂｰ",
