@@ -5,11 +5,6 @@
     <OutputType>Library</OutputType>
     <AssemblyName>RevitGeoSuite.Shell</AssemblyName>
     <RootNamespace>RevitGeoSuite.Shell</RootNamespace>
-    <!-- Product version surfaced by the installer (build-installer.ps1 reads Shell.dll's FileVersion). -->
-    <Version>1.7.0</Version>
-    <InformationalVersion>1.7.0</InformationalVersion>
-    <AssemblyVersion>1.7.0.0</AssemblyVersion>
-    <FileVersion>1.7.0.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

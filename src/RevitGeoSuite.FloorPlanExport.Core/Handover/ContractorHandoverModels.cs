@@ -208,7 +208,7 @@ public sealed class ContractorHandoverCheckRequest
 
     public string KitVersion { get; set; } = "1.0.0";
 
-    public string KanizuRevitVersion { get; set; } = "2.1.3";
+    public string KanizuRevitVersion { get; set; } = string.Empty;
 
     public string Profile { get; set; } = "contractor";
 

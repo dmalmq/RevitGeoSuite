@@ -162,7 +162,7 @@ public static class RevitContractorHandoverRunner
             };
 
             string kitVersion = ReadKitVersion();
-            string addinVersion = typeof(RevitContractorHandoverRunner).Assembly.GetName().Version?.ToString(3) ?? "2.1.3";
+            string addinVersion = typeof(RevitContractorHandoverRunner).Assembly.GetName().Version?.ToString(3) ?? string.Empty;
 
             // Tighten-only triangle budget clamping against policy ceilings.
             HeavyFamilyBudgetOptions clampedBudgets = new HeavyFamilyBudgetOptions

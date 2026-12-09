@@ -15,6 +15,16 @@
     <RevitYear Condition="'$(RevitYear)' == ''">2024</RevitYear>
   </PropertyGroup>
 
+  <!--
+    Kanizu Revit's version, major.minor.build, for every assembly and (through RevitGeoSuite.Shell.dll)
+    the installer. Release builds pass -p:KanizuVersion=<version> from .github/workflows/release.yml;
+    local builds keep the default. A project that sets its own Version in its csproj keeps it.
+  -->
+  <PropertyGroup>
+    <KanizuVersion Condition="'$(KanizuVersion)' == ''">0.1.0</KanizuVersion>
+    <Version>$(KanizuVersion)</Version>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(RevitYear)' == '2024'">
     <RevitMajorYear>2024</RevitMajorYear>
     <RevitDefineConstant>REVIT2024</RevitDefineConstant>
