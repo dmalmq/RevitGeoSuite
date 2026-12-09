@@ -279,7 +279,7 @@ public sealed class App : IExternalApplication
                 typeof(SyncFromKanizuBootstrapCommand),
                 RibbonIconKind.WebBootstrapSync,
                 "Create or re-sync a full station project from a Kanizu kanizu-bootstrap.json bundle (coordinates, levels, Site Map DXF, per-floor 2D GDB DXFs, 3D context buildings, and native 3D elements)",
-                typeof(ZeroDocumentCommandAvailability)));
+                typeof(ShellZeroDocumentCommandAvailability)));
 
             panel.AddSeparator();
 
@@ -346,6 +346,8 @@ public sealed class App : IExternalApplication
         string toolTip,
         Type? availabilityType = null)
     {
+        ValidateAvailabilityAssembly(commandId, commandType, availabilityType);
+
         PushButtonData data = new PushButtonData(
             commandId,
             buttonText,
@@ -363,6 +365,19 @@ public sealed class App : IExternalApplication
         }
 
         return data;
+    }
+
+    // Revit loads AvailabilityClassName from the command's assembly, so a mismatch only surfaces
+    // as a TypeLoadException dialog when Revit evaluates the button. Fail at registration instead.
+    internal static void ValidateAvailabilityAssembly(string commandId, Type commandType, Type? availabilityType)
+    {
+        if (availabilityType != null && availabilityType.Assembly != commandType.Assembly)
+        {
+            throw new InvalidOperationException(
+                $"Ribbon button '{commandId}': availability class {availabilityType.FullName} is in " +
+                $"{availabilityType.Assembly.GetName().Name} but its command {commandType.FullName} is in " +
+                $"{commandType.Assembly.GetName().Name}. Revit resolves both from the command's assembly.");
+        }
     }
 
     private static RibbonPanel GetOrCreatePanel(UIControlledApplication application, string panelName)
