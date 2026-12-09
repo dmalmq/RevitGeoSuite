@@ -199,11 +199,51 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout the release public key
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: install/kanizu-revit.pub
+          sparse-checkout-cone-mode: false
+
       - name: Download installers
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      # Installed add-ins run an update only when its signature checks against install/kanizu-revit.pub,
+      # and the trusted comment ties each signature to its file and this release. Never publish unsigned.
+      - name: Sign installers
+        env:
+          TAG: ${{ github.ref_name }}
+          MINISIGN_KEY: ${{ secrets.KANIZU_REVIT_MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.KANIZU_REVIT_MINISIGN_PASSWORD }}
+        run: |
+          if [[ -z "$MINISIGN_KEY" ]]; then
+            echo "::error::The KANIZU_REVIT_MINISIGN_KEY secret is not set, so the installers cannot be signed. install/README.md says how to create it."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          keyfile="$RUNNER_TEMP/kanizu-revit.key"
+          trap 'rm -f "$keyfile"' EXIT
+          (umask 077; printf '%s\n' "$MINISIGN_KEY" > "$keyfile")
+          for f in release-assets/*.exe; do
+            name="$(basename "$f")"
+            if [[ -n "$MINISIGN_PASSWORD" ]]; then
+              printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$keyfile" -m "$f" -t "$name v$VERSION"
+            else
+              minisign -S -W -s "$keyfile" -m "$f" -t "$name v$VERSION" < /dev/null
+            fi
+            if ! minisign -V -H -p install/kanizu-revit.pub -m "$f"; then
+              echo "::error::The signature of $name does not check against install/kanizu-revit.pub, so installed add-ins would refuse it. Is that file still the placeholder, or is the secret another key?"
+              exit 1
+            fi
+          done
 
       - name: Publish GitHub Release
         env:
@@ -215,6 +255,7 @@ jobs:
             echo "## Installers"
             echo ""
             echo "Each installer requires administrator rights and cleanly replaces any previous RevitGeoSuite / Kanizu Revit install for that Revit year."
+            echo "Each one has a minisign signature beside it (\`.minisig\`), which Kanizu Revit checks before it installs an update."
             echo ""
             echo "| File | SHA-256 |"
             echo "| --- | --- |"
@@ -226,10 +267,10 @@ jobs:
           } > notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/*.exe --clobber --repo "${{ github.repository }}"
+            gh release upload "$TAG" release-assets/*.exe release-assets/*.exe.minisig --clobber --repo "${{ github.repository }}"
             gh release edit "$TAG" --title "Kanizu Revit $VERSION" --notes-file notes.md --repo "${{ github.repository }}"
           else
-            gh release create "$TAG" release-assets/*.exe \
+            gh release create "$TAG" release-assets/*.exe release-assets/*.exe.minisig \
               --repo "${{ github.repository }}" \
               --title "Kanizu Revit $VERSION" \
               --notes-file notes.md \
