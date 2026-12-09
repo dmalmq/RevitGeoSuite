@@ -12,5 +12,6 @@ public enum RibbonIconKind
     WebSend,
     WebNewProject,
     WebHandoverCheck,
-    WebBootstrapSync
+    WebBootstrapSync,
+    WebUpdate
 }

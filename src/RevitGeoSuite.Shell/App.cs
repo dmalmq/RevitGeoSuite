@@ -11,6 +11,7 @@ using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.StarterKit;
 using RevitGeoSuite.Shell.Commands;
 using RevitGeoSuite.Shell.Standards;
+using RevitGeoSuite.Shell.Updates;
 
 namespace RevitGeoSuite.Shell;
 
@@ -34,6 +35,7 @@ public sealed class App : IExternalApplication
         EnsureRibbonTab(application);
         PushButton? standardButton = AddWebShellButtons(application);
         GisStandardNotifier.Instance.Attach(application, standardButton);
+        AddUpdateButton(application);
 
         string? starterKitConfigPath = StarterKitBuildStartupSupport.ResolveAutoRunConfigPath(
             Environment.GetEnvironmentVariable(StarterKitBuildConfig.DefaultConfigEnvironmentVariable),
@@ -44,6 +46,8 @@ public sealed class App : IExternalApplication
             application.ControlledApplication.ApplicationInitialized += OnStarterKitBuildApplicationInitialized;
         }
 
+        // An unattended Starter Kit build must never stop on an update prompt.
+        SelfUpdater.Instance.Attach(application, checkAtStartup: starterKitConfigPath == null);
         return Result.Succeeded;
     }
 
@@ -52,6 +56,7 @@ public sealed class App : IExternalApplication
         application.ControlledApplication.ApplicationInitialized -= OnStarterKitBuildApplicationInitialized;
         application.Idling -= OnPendingStarterKitExitIdling;
         GisStandardNotifier.Instance.Detach(application);
+        SelfUpdater.Instance.Detach(application);
         return Result.Succeeded;
     }
 
@@ -335,6 +340,26 @@ public sealed class App : IExternalApplication
         {
             Trace.WriteLine($"Failed to add web shell buttons: {ex}");
             return null;
+        }
+    }
+
+    private static void AddUpdateButton(UIControlledApplication application)
+    {
+        try
+        {
+            RibbonPanel panel = GetOrCreatePanel(application, "Kanizu Revit");
+            panel.AddSeparator();
+            panel.AddItem(CreateButton(
+                "CheckForUpdates",
+                "Check for\nupdates",
+                typeof(CheckForUpdatesCommand),
+                RibbonIconKind.WebUpdate,
+                "Look for a newer Kanizu Revit on GitHub. Nothing is installed without your OK.",
+                typeof(AlwaysAvailable)));
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Failed to add the Check for updates button: {ex}");
         }
     }
 
