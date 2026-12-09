@@ -16,6 +16,11 @@ RevitGeoSuite exports Revit models into a station folder that Kanizu reads. This
     <model id>.gis-keep.json      "Keep Revit's" answers (RevitGeoSuite adds; Kanizu drops once applied or stale)
   gis-network/                  Kanizu writes; RevitGeoSuite reads and draws it read-only
     <model id>.gis-network.json   the walking network as this model sees it
+  revit-bootstrap/              Kanizu writes; RevitGeoSuite reads for from-scratch station creation & re-sync
+    kanizu-bootstrap.json         master manifest (schema kanizu.revit-bootstrap, schemaVersion 1)
+    site-map/site-map.geojson     projected-CRS metres site map (+ optional LOD1 building heights)
+    gdb-2d/<floor-slug>.geojson   one projected-CRS metres 2D GDB overlay per floor
+    handover/                     optional station-shell.v2.json and vertical-circulation.v2.json
   revit/                        RevitGeoSuite writes; Kanizu reads, and removes old versions
     <model folder>/
       <yyyyMMddTHHmmssZ>-<hash8>/   one version per export
@@ -289,6 +294,20 @@ Forma Companion `.rvt` models visualize read-only GDB snapshots inside Autodesk 
 3. **Layer 3 — Readiness & Federation Rules**: `RuleCatalog` registers `KZ-FED-009` (active document role / linked showcase companion model conflict) and `KZ-ELEM-005` (showcase elements leaked into an authoring model or template), evaluated in `ProjectReadinessEvaluator` and `ShowcaseReadinessEvaluator` with bilingual EN/JA diagnostics.
 4. **Layer 4 — `source.modelRole` Manifest Guard**: `cesium-package.json` carries optional additive `source.modelRole` (`"authoring"` or `"showcase"`, omitted when unset on v1/v2 models, schema version stays `1`). Consumers (`RoundTrip` and Kanizu ingestion) treat an absent `modelRole` as `"authoring"` and reject `"showcase"` packages from authoring ingestion.
 
+## `revit-bootstrap/kanizu-bootstrap.json` (version 1)
+
+Kanizu writes `revit-bootstrap/` inside a station folder so RevitGeoSuite (**Sync from Kanizu**, `SyncFromKanizuBootstrapCommand` / `KanizuBootstrapSyncCoordinator`) can create a brand-new station `.rvt` from scratch — or idempotently re-sync an existing Revit project in place — with exact shared coordinates, levels, layered 2D reference DXFs, lightweight 3D surrounding PLATEAU buildings, and native 3D shell/vertical elements.
+
+- **Schema & version:** `schema` is `"kanizu.revit-bootstrap"` and `schemaVersion` is integer `1`. All relative paths (`siteMap.geoJsonPath`, `levels[].gdb2dGeoJsonPath`, `handover.stationShellPath`, `handover.verticalCirculationPath`) are strictly validated to stay inside `revit-bootstrap/` (rooted paths and `..` segments are rejected).
+- **CRS & anchor (`crs`, `anchor`):** `projectEpsg`, optional `verticalDatumEpsg` (`6695` or `11317`), optional `northReference` (`gridNorth` or `trueNorth`), optional `combinedScaleFactor` and `meridianConvergenceRad`, plus `anchor` (`latitude`, `longitude`, `eastingM`, `northingM`, `elevationTpM`, `trueNorthAngleDeg`). Internal Revit `Z = 0` aligns to `anchor.elevationTpM`, so each level's internal `Level.ProjectElevation` is `level.elevationTpM - anchor.elevationTpM`.
+- **GeoJSON conventions:** Every GeoJSON coordinate in `site-map/site-map.geojson` and `gdb-2d/<floor-slug>.geojson` is already in 2D projected CRS metres `[Easting, Northing]` in `crs.projectEpsg` (zero re-projection required). Features carry a `layer` property (`KNZ_SITE_ROAD`, `KNZ_SITE_SIDEWALK`, `KNZ_SITE_CROSSWALK`, `KNZ_SITE_GREEN`, `KNZ_SITE_WATER`, `KNZ_SITE_RAIL`, `KNZ_SITE_BUILDING`, `KNZ_SITE_PLAZA` for site maps; `KNZ_GDB_SPACE`, `KNZ_GDB_FLOOR`, `KNZ_GDB_OPENING`, `KNZ_GDB_FIXTURE`, `KNZ_GDB_DRAWING`, `KNZ_GDB_POI`, `KNZ_GDB_NETWORK` for per-floor 2D GDB overlays).
+- **DXF reference links & toggleability:**
+  - **Site Map DXF (`KNZ_Ref_SiteMap.dxf`):** Generated via `KanizuBootstrapDxfPlanner` → `PlateauContextOutlinesDxfWriter` and linked with `ImportPlacement.Shared` (`ThisViewOnly = false`) onto the ground/site floor plan view.
+  - **Per-floor 2D GDB DXFs (`KNZ_Ref_GDB_<Floor>.dxf`):** One DXF per floor, linked with `ImportPlacement.Shared` and `DWGImportOptions.ThisViewOnly = true` onto that floor's matching `ViewPlan`, so each floor's 2D overlay toggles cleanly on/off independently without polluting 3D views.
+  - **Idempotent re-sync:** On re-sync, existing `CADLinkType` entries matching `KNZ_Ref_SiteMap.dxf` or `KNZ_Ref_GDB_<Floor>.dxf` are reloaded in place (`CADLinkType.LoadFrom`) instead of creating duplicate links.
+- **Lightweight 3D surrounding buildings (`KNZ_Ref_ContextBuildings_3D`):** `KNZ_SITE_BUILDING` polygons in `site-map/site-map.geojson` may carry optional `baseZTpM` (falling back to `siteMap.elevationTpM` then `anchor.elevationTpM`) and `heightM` (skipped if missing or `<= 0.5 m`). Filtered by distance from anchor (default `250 m`), minimum footprint area (default `16 m²`), and nearest-first cap (default `300`), they materialize as a single toggleable LOD1 `DirectShape` on `BuiltInCategory.OST_Mass` named `KNZ_Ref_ContextBuildings_3D` with a translucent gray context material (`KNZ_Context_Building_GlassGray`), replaced in place on re-sync.
+- **Native 3D handover:** Optional `handover/station-shell.v2.json` and `handover/vertical-circulation.v2.json` delegate directly to `ShellImport` and `VerticalImport` (using their sticky `SyncLedger` sidecars for idempotent updates); absent optional handovers produce non-fatal warnings.
+
 ## Versions
 
 | File | Version | Raised when |
@@ -303,5 +322,6 @@ Forma Companion `.rvt` models visualize read-only GDB snapshots inside Autodesk 
 | `gis-drift/*.gis-drift.json` | 1 | as above (`epsg` and `shapes` were added in version 1: a reader that ignores them still reads every value row right) |
 | `gis-drift/*.gis-keep.json` | 1 | an older reader or writer would misread it; unknown top-level/entry fields and unkeyed entries are preserved verbatim |
 | `gis-network/*.gis-network.json` | 1 | an older reader would misread it; new connector kinds, passage codes and finding kinds need no new version |
+| `revit-bootstrap/kanizu-bootstrap.json` | 1 | an older RevitGeoSuite would misread it |
 
 A reader refuses a file newer than it knows, naming the file and both versions, and reads a file without a version as it is.

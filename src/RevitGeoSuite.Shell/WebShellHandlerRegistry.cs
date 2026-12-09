@@ -76,6 +76,8 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new ShellImportInspectHandler());
         bridge.RegisterHandler(new ShellImportPreviewHandler());
         bridge.RegisterHandler(new ShellImportApplyHandler());
+        bridge.RegisterHandler(new BootstrapSyncInspectHandler());
+        bridge.RegisterHandler(new BootstrapSyncRunHandler());
         bridge.RegisterHandler(new PlateauExportContextPrepareHandler(jobs));
         bridge.RegisterHandler(new PlateauExportContextHandler(jobs));
         bridge.RegisterHandler(new Tiles3DExportOptionsHandler());
