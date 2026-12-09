@@ -11,6 +11,11 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Coordinates\egm2008-5.pgm" />
+    <EmbeddedResource Include="$(RepositoryRoot)install\kanizu-revit.pub" LogicalName="KanizuRevit.ReleaseKey.pub" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RevitGeoSuite.Core.Tests" />
   </ItemGroup>
 
   <Target Name="CopyReferenceAssembliesToCommonOutput" AfterTargets="Build">
