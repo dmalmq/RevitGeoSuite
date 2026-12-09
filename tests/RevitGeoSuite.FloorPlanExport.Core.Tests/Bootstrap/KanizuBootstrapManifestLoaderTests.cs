@@ -122,15 +122,39 @@ public sealed class KanizuBootstrapManifestLoaderTests : IDisposable
         Assert.Contains("gdb2dGeoJsonPath", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public void ParseAndValidate_DxfFileNameWithDirectorySeparator_Rejected()
+    [Theory]
+    [InlineData("../evil.dxf")]
+    [InlineData("KNZ_Ref_SiteMap.dxf:ads")]
+    [InlineData("site*map.dxf")]
+    [InlineData("site?map.dxf")]
+    [InlineData("site<map>.dxf")]
+    public void ParseAndValidate_InvalidOrNtfsAdsDxfFileName_Rejected(string badDxfFileName)
     {
-        string json = BuildSampleManifestJson().Replace("KNZ_Ref_SiteMap.dxf", "../evil.dxf");
+        string json = BuildSampleManifestJson().Replace("KNZ_Ref_SiteMap.dxf", badDxfFileName);
 
         InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
             KanizuBootstrapManifestLoader.ParseAndValidate(json, _tempDir, checkFilesExist: false));
 
         Assert.Contains("siteMap.dxfFileName", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ParseAndValidate_NtfsAdsColonInRelativePath_Rejected()
+    {
+        string json = BuildSampleManifestJson().Replace("site-map/site-map.geojson", "site-map/site-map.geojson:hidden");
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            KanizuBootstrapManifestLoader.ParseAndValidate(json, _tempDir, checkFilesExist: false));
+
+        Assert.Contains("siteMap.geoJsonPath", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void NormalizeDirectoryPath_PreservesRootDirectory()
+    {
+        string root = Path.GetPathRoot(_tempDir)!;
+        string normalized = KanizuBootstrapManifestLoader.NormalizeDirectoryPath(root);
+        Assert.Equal(root, normalized);
     }
 
     [Fact]

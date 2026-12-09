@@ -125,10 +125,138 @@ public static class KanizuBootstrapSyncPlanner
             Array.AsReadOnly(warnings.ToArray()));
     }
 
+    /// <summary>Lightweight pure-C# descriptor of a candidate FloorPlan view for one Revit level.</summary>
+    public sealed class FloorPlanViewCandidate
+    {
+        public FloorPlanViewCandidate(long elementId, string name, bool hasViewTemplate)
+        {
+            ElementId = elementId;
+            Name = name ?? string.Empty;
+            HasViewTemplate = hasViewTemplate;
+        }
+
+        public long ElementId { get; }
+
+        public string Name { get; }
+
+        public bool HasViewTemplate { get; }
+    }
+
+    /// <summary>
+    /// Selects the preferred non-export/working FloorPlan view on a level for per-floor
+    /// <c>ThisViewOnly</c> GDB overlays: prefers an exact match to <paramref name="levelName"/>,
+    /// then <c>GIS_Working_*</c>, then an untemplated non-export view, then any non-export view.
+    /// Never selects <c>GIS_Export_*</c> views (returns <c>null</c> so a clean FloorPlan is created).
+    /// </summary>
+    public static FloorPlanViewCandidate? SelectPreferredFloorPlanView(
+        string levelName,
+        IReadOnlyList<FloorPlanViewCandidate>? candidates)
+    {
+        if (candidates is null || candidates.Count == 0)
+        {
+            return null;
+        }
+
+        string targetName = (levelName ?? string.Empty).Trim();
+        FloorPlanViewCandidate? best = null;
+        int bestRank = int.MaxValue;
+
+        foreach (FloorPlanViewCandidate candidate in candidates)
+        {
+            if (candidate is null)
+            {
+                continue;
+            }
+
+            string viewName = candidate.Name.Trim();
+            if (viewName.StartsWith("GIS_Export_", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            int rank;
+            if (!string.IsNullOrEmpty(targetName)
+                && string.Equals(viewName, targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                rank = 0;
+            }
+            else if (viewName.StartsWith("GIS_Working_", StringComparison.OrdinalIgnoreCase))
+            {
+                rank = 1;
+            }
+            else if (!candidate.HasViewTemplate)
+            {
+                rank = 2;
+            }
+            else
+            {
+                rank = 3;
+            }
+
+            if (best is null
+                || rank < bestRank
+                || (rank == bestRank && string.Compare(viewName, best.Name, StringComparison.OrdinalIgnoreCase) < 0))
+            {
+                best = candidate;
+                bestRank = rank;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>Sanitizes a station/file stem (e.g. for SaveFileDialog defaults) to filesystem-safe characters.</summary>
+    public static string SanitizeFileNameStem(string? raw, string fallback = "station")
+    {
+        string source = string.IsNullOrWhiteSpace(raw) ? fallback : raw!.Trim();
+        char[] invalid = Path.GetInvalidFileNameChars();
+        StringBuilder sb = new(source.Length);
+        foreach (char ch in source)
+        {
+            bool disallowed = ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?'
+                || ch == '"' || ch == '<' || ch == '>' || ch == '|'
+                || Array.IndexOf(invalid, ch) >= 0;
+            sb.Append(disallowed ? '_' : ch);
+        }
+
+        string cleaned = sb.ToString().Trim(' ', '.', '_');
+        return string.IsNullOrEmpty(cleaned) ? fallback : cleaned;
+    }
+
     /// <summary>Builds the canonical per-floor 2D GDB reference DXF filename: <c>KNZ_Ref_GDB_&lt;Floor&gt;.dxf</c>.</summary>
     public static string BuildFloorGdbDxfFileName(string levelName)
     {
-        string raw = string.IsNullOrWhiteSpace(levelName) ? "FLOOR" : levelName.Trim();
+        return KanizuBootstrapContract.FloorGdbDxfFileNamePrefix + SanitizeFloorToken(levelName) + ".dxf";
+    }
+
+    /// <summary>
+    /// Builds a unique per-floor 2D GDB reference DXF filename, appending deterministic numeric
+    /// suffixes (<c>_2</c>, <c>_3</c>, ...) if another level sanitized to the same token.
+    /// </summary>
+    public static string ReserveUniqueFloorGdbDxfFileName(string levelName, ISet<string> usedFileNames)
+    {
+        string token = SanitizeFloorToken(levelName);
+        string candidate = KanizuBootstrapContract.FloorGdbDxfFileNamePrefix + token + ".dxf";
+        if (usedFileNames.Add(candidate))
+        {
+            return candidate;
+        }
+
+        for (int suffix = 2; suffix < 10000; suffix++)
+        {
+            candidate = KanizuBootstrapContract.FloorGdbDxfFileNamePrefix + token + "_" + suffix + ".dxf";
+            if (usedFileNames.Add(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new InvalidOperationException($"Unable to allocate a unique floor GDB DXF filename for level '{levelName}'.");
+    }
+
+    private static string SanitizeFloorToken(string? levelName)
+    {
+        string raw = string.IsNullOrWhiteSpace(levelName) ? "FLOOR" : levelName!.Trim();
         StringBuilder sb = new(raw.Length);
         foreach (char ch in raw)
         {
@@ -137,12 +265,7 @@ public static class KanizuBootstrapSyncPlanner
         }
 
         string token = sb.ToString().Trim('_');
-        if (token.Length == 0)
-        {
-            token = "FLOOR";
-        }
-
-        return KanizuBootstrapContract.FloorGdbDxfFileNamePrefix + token + ".dxf";
+        return token.Length == 0 ? "FLOOR" : token;
     }
 
     private static BootstrapTemplatePlan PlanTemplate(
@@ -418,6 +541,11 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapExistingDocumentState? existingDocument)
     {
         List<BootstrapDxfLinkPlan> plans = new();
+        HashSet<string> usedFileNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            paths.SiteMapDxfFileName,
+        };
+
         foreach (BootstrapLevelSyncItem level in levels)
         {
             if (!paths.LevelGdb2dGeoJsonsByLevelId.TryGetValue(level.LevelId, out ResolvedBootstrapFile? sourceFile))
@@ -425,7 +553,7 @@ public static class KanizuBootstrapSyncPlanner
                 continue;
             }
 
-            string dxfFileName = BuildFloorGdbDxfFileName(level.Name);
+            string dxfFileName = ReserveUniqueFloorGdbDxfFileName(level.Name, usedFileNames);
             string outputPath = Path.Combine(dxfOutputDir, dxfFileName);
 
             BootstrapDxfLinkAction action;

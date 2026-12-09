@@ -255,6 +255,101 @@ public sealed class KanizuBootstrapSyncPlannerTests : IDisposable
         Assert.True(plan.Buildings[0].DistanceFromAnchorMeters < plan.Buildings[1].DistanceFromAnchorMeters);
     }
 
+    [Fact]
+    public void ContextBuildingsPlanner_LargeUtmCoordinates_ComputesExactAreaAndCentroidWithoutCancellation()
+    {
+        // Large UTM Zone 54N coordinates (~400,000 E / 3,950,000 N) where naive shoelace suffers precision loss.
+        const double anchorE = 382450.125d;
+        const double anchorN = 3946820.750d;
+
+        string siteMapJson = BuildSiteMapWithBuildings(
+            anchorE,
+            anchorN,
+            new[]
+            {
+                ("utm-tower", 50.0d, -30.0d, 10.0d, 20.0d, (double?)12.0d, (double?)42.0d),
+            });
+
+        BootstrapContextBuildingsPlan plan = KanizuBootstrapContextBuildingsPlanner.PlanFromGeoJson(
+            siteMapJson,
+            anchorE,
+            anchorN,
+            fallbackBaseElevationTpMeters: 10.0d,
+            options: new ContextBuildingsPlanOptions { MaxRadiusMeters = 250.0d, MinFootprintAreaSqMeters = 16.0d });
+
+        Assert.Equal(BootstrapContextBuildingsAction.Create, plan.Action);
+        Assert.Single(plan.Buildings);
+        BootstrapContextBuildingPrism prism = plan.Buildings[0];
+        Assert.Equal(200.0d, prism.FootprintAreaSqMeters, 9);
+        double expectedDist = Math.Sqrt((50.0d * 50.0d) + (-30.0d * -30.0d));
+        Assert.Equal(expectedDist, prism.DistanceFromAnchorMeters, 9);
+
+        (double cx, double cy) = KanizuBootstrapContextBuildingsPlanner.ComputeCentroid(prism.ExteriorRingMetres);
+        Assert.Equal(anchorE + 50.0d, cx, 9);
+        Assert.Equal(anchorN - 30.0d, cy, 9);
+    }
+
+    [Fact]
+    public void Plan_SanitizedFloorDxfFilenameCollision_AppendsDeterministicSuffix()
+    {
+        string json = KanizuBootstrapManifestLoaderTests.BuildSampleManifestJson()
+            .Replace("\"name\": \"1F\"", "\"name\": \"1F/A\"")
+            .Replace("\"name\": \"B1F\"", "\"name\": \"1F:A\"");
+
+        LoadedKanizuBootstrap loaded = KanizuBootstrapManifestLoader.ParseAndValidate(
+            json,
+            _tempDir,
+            checkFilesExist: false);
+
+        KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(
+            loaded,
+            new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.CreateNewProject },
+            existingDocument: null,
+            siteMapGeoJsonContentOverride: "{}");
+
+        Assert.Equal(2, plan.FloorGdbDxfPlans.Count);
+        Assert.Equal("KNZ_Ref_GDB_1F_A.dxf", plan.FloorGdbDxfPlans[0].OutputDxfFileName);
+        Assert.Equal("KNZ_Ref_GDB_1F_A_2.dxf", plan.FloorGdbDxfPlans[1].OutputDxfFileName);
+        Assert.NotEqual(plan.FloorGdbDxfPlans[0].OutputDxfPath, plan.FloorGdbDxfPlans[1].OutputDxfPath);
+    }
+
+    [Fact]
+    public void SelectPreferredFloorPlanView_AvoidsGisExportAndPrefersExactOrWorkingPlan()
+    {
+        // Only GIS_Export_* present -> returns null so a clean working FloorPlan is created.
+        var onlyExport = new[]
+        {
+            new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(10, "GIS_Export_1F", hasViewTemplate: true),
+        };
+        Assert.Null(KanizuBootstrapSyncPlanner.SelectPreferredFloorPlanView("1F", onlyExport));
+
+        // Exact level name beats GIS_Working_* and untemplated/templated plans.
+        var mixed = new[]
+        {
+            new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(10, "GIS_Export_1F", hasViewTemplate: true),
+            new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(11, "Level 1 Copy", hasViewTemplate: true),
+            new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(12, "Level 1 Working", hasViewTemplate: false),
+            new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(13, "GIS_Working_1F", hasViewTemplate: true),
+            new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(14, "1F", hasViewTemplate: false),
+        };
+        Assert.Equal(14, KanizuBootstrapSyncPlanner.SelectPreferredFloorPlanView("1F", mixed)!.ElementId);
+
+        // Without exact level name, GIS_Working_* wins over arbitrary untemplated plan.
+        var noExact = mixed.Where(c => c.ElementId != 14).ToList();
+        Assert.Equal(13, KanizuBootstrapSyncPlanner.SelectPreferredFloorPlanView("1F", noExact)!.ElementId);
+
+        // Without GIS_Working_*, untemplated non-export view wins over templated view.
+        var noWorking = noExact.Where(c => c.ElementId != 13).ToList();
+        Assert.Equal(12, KanizuBootstrapSyncPlanner.SelectPreferredFloorPlanView("1F", noWorking)!.ElementId);
+    }
+
+    [Fact]
+    public void SanitizeFileNameStem_StripsInvalidCharsAndFallsBack()
+    {
+        Assert.Equal("shibuya_station_v1", KanizuBootstrapSyncPlanner.SanitizeFileNameStem("shibuya/station:v1"));
+        Assert.Equal("station", KanizuBootstrapSyncPlanner.SanitizeFileNameStem("///:::", "station"));
+    }
+
     private static string BuildSiteMapWithBuildings(
         double anchorE,
         double anchorN,

@@ -17,6 +17,7 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 public static class KanizuBootstrapManifestLoader
 {
     private static readonly char[] PathSeparators = { '/', '\\' };
+    private static readonly char[] ExtraWindowsInvalidFileNameChars = { '<', '>', ':', '"', '/', '\\', '|', '?', '*' };
 
     /// <summary>Loads and validates a <c>kanizu-bootstrap.json</c> file from disk.</summary>
     public static LoadedKanizuBootstrap Load(string manifestPath)
@@ -229,6 +230,12 @@ public static class KanizuBootstrapManifestLoader
             {
                 throw new InvalidOperationException(
                     $"{fieldName} ('{relativePath}') contains a disallowed parent-directory traversal ('..').");
+            }
+
+            if (segment.IndexOf(':') >= 0)
+            {
+                throw new InvalidOperationException(
+                    $"{fieldName} ('{relativePath}') contains a disallowed colon character (':').");
             }
         }
 
@@ -458,9 +465,12 @@ public static class KanizuBootstrapManifestLoader
         string trimmed = fileName.Trim();
         if (trimmed.IndexOfAny(PathSeparators) >= 0
             || trimmed.Contains("..")
+            || trimmed.IndexOf(':') >= 0
+            || trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || trimmed.IndexOfAny(ExtraWindowsInvalidFileNameChars) >= 0
             || IsRootedOrDriveQualified(trimmed))
         {
-            errors.Add($"{fieldName} ('{fileName}') must be a plain file name without directory separators or '..'.");
+            errors.Add($"{fieldName} ('{fileName}') must be a plain file name without directory separators, '..', ':', or invalid filename characters.");
             return KanizuBootstrapContract.DefaultSiteMapDxfFileName;
         }
 
@@ -492,9 +502,16 @@ public static class KanizuBootstrapManifestLoader
         return false;
     }
 
-    private static string NormalizeDirectoryPath(string directory)
+    public static string NormalizeDirectoryPath(string directory)
     {
         string full = Path.GetFullPath(directory.Trim());
+        string? root = Path.GetPathRoot(full);
+        if (!string.IsNullOrEmpty(root)
+            && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+        {
+            return full;
+        }
+
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 }

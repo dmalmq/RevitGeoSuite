@@ -145,7 +145,7 @@ public sealed class SyncFromKanizuBootstrapCommand : IExternalCommand
                     Title = "Save New Kanizu Station Project (.rvt)",
                     Filter = "Revit Project (*.rvt)|*.rvt",
                     DefaultExt = ".rvt",
-                    FileName = loaded.Manifest.StationId + ".rvt",
+                    FileName = KanizuBootstrapSyncPlanner.SanitizeFileNameStem(loaded.Manifest.StationId, "station") + ".rvt",
                 };
                 if (saveDialog.ShowDialog() != true || string.IsNullOrWhiteSpace(saveDialog.FileName))
                 {
@@ -221,12 +221,33 @@ public sealed class SyncFromKanizuBootstrapCommand : IExternalCommand
                 },
             };
 
-            (_, KanizuBootstrapSyncResult result) = KanizuBootstrapSyncCoordinator.Execute(
+            if (config.Mode == KanizuBootstrapSyncMode.CreateNewProject
+                && string.IsNullOrWhiteSpace(config.SaveAsRvtPath))
+            {
+                message = "Headless CreateNewProject mode requires a non-empty SaveAsRvtPath.";
+                return Result.Failed;
+            }
+
+            (Document? returnedDoc, KanizuBootstrapSyncResult result) = KanizuBootstrapSyncCoordinator.Execute(
                 app,
                 config.ManifestPath,
                 options,
                 openDocument: uiApp.ActiveUIDocument?.Document,
                 closeCreatedDocumentAfterSave: config.Mode == KanizuBootstrapSyncMode.CreateNewProject);
+
+            if (config.Mode == KanizuBootstrapSyncMode.CreateNewProject
+                && returnedDoc is not null
+                && returnedDoc.IsValidObject)
+            {
+                try
+                {
+                    returnedDoc.Close(false);
+                }
+                catch (Exception)
+                {
+                    // Best-effort cleanup of any unclosed created document in headless mode.
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(config.ResultOutputPath))
             {

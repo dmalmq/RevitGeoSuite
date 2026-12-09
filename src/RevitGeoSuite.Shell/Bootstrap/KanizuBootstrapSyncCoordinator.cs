@@ -164,19 +164,8 @@ public static class KanizuBootstrapSyncCoordinator
             state.ExistingProjectEpsg = geo.ProjectCrs.EpsgCode;
         }
 
-        // Index FloorPlan views by GenLevel ID.
-        Dictionary<long, ViewPlan> floorPlansByLevelId = new();
-        foreach (ViewPlan vp in new FilteredElementCollector(doc)
-            .OfClass(typeof(ViewPlan))
-            .Cast<ViewPlan>()
-            .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan && v.GenLevel is not null))
-        {
-            long levelId = vp.GenLevel!.Id.Value;
-            if (!floorPlansByLevelId.ContainsKey(levelId))
-            {
-                floorPlansByLevelId[levelId] = vp;
-            }
-        }
+        // Group non-template FloorPlan views by GenLevel ID and pick the preferred working/non-export view.
+        Dictionary<long, List<ViewPlan>> floorPlanGroups = GroupFloorPlansByLevelId(doc);
 
         foreach (Level level in new FilteredElementCollector(doc)
             .OfClass(typeof(Level))
@@ -184,7 +173,7 @@ public static class KanizuBootstrapSyncCoordinator
             .OrderBy(l => l.ProjectElevation))
         {
             string? gisLevelId = ReadSharedString(level, GisSharedParameters.LevelId);
-            floorPlansByLevelId.TryGetValue(level.Id.Value, out ViewPlan? floorPlan);
+            ViewPlan? floorPlan = SelectPreferredFloorPlan(level.Name ?? string.Empty, level.Id.Value, floorPlanGroups);
 
             state.ExistingLevels.Add(new ExistingBootstrapLevelSnapshot
             {
@@ -198,6 +187,7 @@ public static class KanizuBootstrapSyncCoordinator
         }
 
         // Map existing CADLinkType instances and their view specificity.
+        // Require BOTH IsExternalFileReference() AND an active linked ImportInstance so orphaned/non-external types are never treated as reloadable links.
         Dictionary<long, ImportInstance> instanceByTypeId = new();
         foreach (ImportInstance inst in new FilteredElementCollector(doc)
             .OfClass(typeof(ImportInstance))
@@ -215,14 +205,19 @@ public static class KanizuBootstrapSyncCoordinator
             .OfClass(typeof(CADLinkType))
             .Cast<CADLinkType>())
         {
+            if (!cadLink.IsExternalFileReference()
+                || !instanceByTypeId.TryGetValue(cadLink.Id.Value, out ImportInstance? inst))
+            {
+                continue;
+            }
+
             string fullPath = TryGetCadLinkFilePath(cadLink) ?? string.Empty;
             string fileName = !string.IsNullOrWhiteSpace(fullPath)
                 ? Path.GetFileName(fullPath)
                 : (cadLink.Name ?? string.Empty);
 
-            instanceByTypeId.TryGetValue(cadLink.Id.Value, out ImportInstance? inst);
-            bool viewSpecific = inst is not null && inst.ViewSpecific;
-            long? ownerViewId = viewSpecific && inst!.OwnerViewId != ElementId.InvalidElementId
+            bool viewSpecific = inst.ViewSpecific;
+            long? ownerViewId = viewSpecific && inst.OwnerViewId != ElementId.InvalidElementId
                 ? inst.OwnerViewId.Value
                 : null;
 
@@ -278,7 +273,7 @@ public static class KanizuBootstrapSyncCoordinator
         }
 
         // CreateNewProject mode: Step 1 resolves StarterKit template and opens a fresh project document.
-        (Document createdDoc, string resolvedTemplatePath, bool usedStarterKitBootstrapper, List<string> templateWarnings) =
+        (Document createdDoc, string resolvedTemplatePath, bool usedStarterKitBootstrapper, HashSet<long> step1CreatedLevelIds, List<string> templateWarnings) =
             CreateNewProjectDocument(application, loaded, effectiveOptions);
 
         try
@@ -290,6 +285,7 @@ public static class KanizuBootstrapSyncCoordinator
                 createdFromTemplate: true,
                 resolvedTemplatePath: resolvedTemplatePath,
                 usedStarterKitBootstrapper: usedStarterKitBootstrapper,
+                step1CreatedLevelIds: step1CreatedLevelIds,
                 initialWarnings: templateWarnings);
 
             if (!string.IsNullOrWhiteSpace(effectiveOptions.SaveAsRvtPath))
@@ -311,7 +307,7 @@ public static class KanizuBootstrapSyncCoordinator
                 result.DocumentTitle = createdDoc.Title ?? Path.GetFileNameWithoutExtension(fullSavePath);
             }
 
-            if (closeCreatedDocumentAfterSave && !string.IsNullOrWhiteSpace(result.SavedRvtPath))
+            if (closeCreatedDocumentAfterSave)
             {
                 createdDoc.Close(false);
                 return (null, result);
@@ -344,6 +340,7 @@ public static class KanizuBootstrapSyncCoordinator
         bool createdFromTemplate,
         string? resolvedTemplatePath = null,
         bool usedStarterKitBootstrapper = false,
+        HashSet<long>? step1CreatedLevelIds = null,
         IReadOnlyList<string>? initialWarnings = null)
     {
         EnsureEditableProjectDocument(doc);
@@ -398,7 +395,7 @@ public static class KanizuBootstrapSyncCoordinator
 
         // Step 3: Create / match levels and FloorPlan views
         Dictionary<string, (Level Level, ViewPlan FloorPlan)> levelsByKey =
-            SyncLevelsAndFloorPlans(doc, plan.Levels, result);
+            SyncLevelsAndFloorPlans(doc, plan.Levels, step1CreatedLevelIds, result);
 
         // Step 4: Site Map DXF (ImportPlacement.Shared, ThisViewOnly = false)
         ExecuteDxfLinkStep(
@@ -414,7 +411,7 @@ public static class KanizuBootstrapSyncCoordinator
         ExecuteFloorGdbDxfSteps(doc, plan.FloorGdbDxfPlans, plan.CoordinatePlan, levelsByKey, result);
 
         // Step 6: Lightweight 3D Surrounding PLATEAU Buildings (KNZ_Ref_ContextBuildings_3D)
-        ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, result);
+        ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, plan.CoordinatePlan, result);
 
         // Step 7: Native 3D ShellImport (station-shell.v2.json)
         ExecuteShellImportStep(doc, plan.ShellImportPlan, result);
@@ -425,12 +422,13 @@ public static class KanizuBootstrapSyncCoordinator
         return result;
     }
 
-    private static (Document Document, string TemplatePath, bool UsedStarterKitBootstrapper, List<string> Warnings) CreateNewProjectDocument(
+    private static (Document Document, string TemplatePath, bool UsedStarterKitBootstrapper, HashSet<long> Step1CreatedLevelIds, List<string> Warnings) CreateNewProjectDocument(
         Application app,
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions options)
     {
         List<string> warnings = new();
+        HashSet<long> step1CreatedLevelIds = new();
         string templatePath = ResolveRuntimeTemplatePath(app, options);
 
         // Build NewKanizuLevelSpec list in internal elevation (relative to anchor.elevationTpM).
@@ -470,7 +468,15 @@ public static class KanizuBootstrapSyncCoordinator
             if (doc is not null)
             {
                 warnings.AddRange(starterResult.Warnings);
-                return (doc, templatePath, true, warnings);
+                foreach (InitializedKanizuLevelResult lvl in starterResult.Levels)
+                {
+                    if (lvl.WasCreated && lvl.LevelElementId > 0)
+                    {
+                        step1CreatedLevelIds.Add(lvl.LevelElementId);
+                    }
+                }
+
+                return (doc, templatePath, true, step1CreatedLevelIds, warnings);
             }
         }
         catch (Exception ex)
@@ -481,7 +487,7 @@ public static class KanizuBootstrapSyncCoordinator
 
         Document fallbackDoc = app.NewProjectDocument(templatePath)
             ?? throw new InvalidOperationException($"Revit failed to create a new project document from '{templatePath}'.");
-        return (fallbackDoc, templatePath, false, warnings);
+        return (fallbackDoc, templatePath, false, step1CreatedLevelIds, warnings);
     }
 
     private static string ResolveRuntimeTemplatePath(Application app, KanizuBootstrapSyncOptions options)
@@ -624,6 +630,7 @@ public static class KanizuBootstrapSyncCoordinator
     private static Dictionary<string, (Level Level, ViewPlan FloorPlan)> SyncLevelsAndFloorPlans(
         Document doc,
         IReadOnlyList<BootstrapLevelSyncItem> levelPlans,
+        HashSet<long>? step1CreatedLevelIds,
         KanizuBootstrapSyncResult result)
     {
         Dictionary<string, (Level Level, ViewPlan FloorPlan)> map = new(StringComparer.OrdinalIgnoreCase);
@@ -637,18 +644,7 @@ public static class KanizuBootstrapSyncCoordinator
         {
             tx.Start();
 
-            Dictionary<long, ViewPlan> existingPlansByLevelId = new();
-            foreach (ViewPlan vp in new FilteredElementCollector(doc)
-                .OfClass(typeof(ViewPlan))
-                .Cast<ViewPlan>()
-                .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan && v.GenLevel is not null))
-            {
-                long id = vp.GenLevel!.Id.Value;
-                if (!existingPlansByLevelId.ContainsKey(id))
-                {
-                    existingPlansByLevelId[id] = vp;
-                }
-            }
+            Dictionary<long, List<ViewPlan>> existingPlanGroups = GroupFloorPlansByLevelId(doc);
 
             foreach (BootstrapLevelSyncItem item in levelPlans)
             {
@@ -681,7 +677,14 @@ public static class KanizuBootstrapSyncCoordinator
                         }
                     }
 
-                    result.LevelsReused++;
+                    if (step1CreatedLevelIds is not null && step1CreatedLevelIds.Contains(level.Id.Value))
+                    {
+                        result.LevelsCreated++;
+                    }
+                    else
+                    {
+                        result.LevelsReused++;
+                    }
                 }
 
                 TrySetSharedString(level, GisSharedParameters.LevelId, item.LevelId);
@@ -691,19 +694,30 @@ public static class KanizuBootstrapSyncCoordinator
                 ViewPlan? floorPlan = null;
                 if (item.MatchedFloorPlanViewId.HasValue)
                 {
-                    floorPlan = doc.GetElement(new ElementId(item.MatchedFloorPlanViewId.Value)) as ViewPlan;
+                    ViewPlan? matched = doc.GetElement(new ElementId(item.MatchedFloorPlanViewId.Value)) as ViewPlan;
+                    if (matched is not null
+                        && !matched.Name.StartsWith("GIS_Export_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        floorPlan = matched;
+                    }
                 }
 
                 if (floorPlan is null)
                 {
-                    existingPlansByLevelId.TryGetValue(level.Id.Value, out floorPlan);
+                    floorPlan = SelectPreferredFloorPlan(item.Name, level.Id.Value, existingPlanGroups);
                 }
 
                 if (floorPlan is null && floorPlanType is not null)
                 {
                     floorPlan = ViewPlan.Create(doc, floorPlanType.Id, level.Id);
                     TryRenameElement(floorPlan, item.TargetFloorPlanViewName);
-                    existingPlansByLevelId[level.Id.Value] = floorPlan;
+                    if (!existingPlanGroups.TryGetValue(level.Id.Value, out List<ViewPlan>? group))
+                    {
+                        group = new List<ViewPlan>();
+                        existingPlanGroups[level.Id.Value] = group;
+                    }
+
+                    group.Add(floorPlan);
                     result.FloorPlanViewsCreated++;
                 }
 
@@ -849,30 +863,55 @@ public static class KanizuBootstrapSyncCoordinator
             result.Warnings.AddRange(writeResult.Warnings);
         }
 
-        // Idempotent reload in place if an existing CADLinkType was matched.
+        // Idempotent reload in place if an existing reloadable CADLinkType was matched.
         if (linkPlan.Action == BootstrapDxfLinkAction.ReloadExistingLink
             && linkPlan.ExistingCadLinkTypeId.HasValue)
         {
             CADLinkType? existingLink = doc.GetElement(new ElementId(linkPlan.ExistingCadLinkTypeId.Value)) as CADLinkType;
-            if (existingLink is not null)
+            if (existingLink is not null && existingLink.IsExternalFileReference())
             {
                 using RevitTransaction tx = new(doc, $"Kanizu Bootstrap: Reload {linkPlan.OutputDxfFileName}");
-                tx.Start();
-                LinkLoadResult reloadResult = existingLink.LoadFrom(linkPlan.OutputDxfPath);
-                tx.Commit();
-
-                if (reloadResult is not null && LinkLoadResult.IsCodeSuccess(reloadResult.LoadResult))
+                try
                 {
-                    result.DxfLinksReloaded++;
-                    return $"Reloaded existing link '{linkPlan.OutputDxfFileName}' ({dxfPlan.PolygonCount} poly, {dxfPlan.LineCount} line, {dxfPlan.PointCount} pt).";
-                }
+                    tx.Start();
+                    LinkLoadResult? reloadResult = existingLink.LoadFrom(linkPlan.OutputDxfPath);
+                    if (reloadResult is not null && LinkLoadResult.IsCodeSuccess(reloadResult.LoadResult))
+                    {
+                        tx.Commit();
+                        result.DxfLinksReloaded++;
+                        return $"Reloaded existing link '{linkPlan.OutputDxfFileName}' ({dxfPlan.PolygonCount} poly, {dxfPlan.LineCount} line, {dxfPlan.PointCount} pt).";
+                    }
 
-                result.Warnings.Add(
-                    $"Reloading existing CADLinkType for '{linkPlan.OutputDxfFileName}' returned {reloadResult?.LoadResult}; linking fresh copy.");
+                    if (tx.GetStatus() == TransactionStatus.Started)
+                    {
+                        tx.RollBack();
+                    }
+
+                    result.Warnings.Add(
+                        $"Reloading existing CADLinkType for '{linkPlan.OutputDxfFileName}' returned {reloadResult?.LoadResult}; linking fresh copy.");
+                }
+                catch (Exception ex)
+                {
+                    if (tx.GetStatus() == TransactionStatus.Started)
+                    {
+                        tx.RollBack();
+                    }
+
+                    result.Warnings.Add(
+                        $"Reloading existing CADLinkType for '{linkPlan.OutputDxfFileName}' failed ({ex.Message}); linking fresh copy.");
+                }
             }
         }
 
         View? targetView = ResolveTargetView(doc, linkPlan, levelsByKey);
+        if (linkPlan.ThisViewOnly && targetView is null)
+        {
+            string skipMsg =
+                $"Skipped view-specific link '{linkPlan.OutputDxfFileName}': matching FloorPlan view for level '{linkPlan.TargetLevelName ?? linkPlan.TargetLevelId}' was not found.";
+            result.Warnings.Add(skipMsg);
+            return skipMsg;
+        }
+
         PlateauContextDxfImporter importer = new();
         importer.LinkDxf(
             doc,
@@ -890,23 +929,34 @@ public static class KanizuBootstrapSyncCoordinator
     private static void ExecuteContextBuildingsStep(
         Document doc,
         BootstrapContextBuildingsPlan ctxPlan,
+        BootstrapCoordinateSetupPlan coordPlan,
         KanizuBootstrapSyncResult result)
     {
-        if (ctxPlan.Action == BootstrapContextBuildingsAction.SkipDisabled
-            || ctxPlan.Action == BootstrapContextBuildingsAction.SkipEmpty)
+        if (ctxPlan.Action == BootstrapContextBuildingsAction.SkipDisabled)
         {
             result.Steps.Add(new KanizuBootstrapStepSummary(
                 KanizuBootstrapSyncPlanner.StepContextBuildings3D,
                 "3D Context Buildings",
                 "skipped",
-                ctxPlan.Action == BootstrapContextBuildingsAction.SkipDisabled
-                    ? "Disabled by options."
-                    : $"No qualifying KNZ_SITE_BUILDING features with heightM > 0.5 m (seen: {ctxPlan.TotalBuildingFeaturesSeen})."));
+                "Disabled by options."));
             return;
         }
 
-        PlateauImportReferenceContext? reference = ResolveReference(doc);
-        if (reference is null)
+        if (ctxPlan.Action == BootstrapContextBuildingsAction.SkipEmpty)
+        {
+            bool removedStale = TryDeleteExistingContextBuildings(doc, ctxPlan.ExistingElementId, result);
+            string detail = $"No qualifying KNZ_SITE_BUILDING features with heightM > 0.5 m (seen: {ctxPlan.TotalBuildingFeaturesSeen})"
+                + (removedStale ? "; removed stale KNZ_Ref_ContextBuildings_3D." : ".");
+            result.Steps.Add(new KanizuBootstrapStepSummary(
+                KanizuBootstrapSyncPlanner.StepContextBuildings3D,
+                "3D Context Buildings",
+                "skipped",
+                detail));
+            return;
+        }
+
+        VerticalImportReferenceFrame? frame = ResolveContextBuildingsReferenceFrame(doc, coordPlan);
+        if (frame is null)
         {
             string warn = "Skipping 3D context buildings: could not resolve shared-coordinate reference frame.";
             result.Warnings.Add(warn);
@@ -918,104 +968,107 @@ public static class KanizuBootstrapSyncCoordinator
             return;
         }
 
-        VerticalImportReferenceFrame frame = new()
-        {
-            ProjectEpsg = reference.ProjectCrs.EpsgCode,
-            AnchorEastingMeters = reference.AnchorProjectedCoordinate.Easting,
-            AnchorNorthingMeters = reference.AnchorProjectedCoordinate.Northing,
-            AnchorElevationMeters = reference.AnchorElevationMeters,
-            AnchorXFeet = reference.AnchorXFeet,
-            AnchorYFeet = reference.AnchorYFeet,
-            AnchorZFeet = reference.AnchorZFeet,
-            SharedEastToLocalX = reference.SharedEastToLocalX,
-            SharedEastToLocalY = reference.SharedEastToLocalY,
-            SharedNorthToLocalX = reference.SharedNorthToLocalX,
-            SharedNorthToLocalY = reference.SharedNorthToLocalY,
-        };
-
         double shortCurveTol = doc.Application.ShortCurveTolerance;
 
         using RevitTransaction tx = new(doc, "Kanizu Bootstrap: Sync 3D Context Buildings");
-        tx.Start();
-
-        ElementId materialId = GetOrCreateContextBuildingMaterial(doc, ctxPlan.MaterialName);
-        SolidOptions solidOptions = new(materialId, ElementId.InvalidElementId);
-
-        List<GeometryObject> solids = new(ctxPlan.Buildings.Count);
-        int failedPrisms = 0;
-
-        foreach (BootstrapContextBuildingPrism prism in ctxPlan.Buildings)
+        try
         {
-            Solid? solid = TryExtrudeBuildingPrism(prism, frame, shortCurveTol, solidOptions);
-            if (solid is not null && solid.Volume > 1e-6d)
+            tx.Start();
+
+            ElementId materialId = GetOrCreateContextBuildingMaterial(doc, ctxPlan.MaterialName);
+            SolidOptions solidOptions = new(materialId, ElementId.InvalidElementId);
+
+            List<GeometryObject> solids = new(ctxPlan.Buildings.Count);
+            int failedPrisms = 0;
+
+            foreach (BootstrapContextBuildingPrism prism in ctxPlan.Buildings)
             {
-                solids.Add(solid);
+                Solid? solid = TryExtrudeBuildingPrism(prism, frame, shortCurveTol, solidOptions);
+                if (solid is not null && solid.Volume > 1e-6d)
+                {
+                    solids.Add(solid);
+                }
+                else
+                {
+                    failedPrisms++;
+                }
+            }
+
+            if (solids.Count == 0)
+            {
+                tx.RollBack();
+                string warn = $"No valid 3D context building extrusions could be built ({failedPrisms} skipped).";
+                result.Warnings.Add(warn);
+                result.Steps.Add(new KanizuBootstrapStepSummary(
+                    KanizuBootstrapSyncPlanner.StepContextBuildings3D,
+                    "3D Context Buildings",
+                    "skipped",
+                    warn));
+                return;
+            }
+
+            DirectShape? existingDs = ctxPlan.ExistingElementId.HasValue
+                ? doc.GetElement(new ElementId(ctxPlan.ExistingElementId.Value)) as DirectShape
+                : FindExistingContextBuildingsDirectShape(doc);
+
+            bool replaced = false;
+            ElementId massCatId = new(BuiltInCategory.OST_Mass);
+            DirectShape targetDs;
+
+            if (existingDs is not null
+                && existingDs.Category is not null
+                && existingDs.Category.Id == massCatId)
+            {
+                targetDs = existingDs;
+                replaced = true;
             }
             else
             {
-                failedPrisms++;
-            }
-        }
+                if (existingDs is not null)
+                {
+                    doc.Delete(existingDs.Id);
+                    replaced = true;
+                }
 
-        if (solids.Count == 0)
+                targetDs = DirectShape.CreateElement(doc, massCatId);
+            }
+
+            targetDs.ApplicationId = ctxPlan.ApplicationId;
+            targetDs.ApplicationDataId = ctxPlan.ElementName;
+            targetDs.Name = ctxPlan.ElementName;
+            targetDs.SetShape(solids);
+
+            tx.Commit();
+
+            result.ContextBuildingsExtruded = solids.Count;
+            result.ContextBuildingsReplaced = replaced;
+            if (failedPrisms > 0)
+            {
+                result.Warnings.Add($"Skipped {failedPrisms} malformed surrounding building polygon(s) during 3D prism extrusion.");
+            }
+
+            result.Steps.Add(new KanizuBootstrapStepSummary(
+                KanizuBootstrapSyncPlanner.StepContextBuildings3D,
+                "3D Context Buildings",
+                "ok",
+                $"{(replaced ? "Replaced" : "Created")} '{ctxPlan.ElementName}' (OST_Mass) with {solids.Count} LOD1 prism(s)"
+                + (ctxPlan.SkippedByCapCount > 0 ? $" (capped +{ctxPlan.SkippedByCapCount} farther buildings)." : ".")));
+        }
+        catch (Exception ex)
         {
-            tx.RollBack();
-            string warn = $"No valid 3D context building extrusions could be built ({failedPrisms} skipped).";
+            if (tx.GetStatus() == TransactionStatus.Started)
+            {
+                tx.RollBack();
+            }
+
+            string warn = $"3D context buildings sync failed (non-fatal): {ex.Message}";
             result.Warnings.Add(warn);
             result.Steps.Add(new KanizuBootstrapStepSummary(
                 KanizuBootstrapSyncPlanner.StepContextBuildings3D,
                 "3D Context Buildings",
-                "skipped",
+                "warning",
                 warn));
-            return;
         }
-
-        DirectShape? existingDs = ctxPlan.ExistingElementId.HasValue
-            ? doc.GetElement(new ElementId(ctxPlan.ExistingElementId.Value)) as DirectShape
-            : FindExistingContextBuildingsDirectShape(doc);
-
-        bool replaced = false;
-        ElementId massCatId = new(BuiltInCategory.OST_Mass);
-        DirectShape targetDs;
-
-        if (existingDs is not null
-            && existingDs.Category is not null
-            && existingDs.Category.Id == massCatId)
-        {
-            targetDs = existingDs;
-            replaced = true;
-        }
-        else
-        {
-            if (existingDs is not null)
-            {
-                doc.Delete(existingDs.Id);
-                replaced = true;
-            }
-
-            targetDs = DirectShape.CreateElement(doc, massCatId);
-        }
-
-        targetDs.ApplicationId = ctxPlan.ApplicationId;
-        targetDs.ApplicationDataId = ctxPlan.ElementName;
-        targetDs.Name = ctxPlan.ElementName;
-        targetDs.SetShape(solids);
-
-        tx.Commit();
-
-        result.ContextBuildingsExtruded = solids.Count;
-        result.ContextBuildingsReplaced = replaced;
-        if (failedPrisms > 0)
-        {
-            result.Warnings.Add($"Skipped {failedPrisms} malformed surrounding building polygon(s) during 3D prism extrusion.");
-        }
-
-        result.Steps.Add(new KanizuBootstrapStepSummary(
-            KanizuBootstrapSyncPlanner.StepContextBuildings3D,
-            "3D Context Buildings",
-            "ok",
-            $"{(replaced ? "Replaced" : "Created")} '{ctxPlan.ElementName}' (OST_Mass) with {solids.Count} LOD1 prism(s)"
-            + (ctxPlan.SkippedByCapCount > 0 ? $" (capped +{ctxPlan.SkippedByCapCount} farther buildings)." : ".")));
     }
 
     private static void ExecuteShellImportStep(
@@ -1291,6 +1344,88 @@ public static class KanizuBootstrapSyncCoordinator
                     && string.Equals(ds.ApplicationDataId, KanizuBootstrapContract.ContextBuildingsElementName, StringComparison.OrdinalIgnoreCase)));
     }
 
+    private static bool TryDeleteExistingContextBuildings(
+        Document doc,
+        long? existingElementId,
+        KanizuBootstrapSyncResult result)
+    {
+        DirectShape? existingDs = existingElementId.HasValue
+            ? doc.GetElement(new ElementId(existingElementId.Value)) as DirectShape
+            : FindExistingContextBuildingsDirectShape(doc);
+
+        if (existingDs is null)
+        {
+            return false;
+        }
+
+        using RevitTransaction tx = new(doc, "Kanizu Bootstrap: Remove Stale 3D Context Buildings");
+        try
+        {
+            tx.Start();
+            doc.Delete(existingDs.Id);
+            tx.Commit();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (tx.GetStatus() == TransactionStatus.Started)
+            {
+                tx.RollBack();
+            }
+
+            result.Warnings.Add($"Could not remove stale '{KanizuBootstrapContract.ContextBuildingsElementName}': {ex.Message}");
+            return false;
+        }
+    }
+
+    private static Dictionary<long, List<ViewPlan>> GroupFloorPlansByLevelId(Document doc)
+    {
+        Dictionary<long, List<ViewPlan>> groups = new();
+        foreach (ViewPlan vp in new FilteredElementCollector(doc)
+            .OfClass(typeof(ViewPlan))
+            .Cast<ViewPlan>()
+            .Where(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan && v.GenLevel is not null))
+        {
+            long levelId = vp.GenLevel!.Id.Value;
+            if (!groups.TryGetValue(levelId, out List<ViewPlan>? list))
+            {
+                list = new List<ViewPlan>();
+                groups[levelId] = list;
+            }
+
+            list.Add(vp);
+        }
+
+        return groups;
+    }
+
+    private static ViewPlan? SelectPreferredFloorPlan(
+        string levelName,
+        long levelId,
+        Dictionary<long, List<ViewPlan>> floorPlanGroups)
+    {
+        if (!floorPlanGroups.TryGetValue(levelId, out List<ViewPlan>? views) || views.Count == 0)
+        {
+            return null;
+        }
+
+        List<KanizuBootstrapSyncPlanner.FloorPlanViewCandidate> candidates = views
+            .Select(v => new KanizuBootstrapSyncPlanner.FloorPlanViewCandidate(
+                v.Id.Value,
+                v.Name ?? string.Empty,
+                v.ViewTemplateId != ElementId.InvalidElementId))
+            .ToList();
+
+        KanizuBootstrapSyncPlanner.FloorPlanViewCandidate? selected =
+            KanizuBootstrapSyncPlanner.SelectPreferredFloorPlanView(levelName, candidates);
+        if (selected is null)
+        {
+            return null;
+        }
+
+        return views.FirstOrDefault(v => v.Id.Value == selected.ElementId);
+    }
+
     private static View? ResolveTargetView(
         Document doc,
         BootstrapDxfLinkPlan linkPlan,
@@ -1308,10 +1443,103 @@ public static class KanizuBootstrapSyncCoordinator
             return byName.Item2;
         }
 
+        // For view-specific per-floor overlays (ThisViewOnly == true), NEVER fall back to a different floor's ViewPlan.
+        if (linkPlan.ThisViewOnly)
+        {
+            return null;
+        }
+
         return new FilteredElementCollector(doc)
             .OfClass(typeof(ViewPlan))
             .Cast<ViewPlan>()
-            .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
+            .FirstOrDefault(v => !v.IsTemplate
+                && v.ViewType == ViewType.FloorPlan
+                && !v.Name.StartsWith("GIS_Export_", StringComparison.OrdinalIgnoreCase))
+            ?? new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewPlan))
+                .Cast<ViewPlan>()
+                .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
+    }
+
+    private static VerticalImportReferenceFrame? ResolveContextBuildingsReferenceFrame(
+        Document doc,
+        BootstrapCoordinateSetupPlan coordPlan)
+    {
+        try
+        {
+            PlateauImportReferenceContext? reference = ResolveReference(doc);
+            if (reference is not null)
+            {
+                return new VerticalImportReferenceFrame
+                {
+                    ProjectEpsg = reference.ProjectCrs.EpsgCode > 0 ? reference.ProjectCrs.EpsgCode : coordPlan.ProjectEpsg,
+                    AnchorEastingMeters = reference.AnchorProjectedCoordinate.Easting,
+                    AnchorNorthingMeters = reference.AnchorProjectedCoordinate.Northing,
+                    AnchorElevationMeters = reference.AnchorElevationMeters,
+                    AnchorXFeet = reference.AnchorXFeet,
+                    AnchorYFeet = reference.AnchorYFeet,
+                    AnchorZFeet = reference.AnchorZFeet,
+                    SharedEastToLocalX = reference.SharedEastToLocalX,
+                    SharedEastToLocalY = reference.SharedEastToLocalY,
+                    SharedNorthToLocalX = reference.SharedNorthToLocalX,
+                    SharedNorthToLocalY = reference.SharedNorthToLocalY,
+                };
+            }
+        }
+        catch (Exception)
+        {
+            // Fall through to direct ActiveProjectLocation Jacobian fallback (works for EPSGs outside CrsRegistry).
+        }
+
+        return TryBuildReferenceFrameFromActiveProjectLocation(doc, coordPlan);
+    }
+
+    private static VerticalImportReferenceFrame? TryBuildReferenceFrameFromActiveProjectLocation(
+        Document doc,
+        BootstrapCoordinateSetupPlan coordPlan)
+    {
+        try
+        {
+            ProjectLocation? projectLocation = doc.ActiveProjectLocation;
+            if (projectLocation is null)
+            {
+                return null;
+            }
+
+            XYZ anchorPoint = BasePoint.GetProjectBasePoint(doc)?.Position ?? XYZ.Zero;
+            ProjectPosition anchor = projectLocation.GetProjectPosition(anchorPoint);
+            ProjectPosition plusX = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X + 1.0d, anchorPoint.Y, anchorPoint.Z));
+            ProjectPosition plusY = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X, anchorPoint.Y + 1.0d, anchorPoint.Z));
+
+            double localXToSharedEast = plusX.EastWest - anchor.EastWest;
+            double localXToSharedNorth = plusX.NorthSouth - anchor.NorthSouth;
+            double localYToSharedEast = plusY.EastWest - anchor.EastWest;
+            double localYToSharedNorth = plusY.NorthSouth - anchor.NorthSouth;
+            double determinant = (localXToSharedEast * localYToSharedNorth) - (localYToSharedEast * localXToSharedNorth);
+            if (Math.Abs(determinant) < 1e-9d)
+            {
+                return null;
+            }
+
+            return new VerticalImportReferenceFrame
+            {
+                ProjectEpsg = coordPlan.ProjectEpsg,
+                AnchorEastingMeters = anchor.EastWest * FeetToMeters,
+                AnchorNorthingMeters = anchor.NorthSouth * FeetToMeters,
+                AnchorElevationMeters = anchor.Elevation * FeetToMeters,
+                AnchorXFeet = anchorPoint.X,
+                AnchorYFeet = anchorPoint.Y,
+                AnchorZFeet = anchorPoint.Z,
+                SharedEastToLocalX = localYToSharedNorth / determinant,
+                SharedEastToLocalY = -localXToSharedNorth / determinant,
+                SharedNorthToLocalX = -localYToSharedEast / determinant,
+                SharedNorthToLocalY = localXToSharedEast / determinant,
+            };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static PlateauImportReferenceContext? ResolveReference(Document doc)

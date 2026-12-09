@@ -421,29 +421,51 @@ public static class KanizuBootstrapContextBuildingsPlanner
             distanceMeters));
     }
 
-    private static double ComputeSignedArea(IReadOnlyList<(double X, double Y)> ring)
+    public static double ComputeSignedArea(IReadOnlyList<(double X, double Y)> ring)
     {
+        if (ring.Count < 3)
+        {
+            return 0.0d;
+        }
+
+        // Shift by ring[0] before accumulating cross products to avoid IEEE-754 cancellation
+        // on large projected coordinates (e.g. UTM ~500,000 E / 4,000,000 N).
+        double ox = ring[0].X;
+        double oy = ring[0].Y;
         double sum = 0.0d;
         for (int i = 0; i < ring.Count; i++)
         {
-            (double x0, double y0) = ring[i];
-            (double x1, double y1) = ring[(i + 1) % ring.Count];
+            double x0 = ring[i].X - ox;
+            double y0 = ring[i].Y - oy;
+            int next = (i + 1) % ring.Count;
+            double x1 = ring[next].X - ox;
+            double y1 = ring[next].Y - oy;
             sum += (x0 * y1) - (x1 * y0);
         }
 
         return sum * 0.5d;
     }
 
-    private static (double X, double Y) ComputeCentroid(IReadOnlyList<(double X, double Y)> ring)
+    public static (double X, double Y) ComputeCentroid(IReadOnlyList<(double X, double Y)> ring)
     {
+        if (ring.Count == 0)
+        {
+            return (0.0d, 0.0d);
+        }
+
+        double ox = ring[0].X;
+        double oy = ring[0].Y;
         double signedArea2 = 0.0d;
         double cx = 0.0d;
         double cy = 0.0d;
 
         for (int i = 0; i < ring.Count; i++)
         {
-            (double x0, double y0) = ring[i];
-            (double x1, double y1) = ring[(i + 1) % ring.Count];
+            double x0 = ring[i].X - ox;
+            double y0 = ring[i].Y - oy;
+            int next = (i + 1) % ring.Count;
+            double x1 = ring[next].X - ox;
+            double y1 = ring[next].Y - oy;
             double cross = (x0 * y1) - (x1 * y0);
             signedArea2 += cross;
             cx += (x0 + x1) * cross;
@@ -453,18 +475,18 @@ public static class KanizuBootstrapContextBuildingsPlanner
         if (Math.Abs(signedArea2) > 1e-9d)
         {
             double factor = 1.0d / (3.0d * signedArea2);
-            return (cx * factor, cy * factor);
+            return (ox + (cx * factor), oy + (cy * factor));
         }
 
-        double avgX = 0.0d;
-        double avgY = 0.0d;
+        double sumDx = 0.0d;
+        double sumDy = 0.0d;
         for (int i = 0; i < ring.Count; i++)
         {
-            avgX += ring[i].X;
-            avgY += ring[i].Y;
+            sumDx += ring[i].X - ox;
+            sumDy += ring[i].Y - oy;
         }
 
-        return (avgX / ring.Count, avgY / ring.Count);
+        return (ox + (sumDx / ring.Count), oy + (sumDy / ring.Count));
     }
 
     private static BootstrapContextBuildingsPlan CreateEmptyPlan(

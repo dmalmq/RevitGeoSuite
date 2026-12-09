@@ -230,9 +230,11 @@ public sealed class PlateauContextDxfImporter
             throw new InvalidOperationException("This Revit document is read-only. DXF basemap import/link requires an editable project.");
         }
 
-        View view = ResolveImportView(document, preferredView)
+        View view = ResolveImportView(document, preferredView, thisViewOnly)
             ?? throw new InvalidOperationException(
-                "DXF basemap import/link needs an open 3D or plan view in the project. Open one and try again.");
+                thisViewOnly
+                    ? "View-specific DXF linking (ThisViewOnly) needs a 2D plan, section, elevation, or detail view in the project."
+                    : "DXF basemap import/link needs an open 3D or plan view in the project. Open one and try again.");
 
         DWGImportOptions options = new DWGImportOptions
         {
@@ -326,14 +328,14 @@ public sealed class PlateauContextDxfImporter
         return $"load result: {linkLoadResult.LoadResult}; link type id: {linkTypeId}";
     }
 
-    private static View? ResolveImportView(Document document, View? preferredView)
+    private static View? ResolveImportView(Document document, View? preferredView, bool thisViewOnly)
     {
-        if (preferredView is not null && IsModelImportView(preferredView))
+        if (preferredView is not null && IsModelImportView(preferredView, thisViewOnly))
         {
             return preferredView;
         }
 
-        if (document.ActiveView is View active && IsModelImportView(active))
+        if (document.ActiveView is View active && IsModelImportView(active, thisViewOnly))
         {
             return active;
         }
@@ -347,13 +349,18 @@ public sealed class PlateauContextDxfImporter
             return plan;
         }
 
+        if (thisViewOnly)
+        {
+            return null;
+        }
+
         return new FilteredElementCollector(document)
             .OfClass(typeof(View3D))
             .Cast<View3D>()
             .FirstOrDefault(view => !view.IsTemplate);
     }
 
-    private static bool IsModelImportView(View view)
+    private static bool IsModelImportView(View view, bool thisViewOnly)
     {
         if (view.IsTemplate)
         {
@@ -363,6 +370,7 @@ public sealed class PlateauContextDxfImporter
         switch (view.ViewType)
         {
             case ViewType.ThreeD:
+                return !thisViewOnly;
             case ViewType.FloorPlan:
             case ViewType.CeilingPlan:
             case ViewType.EngineeringPlan:
