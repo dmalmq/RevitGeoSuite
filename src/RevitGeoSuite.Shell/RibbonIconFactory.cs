@@ -38,7 +38,7 @@ internal static class RibbonIconFactory
 
         using (DrawingContext context = drawing.Open())
         {
-            bool known = iconKind is RibbonIconKind.WebGeoreference or RibbonIconKind.WebImport or RibbonIconKind.WebExport or RibbonIconKind.WebSend or RibbonIconKind.WebNewProject or RibbonIconKind.WebHandoverCheck or RibbonIconKind.WebBootstrapSync;
+            bool known = iconKind is RibbonIconKind.WebGeoreference or RibbonIconKind.WebImport or RibbonIconKind.WebExport or RibbonIconKind.WebSend or RibbonIconKind.WebNewProject or RibbonIconKind.WebHandoverCheck or RibbonIconKind.WebBootstrapSync or RibbonIconKind.WebUpdate;
             context.DrawRoundedRectangle(CreateBrush(known ? Pine : Slate), null, new Rect(1d, 1d, 30d, 30d), 7d, 7d);
 
             TransformGroup glyphTransform = new TransformGroup();
@@ -120,6 +120,15 @@ internal static class RibbonIconFactory
                     Parse("M12 2L2 7l10 5 10-5-10-5Z"),
                     Parse("M2 17l10 5 10-5"),
                     Parse("M2 12l10 5 10-5")
+                };
+            case RibbonIconKind.WebUpdate:
+                // refresh-cw
+                return new[]
+                {
+                    Parse("M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"),
+                    Parse("M21 3v5h-5"),
+                    Parse("M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"),
+                    Parse("M8 16H3v5")
                 };
             default:
                 // x

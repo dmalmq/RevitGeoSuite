@@ -21,9 +21,19 @@
     local builds keep the default. A project that sets its own Version in its csproj keeps it.
   -->
   <PropertyGroup>
+    <KanizuReleaseVersion Condition="'$(KanizuVersion)' != ''">$(KanizuVersion)</KanizuReleaseVersion>
     <KanizuVersion Condition="'$(KanizuVersion)' == ''">0.1.0</KanizuVersion>
     <Version>$(KanizuVersion)</Version>
   </PropertyGroup>
+
+  <!--
+    Read by RevitGeoSuite.Core's BuildStamp. KanizuReleaseVersion is set only when the build was given
+    a KanizuVersion, as the release workflow does, so local builds never check for updates on their own.
+  -->
+  <ItemGroup>
+    <AssemblyMetadata Include="KanizuReleaseVersion" Value="$(KanizuReleaseVersion)" Condition="'$(KanizuReleaseVersion)' != ''" />
+    <AssemblyMetadata Include="KanizuRevitYear" Value="$(RevitYear)" />
+  </ItemGroup>
 
   <PropertyGroup Condition="'$(RevitYear)' == '2024'">
     <RevitMajorYear>2024</RevitMajorYear>
