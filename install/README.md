@@ -29,6 +29,8 @@ pwsh ./install/build-installer.ps1 -RevitYear <year> -SourceDirectory "C:\path\t
 Output:
 - `install/output/KanizuRevit-Setup-<year>-<version>.exe`
 
+`<version>` is `major.minor.build`. Without `-Version`, the script reads it from `RevitGeoSuite.Shell.dll`, which carries the build's `KanizuVersion` (set in `Directory.Build.props`, default `0.1.0`; pass `-p:KanizuVersion=<version>` to `dotnet build`). The Release workflow numbers each manual run one build above the highest `v0.*` tag and passes that version to both steps.
+
 ## Stage release files
 
 To regenerate `install/dist` from an existing build output:
@@ -51,6 +53,7 @@ Revit 2027 moved the machine-wide add-ins folder from ProgramData to Program Fil
 - Removes any `KanizuRevit` or `RevitGeoSuite` copy for the same year from the other machine-wide folder, such as a Revit 2027 copy left in ProgramData.
 - `uninstall.ps1` removes the add-in from both folders.
 - Registers a normal uninstall entry in Windows Apps/Programs.
+- Replaces any earlier install for the same Revit year, whatever its version. Setup does not compare versions, so 0.1.x installs over 1.7.0 (numbering restarted with the Kanizu Revit name).
 - Requires admin rights.
 
 ## Notes

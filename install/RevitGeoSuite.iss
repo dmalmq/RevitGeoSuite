@@ -1,10 +1,10 @@
 ; Kanizu Revit installer definition (Inno Setup 6)
 ;
 ; Build with:
-;   ISCC.exe /DMyAppVersion=1.0.0.0 /DRevitYear=2024 /DDistDir="C:\path\to\install\dist" /DOutputDir="C:\path\to\install\output" install\RevitGeoSuite.iss
+;   ISCC.exe /DMyAppVersion=0.1.0 /DRevitYear=2024 /DDistDir="C:\path\to\install\dist" /DOutputDir="C:\path\to\install\output" install\RevitGeoSuite.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0.0"
+  #define MyAppVersion "0.1.0"
 #endif
 
 #ifndef DistDir
@@ -26,6 +26,10 @@
 #else
   #define RevitMajorYear RevitYear
 #endif
+
+; Upgrades: Setup never compares AppVersion, so any version, including 0.1.x over 1.7.0, replaces the
+; install with the same AppId. [InstallDelete] clears {app} and every legacy .addin first, and
+; ignoreversion makes [Files] overwrite DLLs whose file version is higher than the new one.
 
 #define AppName "Kanizu Revit"
 #define AppPublisher "Kanizu"

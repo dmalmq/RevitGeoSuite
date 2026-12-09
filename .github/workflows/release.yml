@@ -10,8 +10,44 @@ permissions:
   contents: read
 
 jobs:
+  # One version for both installers. A v* tag push builds the tag's version. A manual run takes the
+  # highest v0.* tag and adds one to its build number (the v1.x tags are from before the renumbering),
+  # or starts at 0.1.0 when there is none.
+  number-release:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.number.outputs.version }}
+
+    steps:
+      - name: Number the release
+        id: number
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0." --jq '.[].ref' \
+              | sed 's|^refs/tags/v||' | grep -E '^0\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+            if [[ -z "$latest" ]]; then
+              version=0.1.0
+            else
+              IFS=. read -r major minor build <<< "$latest"
+              version="$major.$minor.$((build + 1))"
+            fi
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$version' is not major.minor.build."
+            exit 1
+          fi
+          echo "Kanizu Revit $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build-installer-2024:
+    needs: number-release
     runs-on: windows-latest
+    env:
+      KANIZU_VERSION: ${{ needs.number-release.outputs.version }}
 
     steps:
       - name: Checkout
@@ -53,7 +89,7 @@ jobs:
           npm run build
 
       - name: Build .NET add-in (Revit 2024)
-        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024
+        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024 -p:KanizuVersion=${{ env.KANIZU_VERSION }}
 
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -68,17 +104,20 @@ jobs:
 
       - name: Build Revit 2024 installer EXE
         shell: pwsh
-        run: pwsh ./install/build-installer.ps1 -RevitYear 2024
+        run: pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $env:KANIZU_VERSION
 
       - name: Upload Revit 2024 installer
         uses: actions/upload-artifact@v4
         with:
           name: installer-2024
-          path: install/output/KanizuRevit-Setup-2024-*.exe
+          path: install/output/KanizuRevit-Setup-2024-${{ env.KANIZU_VERSION }}.exe
           if-no-files-found: error
 
   build-installer-2027:
+    needs: number-release
     runs-on: windows-latest
+    env:
+      KANIZU_VERSION: ${{ needs.number-release.outputs.version }}
 
     steps:
       - name: Checkout
@@ -126,7 +165,7 @@ jobs:
           npm run build
 
       - name: Build .NET add-in (Revit 2027)
-        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027
+        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027 -p:KanizuVersion=${{ env.KANIZU_VERSION }}
 
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -141,13 +180,13 @@ jobs:
 
       - name: Build Revit 2027 installer EXE
         shell: pwsh
-        run: pwsh ./install/build-installer.ps1 -RevitYear 2027
+        run: pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $env:KANIZU_VERSION
 
       - name: Upload Revit 2027 installer
         uses: actions/upload-artifact@v4
         with:
           name: installer-2027
-          path: install/output/KanizuRevit-Setup-2027-*.exe
+          path: install/output/KanizuRevit-Setup-2027-${{ env.KANIZU_VERSION }}.exe
           if-no-files-found: error
 
   publish-release:

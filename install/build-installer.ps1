@@ -60,12 +60,14 @@ function Resolve-IsccPath {
 function Resolve-VersionFromAssembly {
     param([Parameter(Mandatory = $true)][string]$AssemblyPath)
 
+    # ProductVersion is the build's KanizuVersion (major.minor.build), with any "+<commit>" suffix the SDK adds.
     $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $AssemblyPath))
-    if (-not [string]::IsNullOrWhiteSpace($info.FileVersion)) {
-        return $info.FileVersion.Trim()
+    $productVersion = ("" + $info.ProductVersion).Split('+')[0].Trim()
+    if ([string]::IsNullOrWhiteSpace($productVersion)) {
+        throw "Could not read the product version of $AssemblyPath. Pass -Version <major.minor.build>."
     }
 
-    return "1.0.0.0"
+    return $productVersion
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
@@ -103,9 +105,6 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 
 $safeVersion = $Version.Trim()
-if ([string]::IsNullOrWhiteSpace($safeVersion)) {
-    $safeVersion = "1.0.0.0"
-}
 
 $versionMarkerPath = Join-Path $distDir "version.txt"
 Set-Content -LiteralPath $versionMarkerPath -Value $safeVersion -NoNewline -Encoding UTF8
