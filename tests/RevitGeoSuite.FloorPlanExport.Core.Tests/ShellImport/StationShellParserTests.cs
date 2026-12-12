@@ -180,6 +180,28 @@ public sealed class StationShellParserTests
         Assert.Equal("op-gate-1", gate.SourceOpeningId);
     }
 
+    [Theory]
+    [InlineData("network")]
+    [InlineData("ground")]
+    [InlineData("default")]
+    public void ParseJson_PreservesLevelHeightAndBasis(string basis)
+    {
+        string json = SampleDocumentJson.Replace("\"height_basis\": \"set\"", $"\"height_basis\": \"{basis}\"");
+        var level = Assert.Single(StationShellParser.ParseJson(json).Levels);
+
+        Assert.Equal(basis, level.HeightBasis);
+        Assert.Equal(12.0, level.TpMeters);
+        Assert.Equal(0.0, level.ZMeters);
+    }
+
+    [Fact]
+    public void ParseJson_RejectsUnknownHeightBasis()
+    {
+        string json = SampleDocumentJson.Replace("\"height_basis\": \"set\"", "\"height_basis\": \"other\"");
+        var error = Assert.Throws<InvalidDataException>(() => StationShellParser.ParseJson(json));
+        Assert.Contains("unsupported height_basis 'other'", error.Message);
+    }
+
     [Fact]
     public void ParseJson_AcceptsOmittedNullableFields()
     {
