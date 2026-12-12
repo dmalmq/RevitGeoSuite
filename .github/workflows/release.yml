@@ -1,57 +1,106 @@
 name: Release
 
+# Runs only when dispatched by hand. Pushes and tags never start it, so nothing ships by accident.
+#   gh workflow run release.yml --repo kanizu-org/kanizu-revit --ref main \
+#     -f source_commit=<40-hex SHA> -f channel=build|preview|stable -f version=X.Y.Z
+# build:   builds, tests and uploads both installers as run artifacts. Signs and publishes nothing.
+# preview: also publishes a signed prerelease tagged vX.Y.Z-preview. It is never marked latest,
+#          so installed add-ins (which read /releases/latest) never update to it.
+# stable:  also publishes a signed release tagged vX.Y.Z and marks it latest.
+# scripts/release/plan-release.sh holds the rules: main only, source commit on main's first-parent
+# history, version above the latest stable release, tag not yet used. docs/releasing.md explains them.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full 40-character SHA of a commit on main's first-parent history
+        required: true
+        type: string
+      channel:
+        description: build (artifacts only), preview (prerelease) or stable (latest release)
+        required: true
+        type: choice
+        options:
+          - build
+          - preview
+          - stable
+      version:
+        description: Release version X.Y.Z. Preview and stable must be above the latest stable release.
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+# One release run at a time, so two runs cannot both pass the version check and publish.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  # One version for both installers. A v* tag push builds the tag's version. A manual run takes the
-  # highest v0.* tag and adds one to its build number (the v1.x tags are from before the renumbering),
-  # or starts at 0.1.0 when there is none.
-  number-release:
+  plan:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.number.outputs.version }}
+      source_commit: ${{ steps.plan.outputs.source_commit }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      publish: ${{ steps.plan.outputs.publish }}
 
     steps:
-      - name: Number the release
-        id: number
+      # The workflow's own commit (main), never the source commit, supplies the release scripts.
+      - name: Checkout main with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the release rules
+        run: bash scripts/release/plan-release.test.sh
+
+      - name: Check the request
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/release/check-release.sh
+
+      - name: Verify signing key before building installers
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          SOURCE_COMMIT: ${{ steps.plan.outputs.source_commit }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0." --jq '.[].ref' \
-              | sed 's|^refs/tags/v||' | grep -E '^0\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
-            if [[ -z "$latest" ]]; then
-              version=0.1.0
-            else
-              IFS=. read -r major minor build <<< "$latest"
-              version="$major.$minor.$((build + 1))"
-            fi
-          fi
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Version '$version' is not major.minor.build."
+          key=install/kanizu-revit.pub
+          if ! test -s "$key" || grep -q PLACEHOLDER "$key" || ! git show "$SOURCE_COMMIT:$key" | cmp -s - "$key"; then
+            echo "::error::Preview and stable need the same configured public key on main and the source commit."
             exit 1
           fi
-          echo "Kanizu Revit $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build-installer-2024:
-    needs: number-release
+    needs: plan
     runs-on: windows-latest
     env:
-      KANIZU_VERSION: ${{ needs.number-release.outputs.version }}
+      KANIZU_VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE_COMMIT: ${{ needs.plan.outputs.source_commit }}
 
     steps:
-      - name: Checkout
+      - name: Checkout the source commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_commit }}
+          persist-credentials: false
+
+      - name: Confirm the checked-out commit
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_COMMIT" ]]; then
+            echo "::error::Checked out $(git rev-parse HEAD), expected $SOURCE_COMMIT."
+            exit 1
+          fi
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
@@ -88,8 +137,15 @@ jobs:
           npm ci
           npm run build
 
+      - name: Run web tests
+        working-directory: src/RevitGeoSuite.SharedUI.Web
+        run: npm test
+
       - name: Build .NET add-in (Revit 2024)
-        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024 -p:KanizuVersion=${{ env.KANIZU_VERSION }}
+        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024 "-p:KanizuVersion=$env:KANIZU_VERSION"
+
+      - name: Run .NET tests (Revit 2024)
+        run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2024 "-p:KanizuVersion=$env:KANIZU_VERSION"
 
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -106,22 +162,41 @@ jobs:
         shell: pwsh
         run: pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $env:KANIZU_VERSION
 
+      - name: Record the installer hash
+        shell: pwsh
+        run: |
+          $file = "install/output/KanizuRevit-Setup-2024-$env:KANIZU_VERSION.exe"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "| ``$(Split-Path $file -Leaf)`` | ``$env:SOURCE_COMMIT`` | ``$hash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
       - name: Upload Revit 2024 installer
         uses: actions/upload-artifact@v4
         with:
-          name: installer-2024
+          name: installer-2024-${{ env.KANIZU_VERSION }}-${{ env.SOURCE_COMMIT }}
           path: install/output/KanizuRevit-Setup-2024-${{ env.KANIZU_VERSION }}.exe
           if-no-files-found: error
 
   build-installer-2027:
-    needs: number-release
+    needs: plan
     runs-on: windows-latest
     env:
-      KANIZU_VERSION: ${{ needs.number-release.outputs.version }}
+      KANIZU_VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE_COMMIT: ${{ needs.plan.outputs.source_commit }}
 
     steps:
-      - name: Checkout
+      - name: Checkout the source commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_commit }}
+          persist-credentials: false
+
+      - name: Confirm the checked-out commit
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_COMMIT" ]]; then
+            echo "::error::Checked out $(git rev-parse HEAD), expected $SOURCE_COMMIT."
+            exit 1
+          fi
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -165,7 +240,10 @@ jobs:
           npm run build
 
       - name: Build .NET add-in (Revit 2027)
-        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027 -p:KanizuVersion=${{ env.KANIZU_VERSION }}
+        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027 "-p:KanizuVersion=$env:KANIZU_VERSION"
+
+      - name: Run .NET tests (Revit 2027)
+        run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027 "-p:KanizuVersion=$env:KANIZU_VERSION"
 
       - name: Ensure Inno Setup 6
         shell: pwsh
@@ -182,28 +260,43 @@ jobs:
         shell: pwsh
         run: pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $env:KANIZU_VERSION
 
+      - name: Record the installer hash
+        shell: pwsh
+        run: |
+          $file = "install/output/KanizuRevit-Setup-2027-$env:KANIZU_VERSION.exe"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "| ``$(Split-Path $file -Leaf)`` | ``$env:SOURCE_COMMIT`` | ``$hash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
       - name: Upload Revit 2027 installer
         uses: actions/upload-artifact@v4
         with:
-          name: installer-2027
+          name: installer-2027-${{ env.KANIZU_VERSION }}-${{ env.SOURCE_COMMIT }}
           path: install/output/KanizuRevit-Setup-2027-${{ env.KANIZU_VERSION }}.exe
           if-no-files-found: error
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Belt and braces: plan-release.sh already refuses anything but a dispatch on main.
+    if: needs.plan.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs:
+      - plan
       - build-installer-2024
       - build-installer-2027
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      SOURCE_COMMIT: ${{ needs.plan.outputs.source_commit }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
 
     steps:
-      - name: Checkout the release public key
+      # Main supplies the scripts and the public key. Nothing from the source commit runs here.
+      - name: Checkout main with full history
         uses: actions/checkout@v4
         with:
-          sparse-checkout: install/kanizu-revit.pub
-          sparse-checkout-cone-mode: false
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Download installers
         uses: actions/download-artifact@v4
@@ -211,16 +304,42 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # Another release may have been published while the installers built.
+      - name: Check the request again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          CHANNEL: ${{ inputs.channel }}
+        run: bash scripts/release/check-release.sh
+
+      - name: Check the installers
+        run: |
+          expected=$(printf '%s\n' "KanizuRevit-Setup-2024-$VERSION.exe" "KanizuRevit-Setup-2027-$VERSION.exe")
+          actual=$(find release-assets -type f -printf '%f\n' | sort)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Expected exactly these installers:"$'\n'"$expected"$'\n'"Found:"$'\n'"$actual"
+            exit 1
+          fi
+          for f in release-assets/*.exe; do
+            if [[ ! -s "$f" || "$(head -c 2 "$f")" != MZ ]]; then
+              echo "::error::$(basename "$f") is not a Windows executable."
+              exit 1
+            fi
+          done
+
       - name: Install minisign
         run: |
           sudo apt-get update
           sudo apt-get install -y minisign
 
-      # Installed add-ins run an update only when its signature checks against install/kanizu-revit.pub,
-      # and the trusted comment ties each signature to its file and this release. Never publish unsigned.
+      # Installed add-ins run an update only when its signature checks against the public key built
+      # into them (install/kanizu-revit.pub), and the trusted comment ties each signature to its file
+      # and version. The signature must check against main's key and the source commit's key, so the
+      # release reaches current installs and the installs it creates can verify the next one.
+      # Never publish unsigned.
       - name: Sign installers
         env:
-          TAG: ${{ github.ref_name }}
           MINISIGN_KEY: ${{ secrets.KANIZU_REVIT_MINISIGN_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.KANIZU_REVIT_MINISIGN_PASSWORD }}
         run: |
@@ -228,7 +347,8 @@ jobs:
             echo "::error::The KANIZU_REVIT_MINISIGN_KEY secret is not set, so the installers cannot be signed. install/README.md says how to create it."
             exit 1
           fi
-          VERSION="${TAG#v}"
+          source_pub="$RUNNER_TEMP/source-kanizu-revit.pub"
+          git show "$SOURCE_COMMIT:install/kanizu-revit.pub" > "$source_pub"
           keyfile="$RUNNER_TEMP/kanizu-revit.key"
           trap 'rm -f "$keyfile"' EXIT
           (umask 077; printf '%s\n' "$MINISIGN_KEY" > "$keyfile")
@@ -239,19 +359,25 @@ jobs:
             else
               minisign -S -W -s "$keyfile" -m "$f" -t "$name v$VERSION" < /dev/null
             fi
-            if ! minisign -V -H -p install/kanizu-revit.pub -m "$f"; then
-              echo "::error::The signature of $name does not check against install/kanizu-revit.pub, so installed add-ins would refuse it. Is that file still the placeholder, or is the secret another key?"
-              exit 1
-            fi
+            for pub in install/kanizu-revit.pub "$source_pub"; do
+              if ! minisign -V -H -p "$pub" -m "$f"; then
+                echo "::error::The signature of $name does not check against $pub, so installed add-ins would refuse it. Is that file still the placeholder, or is the secret another key?"
+                exit 1
+              fi
+            done
           done
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          VERSION="${TAG#v}"
           {
+            if [[ "$PRERELEASE" == true ]]; then
+              echo "**Preview.** Installed add-ins do not update to previews. Install by hand to try it."
+              echo ""
+            fi
+            echo "Built from \`$SOURCE_COMMIT\`."
+            echo ""
             echo "## Installers"
             echo ""
             echo "Each installer requires administrator rights and cleanly replaces any previous RevitGeoSuite / Kanizu Revit install for that Revit year."
@@ -260,19 +386,39 @@ jobs:
             echo "| File | SHA-256 |"
             echo "| --- | --- |"
             for f in release-assets/*.exe; do
-              name="$(basename "$f")"
-              hash="$(sha256sum "$f" | awk '{print $1}')"
-              echo "| \`$name\` | \`$hash\` |"
+              echo "| \`$(basename "$f")\` | \`$(sha256sum "$f" | awk '{print $1}')\` |"
             done
           } > notes.md
 
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/*.exe release-assets/*.exe.minisig --clobber --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "Kanizu Revit $VERSION" --notes-file notes.md --repo "${{ github.repository }}"
+          if [[ "$PRERELEASE" == true ]]; then
+            channel_flags=(--prerelease --latest=false)
+            title="Kanizu Revit $VERSION preview"
           else
-            gh release create "$TAG" release-assets/*.exe release-assets/*.exe.minisig \
-              --repo "${{ github.repository }}" \
-              --title "Kanizu Revit $VERSION" \
-              --notes-file notes.md \
-              --generate-notes
+            channel_flags=(--latest)
+            title="Kanizu Revit $VERSION"
           fi
+          # --target creates the tag on the exact source commit. The plan refused an existing tag,
+          # so this never moves a tag or replaces a release.
+          gh release create "$TAG" release-assets/*.exe release-assets/*.exe.minisig \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_COMMIT" \
+            --title "$title" \
+            --notes-file notes.md \
+            --generate-notes \
+            "${channel_flags[@]}"
+
+      - name: Confirm what installed add-ins see
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          if [[ "$tagged" != "$SOURCE_COMMIT" ]]; then
+            echo "::error::Tag $TAG points at $tagged, expected $SOURCE_COMMIT."
+            exit 1
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$PRERELEASE" == true && "$latest" == "$TAG" ]] || [[ "$PRERELEASE" != true && "$latest" != "$TAG" ]]; then
+            echo "::error::The latest release is $latest after publishing $TAG."
+            exit 1
+          fi
+          echo "Published $TAG from $SOURCE_COMMIT. Latest release: $latest."
