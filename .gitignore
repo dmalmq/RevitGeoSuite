@@ -20,6 +20,8 @@ TestResults/
 CLAUDE.md
 CLAUDE.local.md
 AGENTS.md
+# Share the project instructions at the repository root.
+!/AGENTS.md
 .cursor/
 .cursorrules
 .github/copilot-instructions.md
