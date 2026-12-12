@@ -296,7 +296,8 @@ public static class RoundTrip
         }
         catch (DirectoryNotFoundException)
         {
-            missing = true;
+            // On Unix, listing a regular file also throws DirectoryNotFoundException.
+            missing = !File.Exists(path);
             return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

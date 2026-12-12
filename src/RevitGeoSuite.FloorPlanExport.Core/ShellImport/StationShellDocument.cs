@@ -668,11 +668,10 @@ public static class StationShellParser
     private static void ValidateHeightBasis(string raw, string context)
     {
         string normalized = raw.Trim().ToLowerInvariant();
-        if (!string.Equals(normalized, "set", StringComparison.Ordinal) &&
-            !string.Equals(normalized, "default", StringComparison.Ordinal))
+        if (normalized is not ("set" or "network" or "ground" or "default"))
         {
             throw new InvalidDataException(
-                $"{context}: unsupported height_basis '{raw}'. Expected 'set' or 'default'.");
+                $"{context}: unsupported height_basis '{raw}'. Expected 'set', 'network', 'ground', or 'default'.");
         }
     }
 

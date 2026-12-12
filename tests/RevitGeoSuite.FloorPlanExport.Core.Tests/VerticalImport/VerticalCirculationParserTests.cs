@@ -93,6 +93,21 @@ public sealed class VerticalCirculationParserTests
     }
     """;
 
+    [Theory]
+    [InlineData("network")]
+    [InlineData("ground")]
+    public void ParseJson_PreservesLevelHeightAndBasis(string basis)
+    {
+        string json = SampleV1Json.Replace("\"height_basis\": \"set\"", $"\"height_basis\": \"{basis}\"");
+        var doc = VerticalCirculationParser.ParseJson(json);
+
+        Assert.All(doc.Levels, level => Assert.Equal(basis, level.HeightBasis));
+        Assert.Equal(6.0, doc.Levels[0].TpMeters);
+        Assert.Equal(-4.0, doc.Levels[0].ZMeters);
+        Assert.Equal(10.0, doc.Levels[1].TpMeters);
+        Assert.Equal(0.0, doc.Levels[1].ZMeters);
+    }
+
     [Fact]
     public void ParseJson_ParsesCanonicalV1Document()
     {
